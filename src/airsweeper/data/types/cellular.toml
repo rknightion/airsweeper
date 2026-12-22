@@ -1,0 +1,33 @@
+[gsm]
+label = "GSM"
+kind = "signal"
+description = "A second-generation (2G) mobile phone network."
+parent = "mobile-network"
+widths_hz = [150000, 400000]
+waveform = ["constant_envelope"]
+
+[gsm-r]
+label = "GSM-R railway radio"
+kind = "signal"
+description = "The radio network of European railways. It is GSM in a band of its own."
+parent = "mobile-network"
+widths_hz = [150000, 400000]
+waveform = ["constant_envelope"]
+
+[lte]
+label = "LTE (4G)"
+kind = "signal"
+description = "A fourth-generation (4G) mobile phone network."
+parent = "mobile-network"
+wide = true
+widths_hz = [1000000, 20000000]
+waveform = ["noise_like"]
+
+[nr]
+label = "NR (5G)"
+kind = "signal"
+description = "A fifth-generation (5G) mobile phone network."
+parent = "mobile-network"
+wide = true
+widths_hz = [1800000, 20000000]
+waveform = ["noise_like"]
