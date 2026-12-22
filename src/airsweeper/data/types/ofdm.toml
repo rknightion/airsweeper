@@ -1,0 +1,26 @@
+[dab]
+label = "DAB digital radio"
+kind = "signal"
+description = "Digital radio (DAB and DAB+): many stations sent together in one block 1.5 MHz wide."
+parent = "digital-broadcast"
+wide = true
+widths_hz = [1300000, 1750000]
+waveform = ["noise_like"]
+
+[dvb-t]
+label = "DVB-T television"
+kind = "signal"
+description = "Digital television from a mast: several programmes in one channel of 7 or 8 MHz."
+parent = "digital-broadcast"
+wide = true
+widths_hz = [1500000, 8000000]
+waveform = ["noise_like"]
+
+[dvb-t2]
+label = "DVB-T2 television"
+kind = "signal"
+description = "The newer kind of digital television from a mast, used for high-definition channels."
+parent = "digital-broadcast"
+wide = true
+widths_hz = [1500000, 8000000]
+waveform = ["noise_like"]
