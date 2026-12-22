@@ -1,0 +1,286 @@
+"""Household sensors, remote controls, tyre sensors, meters and alarms, through rtl_433.
+
+rtl_433 (https://github.com/merbanan/rtl_433) knows some hundreds of devices. This module cuts a stream out of the
+recording around the short bursts, hands it over at the rate the program expects (250 kS/s below 800 MHz, 1 MS/s above)
+and sorts what comes back into six groups, by the table in data/rtl_433.toml. That table also says how many bits of
+checksum each decoder checks. What a device reports never leaves this module except as content.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import cache
+from importlib.resources import files
+from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy import fft
+
+from airsweeper.candidates import merge_spans
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue, Span, score_count
+
+type Event = Mapping[str, Any]
+
+GROUPS = ("weather", "tyre", "remote", "meter", "alarm", "other")
+# These devices exist only where they need no licence, and the decoders are made for them alone. Elsewhere they would
+# find a remote control in every pager.
+BANDS_HZ = ((300_000_000, 470_000_000), (860_000_000, 930_000_000))
+OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN"}  # the srd and lora families name these more exactly
+ENOUGH_BITS = 16
+WINDOWS = 8
+WINDOW_S = 6.0
+STRETCH_S = 1.5
+PAD_S = 0.05
+ROOM_HZ = 6_000  # kept on each side of a candidate
+LEAD_S = 0.6  # rtl_433 sets its level on blocks of 65,536 samples that hold only noise
+NOISE = 0.01  # of full scale, about 30 dB below the lowest level that rtl_433 insists on
+CONTENT = 50  # messages kept
+RECEPTION = {
+    "time",
+    "mod",
+    "freq",
+    "freq1",
+    "freq2",
+    "rssi",
+    "snr",
+    "noise",
+}  # not sent by the device
+
+
+@cache
+def table() -> Mapping[str, tuple[str, int]]:
+    """Group and bits of checksum for every device name of rtl_433."""
+    raw = tomllib.loads((files("airsweeper") / "data" / "rtl_433.toml").read_text("utf-8"))
+    return {name: (group, bits) for group, names in raw.items() for name, bits in names.items()}
+
+
+class Sensors:
+    name = "sensors"
+    version = 1
+    scope: Literal["slice"] = "slice"
+    types = tuple(f"sensor-{group}" for group in GROUPS)
+    needs = ("rtl_433",)
+    facts: Mapping[str, Fact] = {
+        "events": Fact("", 1, 100_000),
+        "group": Fact(words=frozenset(GROUPS)),
+        "protocol": Fact(words=frozenset(table())),
+    }
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            any(low <= candidate.centre_hz <= high for low, high in BANDS_HZ)
+            and candidate.width_hz <= 400_000
+            and candidate.duty < 0.7
+            and candidate.longest_s < STRETCH_S
+            and candidate.snr_db > 4
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
+        # The parts of one burst may be several candidates, so everything that fits in one stream goes in together.
+        left = sorted(subject.candidates, key=lambda c: -c.snr_db)
+        for _ in range(WINDOWS):
+            if not left:
+                break
+            centre = left[0].centre_hz
+            rate = 250_000 if centre < 800_000_000 else 1_000_000
+            inside = [c for c in left if abs(c.centre_hz - centre) <= 0.4 * rate]
+            left = [c for c in left if c not in inside]
+            yield from self._window(subject, context, centre, min(rate, context.rate_hz), inside)
+
+    def _window(
+        self,
+        subject: SliceSubject,
+        context: Context,
+        centre_hz: int,
+        rate_hz: int,
+        inside: Sequence[Candidate],
+    ) -> Iterable[Evidence]:
+        iq, stretches = _cut(subject, centre_hz, rate_hz, inside)
+        if not iq.size:
+            return
+        output = context.run_tool(
+            [
+                *("rtl_433", "-r", "{input}", "-s", str(rate_hz), "-F", "json"),
+                *("-Y", "autolevel", "-Y", "minsnr=6", "-M", "level", "-M", "time:rel:usec"),
+            ],
+            iq.tobytes(),
+            # rtl_433 takes the frequency, the rate and the format from the name
+            f"_{centre_hz / 1e6:.3f}M_{rate_hz // 1000}k.cs16",
+            120.0,
+        )
+        heard: dict[tuple[int, str], dict[int, list[Event]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for line in output.splitlines():
+            if not line.startswith(b"{"):
+                continue
+            event = json.loads(line)
+            model = event.get("model")
+            if isinstance(model, str) and model not in OWN:
+                at = _start(event)
+                stretch = next((s for s in reversed(stretches) if s.at <= at), stretches[0])
+                owner = _owner(event, stretch.on_air.start + at - stretch.at, inside)
+                heard[owner, model][stretch.turn].append(event)
+        for (owner, model), turns in heard.items():
+            events = max(turns.values(), key=len)
+            yield _evidence(_whole(inside[owner], events), model, events)
+
+
+@dataclass(frozen=True, slots=True)
+class _Stretch:
+    at: float  # where it starts in the samples for rtl_433
+    on_air: Span
+    turn: int
+
+
+def _cut(
+    subject: SliceSubject, centre_hz: int, rate_hz: int, inside: Sequence[Candidate]
+) -> tuple[NDArray[np.int16], list[_Stretch]]:
+    """Samples around the bursts, for rtl_433, twice over: only what lies near the candidates, then everything.
+
+    rtl_433 goes by the strength of its whole input, in which a 5 kHz signal drowns in 250 kHz of noise. A weak wide
+    signal shows only its strongest part as a candidate, though, and needs the full width.
+    """
+    total = subject.survey.seconds
+    spans = [
+        Span(max(0.0, s.start - PAD_S), min(total, s.stop + PAD_S)) for c in inside for s in c.spans
+    ]
+    noise = np.sqrt(subject.survey.noise_density(centre_hz - 1e5, centre_hz + 1e5) * rate_hz)
+    rng = np.random.default_rng(0)
+    near: list[NDArray[np.complex64]] = []
+    full: list[NDArray[np.complex64]] = []
+    times: list[Span] = []
+    share, budget = 0.0, WINDOW_S
+    for span in merge_spans(spans, 0.02):
+        seconds = min(span.seconds, STRETCH_S, budget)
+        if seconds < 0.01:
+            break
+        iq = subject.tune(centre_hz, 0.9 * rate_hz, span.start, seconds, rate_hz)
+        time = Span(span.start, span.start + seconds)
+        on_air = [
+            c for c in inside if any(s.start < time.stop and s.stop > time.start for s in c.spans)
+        ]
+        narrowed, kept = _narrowed(iq, centre_hz, rate_hz, on_air)
+        share = max(share, kept)
+        near.append(narrowed)
+        full.append(iq)
+        times.append(time)
+        budget -= seconds
+    if not times:
+        return np.zeros(0, np.int16), []
+    parts: list[NDArray[np.complex64]] = []
+    stretches: list[_Stretch] = []
+    position = 0
+    for turn, (pieces, level) in enumerate(((near, noise * np.sqrt(share)), (full, noise))):
+        lead = _noise(rng, round(LEAD_S * rate_hz), level)
+        parts.append(lead)
+        position += lead.size
+        for iq, time in zip(pieces, times, strict=True):
+            stretches.append(_Stretch(position / rate_hz, time, turn))
+            parts.append(iq)
+            position += iq.size
+    joined = np.concatenate([*parts, _noise(rng, round(PAD_S * rate_hz), noise)])
+    scale = min(NOISE / max(float(noise), 1e-9), 0.7 / float(np.abs(joined).max()))
+    return np.rint(joined.view(np.float32) * (scale * 32_767)).astype(np.int16), stretches
+
+
+def _narrowed(
+    iq: NDArray[np.complex64], centre_hz: int, rate_hz: int, on_air: Sequence[Candidate]
+) -> tuple[NDArray[np.complex64], float]:
+    """Keep only the frequencies around the candidates, and say what share of all that is."""
+    size = fft.next_fast_len(iq.size)
+    offsets = np.fft.fftfreq(size, 1 / rate_hz)
+    keep = np.zeros(size, bool)
+    bands: list[list[float]] = []
+    for c in sorted(on_air, key=lambda c: c.low_hz):
+        room = max(0.6 * c.width_hz, ROOM_HZ)
+        low, high = c.low_hz - centre_hz - room, c.high_hz - centre_hz + room
+        # the two tones of one FSK signal are often two candidates, and what lies between them belongs to it
+        if bands and low - bands[-1][1] < 40_000:
+            bands[-1][1] = max(bands[-1][1], high)
+        else:
+            bands.append([low, high])
+    for low, high in bands:
+        keep |= (offsets >= low) & (offsets <= high)
+    spectrum = fft.fft(iq, size) * keep
+    return fft.ifft(spectrum)[: iq.size].astype(np.complex64), float(keep.mean())
+
+
+def _noise(rng: np.random.Generator, count: int, rms: float) -> NDArray[np.complex64]:
+    pairs = rng.standard_normal((count, 2), np.float32) * np.float32(rms / np.sqrt(2))
+    return pairs.view(np.complex64)[:, 0]
+
+
+def _start(event: Event) -> float:
+    found = re.fullmatch(r"@?([0-9.]+)s?", str(event.get("time", "")))
+    return float(found.group(1)) if found else 0.0
+
+
+def _tones(event: Event) -> list[float]:
+    """The frequency of an on-off keyed packet, or the two of an FSK one, in Hz."""
+    return [float(event[k]) * 1e6 for k in ("freq", "freq1", "freq2") if k in event]
+
+
+def _owner(event: Event, when: float, inside: Sequence[Candidate]) -> int:
+    """The candidate that an event came from: on air at the time, and nearest in frequency."""
+    tones = _tones(event)
+    hz = float(np.mean(tones)) if tones else float(inside[0].centre_hz)
+
+    def distance(index: int) -> tuple[bool, float, float]:
+        c = inside[index]
+        # rtl_433 gives the time at which a packet started or ended, to within a block
+        away = min((max(s.start - when, when - s.stop, 0.0) for s in c.spans), default=9.0)
+        outside = max(c.low_hz - hz, hz - c.high_hz, 0.0)
+        return away > 0.3, outside, -c.width_hz
+
+    return min(range(len(inside)), key=distance)
+
+
+def _whole(candidate: Candidate, events: Sequence[Event]) -> Candidate:
+    """A new candidate over both tones when the search found only one of them."""
+    pairs = [pair for e in events if len(pair := _tones(e)) == 2]
+    if not pairs:
+        return candidate
+    low, high = np.median(np.sort(pairs, axis=1), axis=0).tolist()
+    if candidate.low_hz <= (low + high) / 2 <= candidate.high_hz:
+        return candidate
+    low_hz, high_hz = min(candidate.low_hz, round(low)), max(candidate.high_hz, round(high))
+    return replace(
+        candidate, id=-1, low_hz=low_hz, high_hz=high_hz, centre_hz=(low_hz + high_hz) // 2
+    )
+
+
+def _evidence(candidate: Candidate, model: str, events: Sequence[Event]) -> Evidence:
+    group, bits = table().get(model, ("other", 0))
+    # Some decoders check more on one variant than on another, and say so in "mic". A packet that comes again unchanged
+    # proves nothing new: a stray one that passes once passes every time.
+    checked = len(
+        {
+            json.dumps({k: v for k, v in e.items() if k not in RECEPTION}, sort_keys=True)
+            for e in events
+            if e.get("mic") not in (None, "PARITY")
+        }
+    )
+    # One 8-bit checksum lets one stray packet in 256 through, so two different packets have to pass.
+    decoded = bits >= 8 and bits * checked >= ENOUGH_BITS
+    facts: dict[str, FactValue] = {"events": len(events), "group": group, "carries": "data"}
+    if model in table():
+        facts["protocol"] = model
+    return Evidence(
+        f"sensor-{group}",
+        Certainty.DECODED if decoded else Certainty.LIKELY,
+        score_count(len(events), 1),
+        facts,
+        candidate=candidate,
+        content=tuple(json.dumps(e, sort_keys=True) for e in events[:CONTENT]),
+    )
+
+
+DETECTORS = (Sensors(),)

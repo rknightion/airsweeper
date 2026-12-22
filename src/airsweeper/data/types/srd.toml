@@ -1,0 +1,38 @@
+[sigfox]
+label = "Sigfox"
+kind = "signal"
+parent = "short-range-device"
+description = "A very slow and very narrow message from a sensor or tracker, sent three times to reach far."
+widths_hz = [80, 5000]
+
+[zwave]
+label = "Z-Wave"
+kind = "signal"
+parent = "short-range-device"
+description = "Home automation: switches, locks and sensors that talk to a controller in the house."
+widths_hz = [40000, 220000]
+waveform = ["constant_envelope"]
+
+[wmbus]
+label = "Wireless M-Bus"
+kind = "signal"
+parent = "short-range-device"
+description = "Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes."
+widths_hz = [70000, 330000]
+waveform = ["constant_envelope"]
+
+[ook-device]
+label = "On-off keyed device"
+kind = "signal"
+parent = "short-range-device"
+description = "A simple remote control, bell or sensor that sends data by switching its carrier on and off."
+widths_hz = [1000, 200000]
+waveform = ["on_off"]
+
+[fsk-device]
+label = "FSK device"
+kind = "signal"
+parent = "short-range-device"
+description = "A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies."
+widths_hz = [3000, 500000]
+waveform = ["constant_envelope"]

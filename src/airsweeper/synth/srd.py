@@ -1,0 +1,290 @@
+"""Low-power devices: Sigfox, Z-Wave, wireless M-Bus, plain on-off and FSK devices, and an unnamed data link.
+
+Z-Wave follows ITU-T G.9959 (01/2015). Wireless M-Bus follows EN 13757-4 as set out in the Texas Instruments notes
+SWRA234 (modes S and T) and SWRA522 (mode C). The Sigfox uplink follows draft-zuniga-lpwan-sigfox-system-description and
+the frame types and replica codes that the renard project published. The on-off device uses the timing of the PT2262 and
+EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modules (preamble AA, sync word 2D D4).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from functools import partial
+
+import numpy as np
+
+from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, gfsk, random_bits
+
+METER_ID = "10203040"
+THREE_OF_SIX = (22, 13, 14, 11, 28, 25, 26, 19, 44, 37, 38, 35, 52, 49, 50, 41)
+
+type Burst = Callable[[np.random.Generator], IQ]
+
+
+def _bits(data: Sequence[int]) -> Bits:
+    return np.unpackbits(np.array(data, np.uint8))
+
+
+def _text(pattern: str) -> Bits:
+    return np.array([int(c) for c in pattern], np.uint8)
+
+
+def repeat(
+    rng: np.random.Generator,
+    seconds: float,
+    rate_hz: float,
+    burst: Burst,
+    pause_s: tuple[float, float],
+) -> IQ:
+    """Bursts with random pauses. The first starts almost at once, so that a short recording holds a whole one."""
+    out = np.zeros(round(seconds * rate_hz), np.complex64)
+    at = round(0.05 * rate_hz)
+    while at < out.size:
+        iq = burst(rng)[: out.size - at]
+        out[at : at + iq.size] = iq
+        at += iq.size + round(rng.uniform(*pause_s) * rate_hz)
+    return out
+
+
+# Wireless M-Bus
+
+
+def _mbus_crc(block: Sequence[int]) -> list[int]:
+    value = crc(_bits(block), 0x3D65, 16) ^ 0xFFFF
+    return [value >> 8, value & 0xFF]
+
+
+def mbus_frame(rng: np.random.Generator, layout: str) -> list[int]:
+    """An encrypted meter reading (OMS security mode 5) in frame format A or B."""
+    maker = [ord(c) - 64 for c in "TST"]
+    maker_code = maker[0] << 10 | maker[1] << 5 | maker[2]
+    blocks = int(rng.integers(1, 4))
+    head = [0x44, maker_code & 0xFF, maker_code >> 8]
+    head += [int(METER_ID[i : i + 2], 16) for i in (6, 4, 2, 0)] + [1, 7]
+    body = [0x7A, int(rng.integers(256)), 0, blocks << 4, 5]
+    body += rng.integers(0, 256, 16 * blocks).tolist()
+    if layout == "B":
+        frame = [len(head) + len(body) + 2, *head, *body]
+        return frame + _mbus_crc(frame)
+    first = [len(head) + len(body), *head]
+    out = first + _mbus_crc(first)
+    for start in range(0, len(body), 16):
+        out += body[start : start + 16] + _mbus_crc(body[start : start + 16])
+    return out
+
+
+def mbus_chips(rng: np.random.Generator, mode: str, layout: str = "A") -> Bits:
+    frame = mbus_frame(rng, layout if mode == "C" else "A")
+    if mode == "T":
+        coded = [bits_of(THREE_OF_SIX[n], 6) for byte in frame for n in (byte >> 4, byte & 15)]
+        return np.concatenate([_text("01" * 19 + "0000111101"), *coded, _text("0101")])
+    if mode == "C":
+        start = [0x55] * 4 + [0x54, 0x3D, 0x54, 0xCD if layout == "A" else 0x3D]
+        return _bits(start + frame)
+    data = _bits(frame)
+    halves = np.stack([1 - data, data], axis=1).ravel()
+    return np.concatenate([_text("01" * 15 + "000111011010010110"), halves, _text("0101")])
+
+
+def mbus_burst(rng: np.random.Generator, modes: tuple[str, ...], sps: int, baud: float) -> IQ:
+    mode, layout = str(rng.choice(modes)), str(rng.choice(["A", "B"]))
+    deviation = 45_000 if mode == "C" else 50_000
+    return gfsk(
+        mbus_chips(rng, mode, layout), sps, sps * baud, deviation, 0.0 if mode == "S" else 0.5
+    )
+
+
+def wmbus(modes: tuple[str, ...]) -> Generator:
+    slow = modes == ("S",)
+    baud, sps = (32_768, 24) if slow else (100_000, 8)
+    return _generator(
+        "wmbus",
+        baud * sps,
+        190_000 if slow else 160_000,
+        (868_300_000, 868_300_000) if slow else (868_950_000, 868_950_000),
+        partial(mbus_burst, modes=modes, sps=sps, baud=baud),
+        (0.2, 0.5),
+        markers=("TST", METER_ID),
+    )
+
+
+# Z-Wave
+
+
+def zwave_frame(home: Sequence[int], header: int, body: Sequence[int], rate: str) -> list[int]:
+    """MAC frame from node 1 to node 5: singlecast (header type 1) or acknowledgement (3)."""
+    check = 2 if rate == "R3" else 1
+    frame = [*home, 1, 0x40 | header, 0x01, 10 + len(body) - 1 + check, 5, *body]
+    frame[7] = len(frame) + check
+    if rate == "R3":
+        value = crc(_bits(frame), 0x1021, 16, 0x1D0F)
+        return [*frame, value >> 8, value & 0xFF]
+    total = 0xFF
+    for byte in frame:
+        total ^= byte
+    return [*frame, total]
+
+
+def zwave_burst(rng: np.random.Generator, rate: str) -> IQ:
+    """A command and its acknowledgement, 1 ms later."""
+    home = rng.integers(0xC0, 0x100, 4).tolist()
+    command = [0x9F, 0x03, *rng.integers(0, 256, int(rng.integers(12, 30))).tolist()]
+    baud, deviation, bt, preamble = {
+        "R1": (19_200, 20_000, 0.0, 10),
+        "R2": (40_000, 20_000, 0.0, 10),
+        "R3": (100_000, 29_000, 0.6, 40),
+    }[rate]
+    sps = ZWAVE_RATE[rate] // baud
+    parts = []
+    for header, body in ((1, command), (3, [])):
+        bits = _bits([0x55] * preamble + [0xF0, *zwave_frame(home, header, body, rate)])
+        upper = 1 - bits  # G.9959 sends a 0 on the upper frequency
+        if rate == "R1":
+            # a 0 rises and a 1 falls; the frame ends with eight symbols that do neither
+            upper = np.concatenate(
+                [np.stack([bits, upper], axis=1).ravel(), np.zeros(16, np.uint8)]
+            )
+        parts += [gfsk(upper, sps, sps * baud, deviation, bt)]
+        parts += [np.zeros(round(0.001 * sps * baud), np.complex64)]
+    return np.concatenate(parts)
+
+
+ZWAVE_RATE = {"R1": 384_000, "R2": 400_000, "R3": 800_000}
+
+
+def zwave(rate: str) -> Generator:
+    width, hz = {
+        "R1": (69_000, 868_420_000),
+        "R2": (84_000, 868_400_000),
+        "R3": (105_000, 869_850_000),
+    }[rate]
+    return _generator(
+        "zwave", ZWAVE_RATE[rate], width, (hz, hz), partial(zwave_burst, rate=rate), (0.1, 0.4)
+    )
+
+
+# Sigfox
+
+FRAME_TYPES = (
+    (0x06B, 0x08D, 0x35F, 0x611, 0x94C),
+    (0x6E0, 0x0D2, 0x598, 0x6BF, 0x971),
+    (0x034, 0x302, 0x5A3, 0x72C, 0x997),
+)
+CONTENT_BYTES = (8, 9, 12, 16, 20)
+
+
+def sigfox_bits(content: Bits, kind: int, copy: int) -> Bits:
+    """Preamble, frame type, content and CRC. The second and third copies go through a convolutional code."""
+    checked = np.concatenate([content, bits_of(crc(content, 0x1021, 16) ^ 0xFFFF, 16)])
+    padded = np.concatenate([np.zeros(2, np.uint8), checked])
+    coded = {
+        0: checked,
+        1: checked ^ padded[1:-1] ^ padded[:-2],
+        2: checked ^ padded[:-2],
+    }[copy]
+    return np.concatenate([_text("10" * 10), bits_of(FRAME_TYPES[copy][kind], 12), coded])
+
+
+def sigfox_wave(rng: np.random.Generator, seconds: float, baud: int, kinds: tuple[int, ...]) -> IQ:
+    """Three copies. A real device hops within 192 kHz between them; here they stay on one frequency."""
+    rate, sps = baud * 40, 40
+    kind = int(rng.choice(kinds))
+    content = random_bits(rng, 8 * CONTENT_BYTES[kind])
+    out = np.zeros(round(seconds * rate), np.complex64)
+    at = round(0.05 * rate)
+    copy = 0
+    while at < out.size:
+        bits = sigfox_bits(content, kind, copy % 3)
+        # differential: a 0 turns the phase over, a 1 keeps it
+        signs = np.cumprod(np.concatenate([[1], np.where(bits == 0, -1, 1)]))
+        # the carrier dips to nothing while the phase turns, which keeps the signal narrow
+        dip = np.abs(np.cos(2 * np.pi * (np.arange(sps // 2) + 0.5) / sps))
+        wave = np.repeat(signs.astype(float), sps)
+        for i in np.flatnonzero(np.diff(signs)) + 1:
+            wave[i * sps - sps // 4 : i * sps + sps // 4] *= dip
+        wave[: sps // 4] *= dip[sps // 4 :]
+        wave[-(sps // 4) :] *= dip[: sps // 4]
+        part = wave[: out.size - at]
+        out[at : at + part.size] = part
+        at += wave.size + round(0.5 * rate)
+        copy += 1
+    return out
+
+
+# Devices without a public standard
+
+
+def ook_wave(rng: np.random.Generator, seconds: float) -> IQ:
+    """A 24-bit code with one and three part pulses, sent eight times for each press of the button."""
+    rate = 100_000
+    unit_samples = int(rng.integers(30, 50))
+    out = np.zeros(round(seconds * rate), np.complex64)
+    at = round(0.05 * rate)
+    while at < out.size:
+        code = [*random_bits(rng, 24).tolist()]
+        code[:2] = [0, 1]
+        packet = np.concatenate(
+            [np.repeat([1, 0], [3, 1] if bit else [1, 3]) for bit in code]
+            + [np.repeat([1, 0], [1, 31])]
+        )
+        press = np.repeat(np.tile(packet, 8), unit_samples)[: out.size - at].astype(np.float64)
+        # transmitters switch in some tens of microseconds, not at once
+        out[at : at + press.size] = np.convolve(press, np.ones(5) / 5, "same")
+        at += press.size + round(rng.uniform(0.2, 0.5) * rate)
+    return out
+
+
+def fsk_burst(rng: np.random.Generator) -> IQ:
+    """One packet, three times over."""
+    payload = rng.integers(0, 256, int(rng.integers(12, 25))).tolist()
+    frame = [len(payload), *payload]
+    value = crc(_bits(frame), 0x1021, 16, 0xFFFF)
+    bits = _bits([0xAA] * 5 + [0x2D, 0xD4, *frame, value >> 8, value & 0xFF])
+    one = gfsk(bits, 20, 384_000, 20_000, 0.5)
+    return np.concatenate([one, np.zeros(11_520, np.complex64)] * 3)
+
+
+def data_wave(rng: np.random.Generator, seconds: float) -> IQ:
+    """A steady 2-level link of scrambled bits, with no framing that anybody would know."""
+    return gfsk(random_bits(rng, round(seconds * 19_200)), 5, 96_000, 5_000, 0.5)
+
+
+def _generator(
+    type_id: str,
+    rate_hz: float,
+    width_hz: float,
+    band_hz: tuple[int, int],
+    burst: Burst,
+    pause_s: tuple[float, float],
+    markers: tuple[str, ...] = (),
+) -> Generator:
+    return Generator(
+        type_id,
+        rate_hz,
+        width_hz,
+        band_hz,
+        partial(repeat, rate_hz=rate_hz, burst=burst, pause_s=pause_s),
+        min_seconds=1.0,
+        markers=markers,
+    )
+
+
+def sigfox(baud: int, kinds: tuple[int, ...]) -> Generator:
+    return Generator(
+        "sigfox",
+        baud * 40,
+        2.8 * baud,  # 99% of the power; the main lobe alone is about one baud wide
+        (868_034_000, 868_226_000),
+        partial(sigfox_wave, baud=baud, kinds=kinds),
+        min_seconds=2.5,
+    )
+
+
+GENERATORS = (
+    sigfox(100, (0, 1, 2, 3, 4)),
+    zwave("R3"),
+    wmbus(("T", "C")),
+    Generator("ook-device", 100_000, 11_000, (433_100_000, 434_700_000), ook_wave),
+    _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),
+    Generator("data", 96_000, 21_000, (450_000_000, 460_000_000), data_wave),
+)
