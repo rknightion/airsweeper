@@ -1,0 +1,41 @@
+# Modes used mostly by radio amateurs.
+
+[cw]
+label = "Morse code"
+kind = "signal"
+parent = "amateur"
+description = "Morse code sent by switching a carrier on and off."
+widths_hz = [50, 5000]
+waveform = ["carrier", "on_off"]
+
+[rtty]
+label = "Radio teletype (RTTY)"
+kind = "signal"
+parent = "amateur"
+description = "Text sent letter by letter as two alternating tones, as teleprinters did."
+widths_hz = [200, 6000]
+waveform = ["constant_envelope"]
+
+[psk31]
+label = "PSK31"
+kind = "signal"
+parent = "amateur"
+description = "Typed conversation sent by reversing the phase of a very narrow signal."
+widths_hz = [40, 5000]
+waveform = ["carrier"]
+
+[ft8]
+label = "FT8"
+kind = "signal"
+parent = "amateur"
+description = "Very short messages in fixed 15-second slots, made for weak signals."
+widths_hz = [45, 6000]
+waveform = ["constant_envelope"]
+
+[sstv]
+label = "Slow-scan television (SSTV)"
+kind = "signal"
+parent = "amateur"
+description = "A still picture sent as changing tones, line by line."
+widths_hz = [1000, 20000]
+waveform = ["constant_envelope"]
