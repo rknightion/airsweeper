@@ -1,0 +1,18 @@
+# docker compose up -d      then open http://localhost:8080
+services:
+  airsweeper:
+    image: ghcr.io/rknightion/airsweeper:latest
+    restart: unless-stopped
+    ports:
+      # The page has no login. This makes it visible on this computer only.
+      # Use "8080:8080" to reach it from the rest of your home network.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - airsweeper:/data
+    devices:
+      # lets the container use USB radios; remove it if you have none
+      - /dev/bus/usb
+    # a sweep that is stopped finishes the file it is writing
+    stop_grace_period: 1m
+volumes:
+  airsweeper:

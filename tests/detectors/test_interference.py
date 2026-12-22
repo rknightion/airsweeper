@@ -51,3 +51,10 @@ def test_a_tone_on_a_carrier_is_not_a_bare_carrier() -> None:
     tone = Generator("am", 48_000, 1000, (0, 0), make)
     found = analyse([Placement(tone, 110_100_000, 20.0)], 110_000_000, 2.0, detectors=OWN)
     assert [o.named.type for o in found] == [None]
+
+
+def test_a_transmitter_on_for_two_seconds_with_nothing_said_is_a_carrier() -> None:
+    carrier = generators()["carrier"]
+    placed = [Placement(carrier, 433_200_000, 20.0, start_s=2.0, seconds=2.0)]
+    found = analyse(placed, 433_000_000, 6.0, detectors=["carrier"])
+    assert [o.named.type for o in found] == ["carrier"]

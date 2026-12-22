@@ -34,7 +34,7 @@ typecheck:
 # Run the tests
 [group('check')]
 test:
-    uv run --locked python -m pytest -q
+    OPENBLAS_NUM_THREADS=1 uv run --locked python -m pytest -q -n auto
     python3 -m unittest discover -s bin -p 'test_leak_scan.py'
 
 # Everything that must pass before a commit
@@ -50,6 +50,13 @@ bench *ARGS:
 [group('build')]
 image:
     docker build --tag airsweeper:dev .
+
+# Run the demo in the image and check that every expected signal is found
+[group('build')]
+image-demo tag="airsweeper:dev":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker run --rm {{ tag }} demo --no-web --check
 
 # Install the leak-gate git hooks
 [group('dev')]

@@ -202,7 +202,7 @@ class Pulses:
 
 
 class Carrier:
-    """A steady line with no modulation. Any measured signal type beats it; see naming.py."""
+    """A line with no modulation for at least a second. Any measured signal type beats it; see naming.py."""
 
     name = "carrier"
     version = 1
@@ -212,18 +212,19 @@ class Carrier:
     facts: Mapping[str, Fact] = {"steadiness": Fact("Hz", 0, 1e4)}
 
     def wants(self, candidate: Candidate) -> bool:
-        return candidate.duty > 0.85 and candidate.width_hz < 12_000
+        return candidate.longest_s >= 1.2 and candidate.width_hz < 12_000
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         rate = subject.rate_hz
         size = rate  # one second
-        if subject.iq.size < size:
+        whole = subject.iq if subject.candidate.duty > 0.85 else self._longest(subject)
+        if whole.size < size:
             return
-        starts = np.linspace(0, subject.iq.size - size, min(4, subject.iq.size // size)).astype(int)
+        starts = np.linspace(0, whole.size - size, min(4, whole.size // size)).astype(int)
         noise = subject.noise_power
         extra, tones, lines, snrs = [], [], [], []
         for start in starts:
-            iq = subject.iq[start : start + size]
+            iq = whole[start : start + size]
             spectrum = fft.fftshift(np.abs(fft.fft(iq * np.hanning(size))) ** 2)
             spectrum *= 1.0 / (np.sum(np.hanning(size) ** 2) * size)  # sums to the mean power
             top = int(np.argmax(spectrum))
@@ -250,6 +251,13 @@ class Carrier:
             score_db(snr_db - 4),
             {"steadiness": float(np.ptp(lines))},
         )
+
+    def _longest(self, subject: Channel) -> NDArray[np.complex64]:
+        """The longest time on air without a break, less a little at each end."""
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], subject.active.astype(np.int8), [0]])))
+        start, stop = max(edges.reshape(-1, 2).tolist(), key=lambda e: e[1] - e[0], default=(0, 0))
+        trim = subject.rate_hz // 50
+        return subject.iq[start + trim : max(start + trim, stop - trim)]
 
 
 DETECTORS = (SteadyComb(), PulsedComb(), Pulses(), Carrier())

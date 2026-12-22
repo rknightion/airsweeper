@@ -99,7 +99,7 @@ async function overview(mine) {
   const covered = stretches(slices.slices, 0, 0, true).reduce((sum, p) => sum + p.high - p.low, 0);
   const controls = el("div", { class: "controls" },
     el("label", {}, "From (MHz)", low), el("label", {}, "To (MHz)", high),
-    el("label", {}, "Type", choice("type", [["", "All types"], ["unknown", "Unknown"], ...heard.map((t) => [t.id, t.label])])),
+    el("label", {}, "Type", choice("type", [["", "All types"], ["unknown", "Unknown"], ["weak", "Too weak to name"], ...heard.map((t) => [t.id, t.label])])),
     el("label", {}, "Show", choice("kind", [["", "Everything"], ["signal", "Signals"], ["interference", "Interference"], ["artefact", "Receiver artefacts"]])),
     el("label", {}, "At least", choice("certainty", [["", "Any certainty"], ["likely", "Likely"], ["measured", "Measured"], ["decoded", "Decoded"]])),
     radios.length > 1 ? el("label", {}, "Radio", choice("radio", radios.map((r) => [r, r]))) : null,
@@ -147,7 +147,7 @@ function tiles(status) {
   const meter = (share) => { const bar = el("span"); bar.style.width = `${Math.round(100 * Math.min(1, share))}%`; return el("div", { class: "meter" }, bar); };
   return el("section", { class: "panel tiles" },
     el("div", {}, el("strong", {}, String(named)), el("span", {}, "signals named")),
-    el("div", {}, el("strong", {}, String(s.unknown || 0)), el("span", {}, el("a", { href: "#/unknown" }, "unknown"))),
+    el("div", {}, el("strong", {}, String(s.unknown || 0)), el("span", {}, el("a", { href: "#/unknown" }, "unknown"), s.weak ? `, and ${s.weak} too weak to name` : "")),
     el("div", {}, el("strong", {}, `${done} of ${all}`), el("span", {}, "recordings analysed", r.failed ? `, ${r.failed} failed` : ""), meter(all ? done / all : 0)),
     p ? el("div", {}, el("strong", {}, `${p.recordings} of ${p.expected}`), el("span", {}, `recorded in pass "${p.name}"`), meter(p.recordings / p.expected)) : null,
     el("div", {}, el("strong", {}, bytes(status.used_bytes)), el("span", {}, `of recordings, ${bytes(status.free_bytes)} free`)));

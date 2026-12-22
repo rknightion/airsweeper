@@ -26,7 +26,7 @@ from airsweeper.trial import analyse, one
 
 QUALITY = Path(__file__).parent / "data" / "quality"
 CI_LEVELS = (10.0, 20.0)
-FULL_LEVELS = (0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0)
+FULL_LEVELS = (0.0, 5.0, 10.0, 15.0, 20.0, 30.0)
 BAR_DB = 15.0
 BAR = 0.9
 FALSE_BAR = 0.01
@@ -339,19 +339,24 @@ def run(
     out: Path | None = None,
     jobs: int = 0,
     trials: int = 0,
+    shard: str = "1/1",
 ) -> int:
     known = load()
+    part, parts = (int(x) for x in shard.split("/"))
     chosen = [
         t
         for t in recognised()
         if (not families or known[t].family in families) and (not types or t in types)
     ]
+    # slow types are spread evenly; each part has its own scenes with no signal
+    chosen = sorted(chosen, key=lambda t: -generators()[t].min_seconds)[part - 1 :: parts]
     if profile == "local":
         return _local(chosen, background, trials or 5)
     quick = [t for t in chosen if generators()[t].min_seconds <= CI_LONGEST_S]
     began = time.monotonic()
     if update or profile == "full":
         tasks = tasks_for(chosen, FULL_LEVELS, trials or 40, 24)
+        print(f"{len(tasks)} trials", file=sys.stderr, flush=True)
         summary = summarise(execute(tasks, jobs))
         title = "Benchmark"
         if update:

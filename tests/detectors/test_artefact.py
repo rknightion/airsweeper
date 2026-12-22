@@ -51,3 +51,16 @@ def test_overload_is_reported(tmp_path: Path) -> None:
     assert analysis.clip > 0.1
     names = {o.named.type: o.named.certainty for o in analysis.observations}
     assert names["overload"] >= Certainty.LIKELY
+
+
+def test_the_skirt_of_a_strong_signal_is_not_a_signal() -> None:
+    strong, weak = generators()["tetra-down"], generators()["carrier"]
+    centre = 393_000_000
+    seen = analyse(
+        [Placement(strong, centre + 100_000, 45.0), Placement(weak, centre + 130_000, 15.0)],
+        centre,
+        2.0,
+        detectors=["artefacts"],
+    )
+    near = [o for o in seen if abs(o.candidate.centre_hz - centre - 130_000) < 3000]
+    assert [o.named.type for o in near] == ["spill"]

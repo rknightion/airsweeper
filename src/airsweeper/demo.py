@@ -11,7 +11,7 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.config import load
 from airsweeper.model import Certainty
 from airsweeper.record import Recorder
-from airsweeper.sources.synthetic import Synthetic, demo_ranges
+from airsweeper.sources.synthetic import Synthetic, demo_ranges, world
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load as load_types
 
@@ -33,7 +33,9 @@ ranges_mhz = {ranges}
 """
 
 
-def run(root: Path, seconds: float, web: bool, country: str | None = None) -> int:
+def run(
+    root: Path, seconds: float, web: bool, country: str | None = None, check: bool = False
+) -> int:
     folder = Folder(root)
     folder.make()
     if country is None:
@@ -57,11 +59,36 @@ def run(root: Path, seconds: float, web: bool, country: str | None = None) -> in
         analyser.close()
     print(f"finished in {time.monotonic() - began:.0f} s\n", flush=True)
     summary(folder)
+    lost = missed(folder) if check else []
+    for text in lost:
+        print(f"not found: {text}")
+    if lost:
+        return 1
     if web:
         from airsweeper.web import serve
 
         serve(folder, config)
     return 0
+
+
+def missed(folder: Folder) -> list[str]:
+    """Signals of the demo that did not get their right name."""
+    types = load_types()
+    catalogue = Catalogue(folder.catalogue, readonly=True)
+    heard = catalogue.rows("SELECT low_hz, high_hz, type FROM observation")
+    catalogue.close()
+    out = []
+    for generator, hz, _ in world():
+        middle = hz + generator.offset_hz
+        names = {
+            row["type"]
+            for row in heard
+            if row["low_hz"] - 5000 <= middle <= row["high_hz"] + 5000 and row["type"]
+        }
+        known = generator.type in types
+        if known and not any(types.is_a(name, generator.type) for name in names):
+            out.append(f"{generator.type} at {hz / 1e6:.3f} MHz, named {sorted(names)}")
+    return out
 
 
 def summary(folder: Folder) -> None:

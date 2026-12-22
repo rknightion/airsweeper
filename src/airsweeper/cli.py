@@ -61,6 +61,9 @@ def _parser() -> argparse.ArgumentParser:
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
     command.add_argument("--no-web", action="store_true", help="stop after the analysis")
+    command.add_argument(
+        "--check", action="store_true", help="fail when a signal of the demo was not named"
+    )
     command = add("import", "copy SigMF recordings into the data folder")
     command.add_argument("paths", nargs="+", type=Path, metavar="PATH")
     command.add_argument("--move", action="store_true", help="move them instead")
@@ -93,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--update-quality", action="store_true")
     command.add_argument("--jobs", type=int, default=0, help="processes (default: one a core)")
     command.add_argument("--trials", type=int, default=0, help="for each type and strength")
+    command.add_argument("--shard", default="1/1", help="which part of the types, as in 2/4")
     command.add_argument("--out", type=Path)
     add("fetch-register", "get the current UK licence register from Ofcom")
     add("doctor", "check radios, programs and the disk")
@@ -271,7 +275,11 @@ class App:
         from airsweeper.demo import run
 
         return run(
-            self.folder.root / "demo", self.args.seconds, not self.args.no_web, self.args.country
+            self.folder.root / "demo",
+            self.args.seconds,
+            not self.args.no_web,
+            self.args.country,
+            self.args.check,
         )
 
     def fetch_register(self) -> int:
@@ -399,6 +407,7 @@ class App:
             out=args.out,
             jobs=args.jobs,
             trials=args.trials,
+            shard=args.shard,
         )
 
     def doctor(self) -> int:

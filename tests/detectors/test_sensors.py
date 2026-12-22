@@ -107,7 +107,8 @@ def test_level_follows_the_checksum(
 
 
 def test_unknown_model_is_other_and_its_name_is_no_fact(stand_in: Any) -> None:
-    (found,) = stand_in([_event("Made-Up-TEST1", "01")])
+    assert stand_in([_event("Made-Up-TEST1", "01")]) == []  # one packet, no known checksum
+    (found,) = stand_in([_event("Made-Up-TEST1", "01"), _event("Made-Up-TEST1", "02")])
     assert (found.type, found.certainty) == ("sensor-other", Certainty.LIKELY)
     assert "protocol" not in found.facts
 

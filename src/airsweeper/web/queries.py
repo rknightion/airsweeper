@@ -29,6 +29,7 @@ SORTS = {
     "last": "s.last DESC, s.centre_hz",
 }
 LEVELS = ("unknown", "likely", "measured", "decoded")
+WEAK = "(s.type IS NULL AND s.best_snr_db < 10)"  # hardly any detector can name these
 
 
 class NotFound(LookupError):
@@ -82,7 +83,7 @@ class Queries:
             "SELECT count(*) AS count, coalesce(sum(synthetic), 0) AS synthetic FROM recording"
         )[0]
         counts = self._rows(
-            "SELECT certainty, count(*) AS count FROM signal GROUP BY certainty ORDER BY certainty"
+            f"SELECT certainty, {WEAK} AS weak, count(*) AS count FROM signal s GROUP BY 1, 2"
         )
         return {
             "version": __version__,
@@ -91,7 +92,9 @@ class Queries:
             "synthetic": made["count"] > 0 and made["count"] == made["synthetic"],
             "parts": self._rows("SELECT * FROM status ORDER BY part"),
             "recordings": states,
-            "signals": {LEVELS[row["certainty"]]: row["count"] for row in counts},
+            "signals": {
+                "weak" if row["weak"] else LEVELS[row["certainty"]]: row["count"] for row in counts
+            },
             "used_bytes": self.folder.used(),
             "free_bytes": self.folder.free(),
             "reserve_bytes": self.config.storage.reserve_gb * 1e9,
@@ -145,8 +148,14 @@ class Queries:
             where.append("s.centre_hz - s.width_hz / 2 <= ?")
             values.append(high)
         known = load()
+        if type_id == "weak":
+            where.append(WEAK)
+        elif not group and not (low and high and high - low <= 200_000):
+            where.append(f"NOT {WEAK}")  # there are many; a closer look at a place shows them
         if type_id == "unknown":
             where.append("s.type IS NULL")
+        elif type_id == "weak":
+            pass
         elif type_id:
             ids = [t for t in known if known.is_a(t, type_id)] if type_id in known else [type_id]
             marks = ",".join("?" * len(ids))

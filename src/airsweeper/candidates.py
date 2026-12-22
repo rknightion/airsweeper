@@ -20,6 +20,7 @@ JOIN_BINS = 5
 SPLIT_HZ = 20_000
 SPLIT_DB = 8.0
 GROW_DB = 4.0
+CORE_DB = 20.0
 COMPANION_HZ, TOUCH_HZ = 60_000, 3000
 TONES_HZ = 10_000  # largest gap between the tones of one signal
 CLICK_HZ, CLICK_S = 15_000, 0.008
@@ -281,6 +282,24 @@ def _broadband(survey: Survey) -> list[_Patch]:
     return out
 
 
+def _cores(cells: NDArray[np.uint8], moment: _Patch) -> list[_Patch]:
+    """The narrow signals that lifted the whole slice for a moment, or the moment itself if none did.
+
+    A very strong transmitter close by raises everything else through the receiver's own limits.
+    """
+    level = HALF_DB[cells[moment.start : moment.stop, moment.low : moment.high]].mean(axis=0)
+    around, top = float(np.median(level)), float(level.max())
+    if top < 10 ** (CORE_DB / 10) * around:
+        return [moment]
+    out = []
+    for start, stop in _runs(level > max(10 * around, top / 100), 3):
+        low, high = _edges(level[start:stop], 0.02)
+        power = float(level[start + low : start + high].mean()) - 1.0
+        first = moment.low + start
+        out.append(_Patch(first + low, first + high, moment.start, moment.stop, power))
+    return out
+
+
 def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> list[_Patch]:
     """Connected areas of the burst map that hold at least one cell noise would not reach."""
     assert survey.bursts is not None
@@ -288,9 +307,10 @@ def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> 
     hit = round(burst_threshold_db(survey) * 2)
     grow = round(GROW_DB * 2)
     mask = (cells > grow) & _usable_columns(survey) & ~skip
-    out = list(moments)
-    for patch in out:
+    out = []
+    for patch in moments:
         mask[patch.start : patch.stop] = False
+        out += _cores(cells, patch)
     labels, count = ndimage.label(mask, np.ones((3, 3), int))
     strong = np.unique(labels[(cells >= hit) & mask])
     strong = strong[strong > 0]

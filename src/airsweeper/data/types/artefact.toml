@@ -12,3 +12,8 @@ description = "A weak copy of a strong signal on the other side of the centre, m
 label = "Receiver artefact: overload"
 kind = "artefact"
 description = "The receiver was driven too hard, so parts of this slice may not be real."
+
+[spill]
+label = "Edge of a strong neighbour"
+kind = "artefact"
+description = "Weak power beside a signal at least 30 dB stronger that is on air at the same time. It comes from that transmitter or from the receiver, and is not a signal of its own."

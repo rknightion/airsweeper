@@ -31,7 +31,14 @@ type Event = Mapping[str, Any]
 GROUPS = ("weather", "tyre", "remote", "meter", "alarm", "other")
 # These devices exist only where they need no licence, and the decoders are made for them alone. Elsewhere they would
 # find a remote control in every pager.
-BANDS_HZ = ((300_000_000, 470_000_000), (860_000_000, 930_000_000))
+BANDS_HZ = (
+    (302_000_000, 320_000_000),
+    (344_000_000, 346_000_000),
+    (389_000_000, 391_000_000),
+    (433_000_000, 434_900_000),
+    (863_000_000, 876_000_000),
+    (902_000_000, 928_000_000),
+)
 OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN"}  # the srd and lora families name these more exactly
 ENOUGH_BITS = 16
 WINDOWS = 8
@@ -130,6 +137,8 @@ class Sensors:
                 heard[owner, model][stretch.turn].append(event)
         for (owner, model), turns in heard.items():
             events = max(turns.values(), key=len)
+            if len(events) < 2 and table().get(model, ("other", 0))[1] < 8:
+                continue  # one packet with no checksum: noise and other systems make those too
             yield _evidence(_whole(inside[owner], events), model, events)
 
 

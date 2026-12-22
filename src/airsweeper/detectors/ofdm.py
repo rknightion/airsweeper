@@ -558,7 +558,13 @@ class Ofdm:
         guard: float,
         place: Candidate,
         more: Mapping[str, FactValue] | None = None,
-    ) -> Evidence:
+    ) -> Evidence | None:
+        low, high = usable_edges(look.survey)
+        cut_off = place.low_hz - low < 100_000 or high - place.high_hz < 100_000
+        if type_id.startswith("dvb") and (
+            place.snr_db < 0 or place.width_hz < (0.6 * min(high - low, 5e6) if cut_off else 5e6)
+        ):
+            return None  # a television channel is wide and even; this is a trace of something else
         facts: dict[str, FactValue] = {
             "spacing_hz": round(1e6 / useful_us, 1),
             "prefix_ratio": round(guard, 4),
