@@ -52,6 +52,7 @@ class _Child:
     recording: int
     name: str
     limit: float
+    mhz: float
     began: float = field(default_factory=time.monotonic)
     step: str = ""
     changed: float = field(default_factory=time.monotonic)
@@ -74,6 +75,7 @@ class Analyser:
         self.preparers, self.examiners = min(preparers, most), min(examiners, most)
         self.off: dict[int, set[str]] = {}
         self.children: list[_Child] = []
+        self.said: str | None = None
         folder.make()
         self._lock = (folder.root / "analyse.lock").open("a")
         try:
@@ -89,6 +91,7 @@ class Analyser:
             child.process.kill()
             child.process.wait()
         self.children.clear()
+        self.catalogue.status("analyse", "stopped")
         self.catalogue.put_back_running()
         self.catalogue.close()
         self._lock.close()
@@ -97,14 +100,24 @@ class Analyser:
         while True:
             self._start("prepare", "ready", "preparing", self.preparers)
             self._start("examine", "prepared", "examining", self.examiners)
+            self._say()
             if not self.children:
                 if once:
                     return
-                self.catalogue.status("analyse", "waiting", "for new recordings")
                 time.sleep(1.0)
             for child in list(self.children):
                 self._watch(child)
             time.sleep(0.05)
+
+    def _say(self) -> None:
+        """Tell the page what is being worked on, when that has changed."""
+        places = sorted({child.mhz for child in self.children})
+        said = " and ".join(f"{mhz:.2f}" for mhz in places)
+        if said != self.said:
+            self.said = said
+            self.catalogue.status(
+                "analyse", "working" if said else "waiting", said and f"{said} MHz"
+            )
 
     def _start(self, kind: str, state: str, running_state: str, most: int) -> None:
         while sum(child.kind == kind for child in self.children) < most:
@@ -120,8 +133,8 @@ class Analyser:
             for name in sorted(self.off.get(row["id"], ())):
                 argv += ["--off", name]
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, env=os.environ | ONE_THREAD)
-            self.children.append(_Child(process, kind, row["id"], row["name"], limit))
-            self.catalogue.status(kind, "working", row["name"])
+            mhz = row["centre_hz"] / 1e6
+            self.children.append(_Child(process, kind, row["id"], row["name"], limit, mhz))
 
     def _watch(self, child: _Child) -> None:
         code = child.process.poll()

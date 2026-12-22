@@ -106,7 +106,7 @@ async function overview(mine) {
     el("button", { onclick: () => { Object.assign(shown, { low: 0, high: 0, type: "", kind: "", certainty: "", limit: 200 }); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
-    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Times when nothing was recorded are left out."), controls, chart,
+    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, chart,
       el("ul", { class: "legend" }, el("li", {}, el("span", { class: "dot named" }), "Named signal"), el("li", {}, el("span", { class: "dot unknown" }), "Unknown"), el("li", {}, el("span", { class: "dot" }), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, list));
 
@@ -201,7 +201,7 @@ async function signal(mine, id) {
     o.content.length ? el("div", {}, el("h2", {}, "Content"), o.content.map((c) => el("p", {}, c))) : null,
     o.samples_kept ? el("p", {}, cutLink(o, "Download these samples")) : el("p", { class: "quiet" }, "The samples were removed."));
   const users = s.possible_users || [];
-  view.replaceChildren(
+  view.replaceChildren(...[
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
       facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
         ["Also heard as", s.also.map((a) => `${a.type.label} (${a.certainty}, ${a.visits}x)`).join(", ")], ["Group", s.group && el("a", { href: `#/unknown/${s.group}` }, "Signals like this one")]])),
@@ -211,7 +211,7 @@ async function signal(mine, id) {
     el("section", { class: "panel" }, el("h2", {}, "Each time it was heard"), s.observations.map(reading)),
     el("div", { class: "two" },
       s.band_detail ? el("section", { class: "panel" }, el("h2", {}, "What the band plan says"), facts([["Band", s.band_detail.name], ["From", `${mhz(s.band_detail.low_hz)} MHz`], ["To", `${mhz(s.band_detail.high_hz)} MHz`], ["Expected", s.band_detail.types.map((t) => t.label).join(", ")], ["Channel spacing", s.band_detail.raster_hz ? width(s.band_detail.raster_hz) : ""], ["Channel", s.channel], ["Source", s.band_detail.source]])) : null,
-      s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty)] })))) : null));
+      s.neighbours.length ? el("section", { class: "panel" }, el("h2", {}, "Close by"), table([["Frequency (MHz)", { num: true }], ["Name"], ["Certainty"]], s.neighbours.map((n) => ({ href: `#/signal/${n.id}`, cells: [el("a", { href: `#/signal/${n.id}` }, mhz(n.centre_hz)), label(n), level(n.certainty)] })))) : null)].filter(Boolean));
   try {
     const pad = Math.max(12000, 1.2 * s.width_hz);
     const data = await get(`waterfall/${best.recording}`, { low: Math.max(1, Math.round(best.low_hz - pad)), high: Math.round(best.high_hz + pad) });
@@ -299,7 +299,7 @@ async function pulse() {
   const line = document.getElementById("state"), notice = document.getElementById("notice");
   try {
     const s = await get("status");
-    const busy = s.parts.filter((p) => ["recording", "working", "paused", "retrying"].includes(p.state)).map((p) => `${p.part.replace(":", " ")}: ${p.state} ${p.detail}`);
+    const busy = s.parts.filter((p) => ["recording", "working", "paused", "retrying"].includes(p.state)).map((p) => (p.part === "analyse" ? `Analysing ${p.detail}` : `${p.part.replace("record:", "")}: ${p.state} ${p.detail}`));
     line.textContent = busy.join("; ") || `version ${s.version}`;
     const says = [];
     if (s.synthetic) says.push("These signals are invented. Nothing here was heard on the air.");

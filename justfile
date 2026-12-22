@@ -8,29 +8,36 @@ default:
 setup: hooks
     uv sync --locked --group dev
 
+# Format Python and this file
 [group('dev')]
 fmt:
     uv run --locked ruff format .
     just --fmt
 
+# Check the formatting
 [group('check')]
 fmt-check:
     uv run --locked ruff format --check .
     just --fmt --check
 
+# Lint Python and check that the page's scripts parse
 [group('check')]
 lint:
     uv run --locked ruff check .
+    for f in src/airsweeper/web/static/*.js; do node --check "$f"; done
 
+# Check the types
 [group('check')]
 typecheck:
     uv run --locked ty check src tests
 
+# Run the tests
 [group('check')]
 test:
     uv run --locked python -m pytest -q
     python3 -m unittest discover -s bin -p 'test_leak_scan.py'
 
+# Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak
 
@@ -40,10 +47,11 @@ bench *ARGS:
     uv run --locked airsweeper bench {{ ARGS }}
 
 # Build the container image for this machine
-[group('dev')]
+[group('build')]
 image:
     docker build --tag airsweeper:dev .
 
+# Install the leak-gate git hooks
 [group('dev')]
 hooks:
     #!/usr/bin/env bash
@@ -53,6 +61,7 @@ hooks:
     mkdir -p "$dir"
     for hook in pre-commit commit-msg pre-push; do install -m 0755 "hooks/$hook" "$dir/$hook"; done
 
+# Scan the tree and the history for things that must not be public
 [group('check')]
 leak:
     #!/usr/bin/env bash

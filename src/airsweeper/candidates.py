@@ -266,7 +266,9 @@ def _broadband(survey: Survey) -> list[_Patch]:
     if len(_runs(share > level)) >= 3:  # with pulses about, look for their weaker ones as well
         spread = 1.4826 * float(np.median(np.abs(share - np.median(share))))
         level = min(level, max(0.05, float(np.median(share)) + 8 * spread))
-    for start, stop in _runs(share > level):
+    # a pulse lifts the whole slice; a wide signal, however short, leaves some part of it quiet
+    quarters = np.array([part.mean(axis=1) for part in np.array_split(raised, 4, axis=1)])
+    for start, stop in _runs((share > level) & (quarters.min(axis=0) > 0.4 * level)):
         part = HALF_DB[survey.bursts[start:stop][:, where]].mean(axis=0) - 1.0
         out.append(_Patch(int(where[0]), int(where[-1]) + 1, start, stop, float(part.mean())))
     return out
