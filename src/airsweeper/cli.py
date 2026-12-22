@@ -94,6 +94,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--jobs", type=int, default=0, help="processes (default: one a core)")
     command.add_argument("--trials", type=int, default=0, help="for each type and strength")
     command.add_argument("--out", type=Path)
+    add("fetch-register", "get the current UK licence register from Ofcom")
     add("doctor", "check radios, programs and the disk")
     command = commands.add_parser("_job", parents=[shared])
     command.add_argument("kind", choices=("prepare", "examine"))
@@ -272,6 +273,17 @@ class App:
         return run(
             self.folder.root / "demo", self.args.seconds, not self.args.no_web, self.args.country
         )
+
+    def fetch_register(self) -> int:
+        from airsweeper.reference import RegisterError, fetch
+
+        print("fetching the register from Ofcom, about 55 MB", flush=True)
+        try:
+            rows, dated = fetch(self.folder.root / "reference")
+        except RegisterError as error:
+            raise Failure(str(error)) from error
+        print(f"kept {rows} transmitters from the file dated {dated.isoformat()}")
+        return OK
 
     def import_(self) -> int:
         from airsweeper.maintain import bring_in
@@ -475,7 +487,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         app = App(args)
         command: Callable[[], int] = getattr(
-            app, {"import": "import_", "_job": "job"}.get(args.command, args.command)
+            app,
+            {"import": "import_", "_job": "job"}.get(args.command, args.command.replace("-", "_")),
         )
         return command()
     except ConfigError as error:

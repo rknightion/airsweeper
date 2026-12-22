@@ -5,12 +5,13 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from dataclasses import asdict
 from functools import cache
 from typing import Any
 
 import numpy as np
 
-from airsweeper import __version__, packs
+from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
@@ -222,10 +223,22 @@ class Queries:
         others = self.signals(row["centre_hz"] - near, row["centre_hz"] + near, limit=60)["signals"]
         band = self.plan.at(row["centre_hz"])
         known = load()
+        country = self.config.country
+        register = reference.register(country, self.folder.root / "reference")
+        interference = row["type"] in known and known[row["type"]].kind != "signal"
+        users = (
+            register.possible_users(row["centre_hz"], row["type"], self.config.location)
+            if register and not interference
+            else []
+        )
         return {
             **self._signal(row, heard),
             "description": known[row["type"]].description if row["type"] in known else None,
             "band_detail": _band(band) if band else None,
+            "allocated_to": reference.allocations(country, row["centre_hz"]),
+            "channel": packs.channel(country, row["centre_hz"]),
+            "possible_users": [asdict(user) for user in users],
+            "register_date": register.dated if register else None,
             "neighbours": [other for other in others if other["id"] != signal_id],
             "recordings": self.recordings(row["centre_hz"] - half, row["centre_hz"] + half)[
                 "recordings"

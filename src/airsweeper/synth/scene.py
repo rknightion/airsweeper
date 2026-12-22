@@ -36,6 +36,19 @@ def resample(iq: NDArray[np.complex64], from_hz: float, to_hz: float) -> NDArray
     return signal.resample_poly(iq, ratio.numerator, ratio.denominator).astype(np.complex64)
 
 
+def _inside(
+    iq: NDArray[np.complex64], from_hz: float, offset_hz: float, to_hz: float
+) -> NDArray[np.complex64]:
+    """Move a signal that is partly outside the recording. What is outside must not fold back in."""
+    count = round(iq.size * to_hz / from_hz)
+    step = from_hz / iq.size  # width of one line of the spectrum, the same before and after
+    line = np.fft.fftfreq(iq.size, 1 / iq.size).astype(int) + round(offset_hz / step)
+    keep = np.abs(line) < count // 2
+    spectrum = np.zeros(count, np.complex128)
+    spectrum[line[keep]] = np.fft.fft(iq)[keep]
+    return (np.fft.ifft(spectrum) * (count / iq.size)).astype(np.complex64)
+
+
 def mix(
     placements: Sequence[Placement],
     centre_hz: int,
@@ -58,11 +71,15 @@ def mix(
         length = item.seconds if item.seconds is not None else seconds - item.start_s
         length = max(min(length, seconds - item.start_s), 0.0)
         iq = generator.make(rng, length)
-        iq = resample(iq, generator.rate_hz, rate_hz)
+        offset = item.centre_hz - centre_hz
+        if abs(offset) + generator.width_hz / 2 > rate_hz / 2:
+            iq = _inside(iq, generator.rate_hz, offset, rate_hz)
+            offset = 0
+        else:
+            iq = resample(iq, generator.rate_hz, rate_hz)
         first = round(item.start_s * rate_hz)
         iq = iq[: count - first]
         power = density * generator.width_hz * 10 ** (item.snr_db / 10)
-        offset = item.centre_hz - centre_hz
         n = np.arange(iq.size, dtype=np.float64)
         phase = offset / rate_hz * n + 0.5 * item.drift_hz / rate_hz * n * n / max(1, iq.size)
         turn = np.exp(2j * np.pi * (phase % 1.0 + rng.random())).astype(np.complex64)

@@ -46,6 +46,21 @@ def _band(raw: dict[str, Any]) -> Band:
     return Band(**values)
 
 
+@cache
+def _channels(country: str) -> list[tuple[int, int, str]]:
+    entry = root(country) / "channels.toml"
+    if not entry.is_file():
+        return []
+    groups = tomllib.loads(entry.read_text("utf-8"))["group"]
+    return sorted((hz, g["slack_hz"], name) for g in groups for hz, name in g["channels"])
+
+
+def channel(country: str, hz: int) -> str | None:
+    """The name of the closest listed channel, if the frequency is on one."""
+    near = [(abs(hz - at), name) for at, slack, name in _channels(country) if abs(hz - at) <= slack]
+    return min(near)[1] if near else None
+
+
 def root(country: str) -> Traversable:
     return files("airsweeper") / "data" / "packs" / country
 
