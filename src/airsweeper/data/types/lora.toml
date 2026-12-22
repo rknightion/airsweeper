@@ -1,0 +1,15 @@
+[lora]
+label = "LoRa"
+kind = "signal"
+parent = "short-range-device"
+description = "A long-range, low-rate radio link that sends data as sweeping tones, used by sensors and trackers."
+widths_hz = [40000, 650000]
+waveform = ["constant_envelope"]
+
+[meshtastic]
+label = "Meshtastic"
+kind = "signal"
+parent = "lora"
+description = "Text messages and positions passed between small hobby radios that relay for each other over LoRa."
+widths_hz = [80000, 650000]
+waveform = ["constant_envelope"]
