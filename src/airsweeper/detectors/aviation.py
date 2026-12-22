@@ -79,7 +79,7 @@ def _reflected_crc(data: Iterable[int], start: int) -> int:
 
 
 def _acars_reference() -> tuple[Complex, int]:
-    """The start of a message as it looks with the 1,800 Hz middle of the two tones moved to 0 Hz."""
+    """The start of a message with the 1,800 Hz middle of the two tones moved to 0 Hz."""
     bits = np.unpackbits(np.array(ACARS_START, np.uint8), bitorder="little")
     turn = np.where(bits[1:] == bits[:-1], 0.25, -0.25)
     turns = np.concatenate([[0], np.cumsum(np.repeat(turn / ACARS_SPS, ACARS_SPS))])
@@ -441,7 +441,7 @@ class Vdl2:
             yield Evidence("vdl2", Certainty.MEASURED, score_count(bursts, 2), facts)
 
     def _read(self, iq: Complex, place: int) -> tuple[float, int, int]:
-        """How well the unique word fits, the symbols in the burst, and the number of good frames."""
+        """How well the unique word fits, the symbols in the burst, and the good frames."""
         margin = 8 * VDL_SPS
         start = max(0, place - margin)
         fine = VDL_SPS * VDL_FINE

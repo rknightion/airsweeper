@@ -29,7 +29,7 @@ FRAMES_NEEDED = 3
 
 
 def _remainders() -> NDArray[np.uint8]:
-    """What each bit of a 112-bit frame adds to the checksum. A short frame uses the last 56 rows."""
+    """What each bit of a long frame adds to the checksum. A short one uses the last 56 rows."""
     rows = np.empty((112, 24), np.uint8)
     value = 1
     for row in range(111, -1, -1):
