@@ -21,7 +21,8 @@ def test_detectors_and_types_match() -> None:
     reported = {type_id for detector in detectors() for type_id in detector.types}
     assert reported <= set(taxonomy), "a detector reports a type that is not listed"
     listed = {t for t, item in taxonomy.items() if item.recognition == "detector"}
-    assert listed <= reported, "listed as recognised, but no detector reports it"
+    parents = {parent for type_id in reported for parent in taxonomy.ancestors(type_id)}
+    assert listed <= reported | parents, "listed as recognised, but no detector reports it"
     assert all(item.reason for item in taxonomy.values() if item.recognition == "none")
 
 

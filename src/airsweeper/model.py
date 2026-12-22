@@ -6,7 +6,7 @@ relative to full scale. A signal-to-noise ratio is signal power over noise power
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Literal
@@ -61,6 +61,19 @@ class Candidate:
         return max((span.seconds for span in self.spans), default=0.0)
 
 
+def shared_time(first: Sequence[Span], second: Sequence[Span]) -> float:
+    """Time when both are on air, as a share of the time when either is."""
+    both, i, j = 0.0, 0, 0
+    while i < len(first) and j < len(second):
+        both += max(0.0, min(first[i].stop, second[j].stop) - max(first[i].start, second[j].start))
+        if first[i].stop < second[j].stop:
+            i += 1
+        else:
+            j += 1
+    either = sum(s.seconds for s in first) + sum(s.seconds for s in second) - both
+    return both / either if either > 0 else 0.0
+
+
 @dataclass(frozen=True, slots=True)
 class Fact:
     """What a declared fact may hold: a number in a range, a flag, or one of a list of words."""
@@ -95,6 +108,7 @@ class Evidence:
     facts: Mapping[str, FactValue] = field(default_factory=dict)
     candidate: Candidate | None = None
     content: tuple[str, ...] = ()
+    covers: tuple[int, int] | None = None  # Hz; other candidates in here are parts of this signal
 
 
 @dataclass(frozen=True, slots=True)

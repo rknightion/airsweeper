@@ -34,7 +34,7 @@ def heard(
         named,
         Measurements(
             width * 0.9,
-            burst_s=None,
+            burst_s=0.0,
             repeat_s=None,
             envelope_cv=0.1,
             carrier_fraction=0.5,

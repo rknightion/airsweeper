@@ -62,7 +62,7 @@ def one(
     generator = generators()[type_id]
     rng = np.random.default_rng(seed)
     low, high = generator.band_hz
-    hz = round(rng.uniform(low, high)) if high > low else low
+    hz = low + round(rng.uniform(0, high - low) / generator.raster_hz) * generator.raster_hz
     seconds = max(seconds or 0.0, generator.min_seconds, 1.0)
     centre = hz - round(rng.uniform(-0.25, 0.25) * rate_hz) if generator.width_hz < 4e5 else hz
     placed = [Placement(generator, hz, snr_db)]

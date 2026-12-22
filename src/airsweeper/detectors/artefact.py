@@ -7,19 +7,10 @@ from collections.abc import Iterator, Mapping
 import numpy as np
 
 from airsweeper.detectors.base import Context, SliceSubject
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_db
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_db, shared_time
 
 IMAGE_DB = 25.0
 CLIPPED = 1e-3
-
-
-def _overlap(first: tuple[Span, ...], second: tuple[Span, ...]) -> float:
-    """Shared time on air as a share of all time on air."""
-    shared = sum(
-        max(0.0, min(a.stop, b.stop) - max(a.start, b.start)) for a in first for b in second
-    )
-    total = sum(s.seconds for s in first) + sum(s.seconds for s in second) - shared
-    return shared / total if total > 0 else 0.0
 
 
 class Artefacts:
@@ -76,7 +67,7 @@ class Artefacts:
                 continue
             # two steady signals prove nothing by being on together; two that switch together do
             together = len(other.spans) >= 3 and len(c.spans) >= 3
-            certain = together and _overlap(c.spans[:200], other.spans[:200]) > 0.6
+            certain = together and shared_time(c.spans, other.spans) > 0.6
             yield Evidence(
                 "image",
                 Certainty.MEASURED if certain else Certainty.LIKELY,

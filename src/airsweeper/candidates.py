@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage, optimize, stats
 
-from airsweeper.model import Candidate, Span
+from airsweeper.model import Candidate, Span, shared_time
 from airsweeper.survey import GROUP, Survey
 
 STEADY_DB = 3.0  # mean over the floor
@@ -19,6 +19,7 @@ JOIN_BINS = 5
 SPLIT_HZ = 20_000
 SPLIT_DB = 8.0
 GROW_DB = 4.0
+TONES_HZ = 10_000  # largest gap between the tones of one signal
 MAX_SPANS = 2000
 MAX_CANDIDATES = 6000
 HALF_DB = 10.0 ** (np.arange(256) / 20.0)  # burst map step to power over the floor
@@ -359,6 +360,39 @@ def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> l
     return out
 
 
+def _join(first: Candidate, second: Candidate) -> Candidate:
+    low, high = min(first.low_hz, second.low_hz), max(first.high_hz, second.high_hz)
+    stronger = first if first.snr_db >= second.snr_db else second
+    spans = _limit_spans(merge_spans([*first.spans, *second.spans], 0.0))
+    return replace(
+        stronger,
+        low_hz=low,
+        high_hz=high,
+        centre_hz=(low + high) // 2,
+        spans=spans,
+        duty=max(first.duty, second.duty),
+    )
+
+
+def _join_tones(found: list[Candidate]) -> list[Candidate]:
+    """Two equal lines that switch on and off together are the two tones of one weak signal."""
+    out: list[Candidate] = []
+    for c in sorted(found, key=lambda c: c.centre_hz):
+        last = out[-1] if out else None
+        if (
+            last
+            and max(c.duty, last.duty) < 0.9
+            and c.low_hz - last.high_hz < TONES_HZ
+            and max(c.width_hz, last.width_hz) < 1.6 * min(c.width_hz, last.width_hz)
+            and abs(c.snr_db - last.snr_db) < 3
+            and shared_time(c.spans, last.spans) > 0.8
+        ):
+            out[-1] = _join(last, c)
+        else:
+            out.append(c)
+    return out
+
+
 def _splatter(burst: Candidate, steady: Sequence[Candidate]) -> bool:
     """A strong signal that peaks for a moment also spills over its own edges, about 25 dB down."""
     for other in steady:
@@ -383,11 +417,16 @@ def find(survey: Survey) -> list[Candidate]:
                     duty = min(1.0, sum(s.seconds for s in spans) / survey.seconds)
                     steady[index] = found[index] = replace(other, spans=spans, duty=duty)
                     break
+                if shared_time(burst.spans, other.spans) > 0.6:  # one signal, seen narrow and wide
+                    wider = _join(other, burst)
+                    steady[index] = found[index] = wider
+                    break
                 if burst.snr_db > other.snr_db - 3:
                     continue
         else:
             if not _splatter(burst, steady):
                 found.append(burst)
+    found = _join_tones(found)
     found.sort(key=lambda c: c.snr_db, reverse=True)
     found = sorted(found[:MAX_CANDIDATES], key=lambda c: c.centre_hz)
     return [replace(c, id=index) for index, c in enumerate(found)]

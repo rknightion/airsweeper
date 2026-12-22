@@ -85,7 +85,7 @@ def test_the_band_plan_needs_the_waveform_to_agree() -> None:
     c = Candidate(0, 100_496_000, 100_504_000, 100_500_000, 20, 20, 1, spans)
     fits = Measurements(
         8000,
-        burst_s=None,
+        burst_s=0.0,
         repeat_s=None,
         envelope_cv=0.1,
         carrier_fraction=0.5,

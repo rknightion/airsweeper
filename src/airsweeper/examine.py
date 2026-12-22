@@ -127,6 +127,21 @@ class Examiner:
                     inside.add(c.id)
         return inside
 
+    def _explained(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> set[int]:
+        """Candidates in a range that a detector says belongs to another one."""
+        ranges = [
+            (c.id, f.evidence.covers)
+            for c in found
+            for f in findings.get(c.id, ())
+            if f.evidence and f.evidence.covers and f.evidence.certainty >= Certainty.MEASURED
+        ]
+        return {
+            c.id
+            for c in found
+            for owner, (low, high) in ranges
+            if c.id != owner and low <= c.centre_hz <= high
+        }
+
     def _order(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> list[Candidate]:
         """Strongest first, every fourth place to the weakest or shortest, known interference last."""
 
@@ -178,6 +193,7 @@ class Examiner:
                 break
             self.step("channels")
         made.bursts = None
+        inside |= self._explained(found, findings)
         self.step("naming")
         observations = []
         combs = [c for c in found if c.teeth]

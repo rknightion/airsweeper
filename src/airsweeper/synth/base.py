@@ -27,6 +27,7 @@ class Generator:
     min_seconds: float = 1.0
     markers: tuple[str, ...] = ()  # text and numbers inside the message, for the privacy test
     offset_hz: float = 0.0  # middle of the occupied width, relative to the nominal centre
+    raster_hz: int = 1  # places in band_hz are whole steps of this from its lower end
 
 
 def unit(iq: NDArray[np.complexfloating]) -> IQ:

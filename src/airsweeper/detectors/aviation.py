@@ -511,6 +511,9 @@ def _around(
     return float(np.sqrt(np.mean(chosen**2))) if chosen.size else 0.0
 
 
+VOR_REACH_HZ = 11_500  # the 9,960 Hz subcarrier and its swing
+
+
 class Vor:
     """A carrier with 30 Hz AM and a 9,960 Hz subcarrier that swings by 480 Hz, 30 times a second.
 
@@ -549,7 +552,10 @@ class Vor:
             iq = subject.tune(carrier, 60_000, 0.0, seconds, self.RATE)
             found = self._measure(iq)
             if found is not None:
-                yield Evidence("vor", Certainty.MEASURED, found[0], found[1], candidate)
+                reach = (round(carrier) - VOR_REACH_HZ, round(carrier) + VOR_REACH_HZ)
+                yield Evidence(
+                    "vor", Certainty.MEASURED, found[0], found[1], candidate, covers=reach
+                )
 
     def _carrier(self, survey: Survey, candidate: Candidate) -> float | None:
         """The carrier of a candidate, if the survey shows something 9,960 Hz to one side of it."""
