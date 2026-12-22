@@ -72,17 +72,30 @@ def bandplan_evidence(
     hint = None
     for type_id in band.types:
         expected = taxonomy[type_id]
-        if expected.widths_hz is None:
+        if expected.widths_hz is None or expected.general:  # too vague for a band plan to say
             continue
         low, high = expected.widths_hz
         if not low <= width <= high:
             continue
         if not fits_raster(candidate.centre_hz, band.raster_hz, band.offset_hz):
             continue
-        if measurements and expected.waveform & measurements.waveform:
+        # without a channel spacing to fit, the width and waveform say too little
+        if band.raster_hz and measurements and expected.waveform & measurements.waveform:
             return Evidence(type_id, Certainty.LIKELY, 0.0), None
         hint = hint or type_id
     return None, hint
+
+
+def _better(
+    best: Mapping[str, tuple[Certainty, float, bool]], general: str, exact: str, taxonomy: Taxonomy
+) -> bool:
+    """Whether an exact type explains away a general one, such as FSK or OFDM."""
+    if taxonomy[exact].general or taxonomy[exact].kind != "signal":
+        return False
+    parent = taxonomy[general].parent
+    if parent and taxonomy[exact].parent == parent:
+        return best[exact][0] >= Certainty.LIKELY
+    return best[exact][0] >= best[general][0]
 
 
 def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
@@ -101,6 +114,9 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
         top_signal = max(entry[0] for key, entry in best.items() if key != NO_MODULATION)
         if top_signal >= min(best[NO_MODULATION][0], Certainty.MEASURED):
             del best[NO_MODULATION]
+    for key in [k for k in best if taxonomy[k].general]:
+        if any(_better(best, key, other, taxonomy) for other in best if other != key):
+            del best[key]
     top = max(entry[0] for entry in best.values())
     pool = {key: entry for key, entry in best.items() if entry[0] == top}
     not_signals = {key for key in pool if taxonomy[key].kind != "signal"}
@@ -121,6 +137,6 @@ def from_findings(
 ) -> Named:
     evidence = [finding.evidence for finding in findings if finding.evidence]
     expected, hint = bandplan_evidence(candidate, measurements, plan, taxonomy)
-    if expected:
+    if expected and not evidence:  # what was heard counts for more than what is allowed there
         evidence.append(expected)
     return name(evidence, taxonomy, hint)

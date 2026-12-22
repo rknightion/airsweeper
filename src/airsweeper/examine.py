@@ -65,6 +65,7 @@ class Examiner:
         ]
         self.step = step
         self.deadline = deadline
+        self.errors: set[str] = set()
         self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
 
     def ask(self, detector: Detector, subject: Channel | SliceSubject) -> list[Finding]:
@@ -76,9 +77,11 @@ class Examiner:
                 kept = check(item, detector.types, detector.facts, self.store_for, self.taxonomy)
                 found.append(Finding(detector.name, detector.version, kept))
         except ToolError as error:
+            self.errors.add(f"{detector.name}: {error}")
             found.append(Finding(detector.name, detector.version, error=str(error)))
         except Exception as error:  # noqa: BLE001 - one detector must not end the analysis
             # the text of an exception may hold part of a message, so only its kind is kept
+            self.errors.add(f"{detector.name}: {type(error).__name__}")
             found.append(Finding(detector.name, detector.version, error=type(error).__name__))
         return found
 
@@ -139,8 +142,19 @@ class Examiner:
             c.id
             for c in found
             for owner, (low, high) in ranges
-            if c.id != owner and low <= c.centre_hz <= high
+            if c.id != owner
+            and low <= c.centre_hz <= high
+            and not self._own(findings.get(c.id, ()))
         }
+
+    def _own(self, findings: Iterable[Finding]) -> bool:
+        """Whether something proved that this is a signal in its own right."""
+        return any(
+            f.evidence
+            and f.evidence.certainty >= Certainty.MEASURED
+            and self.taxonomy[f.evidence.type].kind == "signal"
+            for f in findings
+        )
 
     def _order(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> list[Candidate]:
         """Strongest first, every fourth place to the weakest or shortest, known interference last."""
@@ -169,7 +183,8 @@ class Examiner:
         self.step("candidates")
         found = candidates.find(made)
         found, findings = self.slice_step(made, found)
-        inside = self._covered(found, findings)
+        inside = self._covered(found, findings) | self._explained(found, findings)
+        inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
         measured: dict[int, Measurements] = {}
         examined: set[int] = set()
         narrow = [c for c in found if c.id not in inside and not c.teeth]
@@ -215,6 +230,7 @@ class Examiner:
             not_examined=sum(not o.examined and not o.inside for o in observations),
             turned_off=tuple(sorted(self.off)),
             observations=tuple(observations),
+            errors=tuple(sorted(self.errors)),
         )
 
     def _is_tooth(self, c: Candidate, type_id: str, combs: list[Candidate]) -> bool:

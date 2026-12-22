@@ -13,7 +13,9 @@ L, M, D = Certainty.LIKELY, Certainty.MEASURED, Certainty.DECODED
 
 
 def _types() -> Taxonomy:
-    def one(name: str, kind: str = "signal", parent: str | None = None) -> SignalType:
+    def one(
+        name: str, kind: str = "signal", parent: str | None = None, general: bool = False
+    ) -> SignalType:
         return SignalType(
             name,
             name,
@@ -23,6 +25,7 @@ def _types() -> Taxonomy:
             parent,
             widths_hz=(5000, 12_000),
             waveform=frozenset({"carrier"}),
+            general=general,
         )
 
     items = [
@@ -33,6 +36,9 @@ def _types() -> Taxonomy:
         one("comb", "interference"),
         one("carrier", "interference"),
         one("new"),
+        one("device"),
+        one("fsk", parent="device", general=True),
+        one("alarm", parent="device"),
     ]
     good = {item.id: Quality(experimental=item.id == "new") for item in items}
     return Taxonomy({item.id: item for item in items}, good)
@@ -51,6 +57,10 @@ def _types() -> Taxonomy:
         ([("carrier", M, 0.9), ("dmr", M, 0.1)], ("dmr", M, False)),
         ([("carrier", M, 0.9), ("dmr", L, 0.1)], ("carrier", M, False)),
         ([("new", D, 0.9)], ("new", L, False)),
+        ([("fsk", M, 0.9), ("dmr", M, 0.1)], ("dmr", M, False)),  # exact beats general
+        ([("fsk", M, 0.9), ("dmr", L, 0.1)], ("fsk", M, False)),
+        ([("fsk", M, 0.9), ("alarm", L, 0.1)], ("alarm", L, False)),  # the same kind of thing
+        ([("fsk", M, 0.9), ("comb", L, 0.1)], ("fsk", M, False)),
     ],
 )
 def test_rules(evidence: list, expected: tuple) -> None:

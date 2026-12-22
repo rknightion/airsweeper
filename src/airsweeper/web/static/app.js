@@ -252,7 +252,7 @@ async function recordings(mine, id) {
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
       facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "the radio cannot tell" : String(one.dropped)], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
-        ["State", one.state], ["Problem", one.error], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Detectors turned off", one.turned_off.join(", ")], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
+        ["State", one.state], ["Problem", one.error], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Detectors turned off", one.turned_off.join(", ")], ["Detectors that failed", one.errors.join("; ")], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
       el("section", { class: "panel" }, picture), el("section", { class: "panel" }, el("h2", {}, "Heard in this range"), table(HEAD, found.signals.map(row))));
     try { repaint = waterfall(picture, await get(`waterfall/${id}`, { columns: 1400 })); } catch (error) { picture.replaceChildren(el("p", { class: "quiet" }, error.message)); }
     return;

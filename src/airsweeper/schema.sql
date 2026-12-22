@@ -7,7 +7,7 @@ CREATE TABLE recording(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, radio 
   attempts INTEGER NOT NULL DEFAULT 0, error TEXT, bytes INTEGER NOT NULL, synthetic INTEGER NOT NULL DEFAULT 0, scale REAL,
   visit INTEGER NOT NULL DEFAULT 0, part INTEGER NOT NULL DEFAULT 0, UNIQUE(pass, radio, centre_hz, visit, part));
 CREATE TABLE analysis(recording INTEGER PRIMARY KEY REFERENCES recording ON DELETE CASCADE, code_version TEXT NOT NULL, survey_version INTEGER NOT NULL,
-  finished TEXT NOT NULL, took_s REAL NOT NULL, floor_db REAL NOT NULL, clip REAL NOT NULL, not_examined INTEGER NOT NULL, turned_off TEXT NOT NULL DEFAULT '[]');
+  finished TEXT NOT NULL, took_s REAL NOT NULL, floor_db REAL NOT NULL, clip REAL NOT NULL, not_examined INTEGER NOT NULL, turned_off TEXT NOT NULL DEFAULT '[]', errors TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE signal(id INTEGER PRIMARY KEY AUTOINCREMENT, centre_hz INTEGER NOT NULL, width_hz INTEGER NOT NULL, type TEXT, certainty INTEGER NOT NULL,
   first TEXT NOT NULL, last TEXT NOT NULL, visits INTEGER NOT NULL, best_snr_db REAL NOT NULL, disputed INTEGER NOT NULL, unknown_group INTEGER REFERENCES unknown_group);
 CREATE TABLE signal_type(signal INTEGER NOT NULL REFERENCES signal ON DELETE CASCADE, type TEXT NOT NULL, certainty INTEGER NOT NULL,

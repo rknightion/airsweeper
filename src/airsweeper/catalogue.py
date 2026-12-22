@@ -40,6 +40,7 @@ class Analysis:
     not_examined: int
     turned_off: tuple[str, ...]
     observations: tuple[Observed, ...]
+    errors: tuple[str, ...] = ()  # "detector: what went wrong", each once
 
 
 def now() -> str:
@@ -228,7 +229,7 @@ class Catalogue:
             self.db.execute("DELETE FROM observation WHERE recording = ?", (recording,))
             self.db.execute("DELETE FROM analysis WHERE recording = ?", (recording,))
             self.db.execute(
-                "INSERT INTO analysis VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO analysis VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     recording,
                     analysis.code_version,
@@ -239,6 +240,7 @@ class Catalogue:
                     analysis.clip,
                     analysis.not_examined,
                     json.dumps(analysis.turned_off),
+                    json.dumps(analysis.errors),
                 ),
             )
             for item in analysis.observations:

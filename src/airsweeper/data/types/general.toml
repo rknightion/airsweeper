@@ -10,6 +10,7 @@ description = "Speech sent by changing the strength or frequency of a carrier."
 [digital-voice]
 label = "Digital voice"
 kind = "signal"
+general = true
 description = "Two-way radio that sends speech as data. The exact system was not recognised."
 widths_hz = [4000, 14000]
 waveform = ["constant_envelope"]
@@ -38,12 +39,15 @@ description = "Signals used by aircraft and airports."
 [data]
 label = "Data transmission"
 kind = "signal"
+general = true
 description = "Digital data with a clear symbol rate. The system was not recognised."
 widths_hz = [2000, 250000]
 
 [short-range-device]
 label = "Short-range device"
 kind = "signal"
+recognition = "none"
+reason = "a heading for sensors, remote controls and other low-power devices"
 description = "A low-power device such as a sensor, a remote control or an alarm."
 widths_hz = [1000, 600000]
 waveform = ["on_off", "constant_envelope"]
@@ -67,6 +71,7 @@ wide = true
 [ofdm]
 label = "OFDM signal"
 kind = "signal"
+general = true
 description = "A wide digital signal made of many carriers. The system was not recognised."
 wide = true
 widths_hz = [150000, 20000000]

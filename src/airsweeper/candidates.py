@@ -19,7 +19,9 @@ JOIN_BINS = 5
 SPLIT_HZ = 20_000
 SPLIT_DB = 8.0
 GROW_DB = 4.0
+COMPANION_HZ, TOUCH_HZ = 60_000, 3000
 TONES_HZ = 10_000  # largest gap between the tones of one signal
+CLICK_HZ, CLICK_S = 15_000, 0.008
 MAX_SPANS = 2000
 MAX_CANDIDATES = 6000
 HALF_DB = 10.0 ** (np.arange(256) / 20.0)  # burst map step to power over the floor
@@ -260,7 +262,11 @@ def _broadband(survey: Survey) -> list[_Patch]:
     share = raised.mean(axis=1)
     if np.median(share) > 0.2:  # a slice that is always this full has no pulses to tell apart
         return []
-    for start, stop in _runs(share > 0.35):
+    level = 0.35
+    if len(_runs(share > level)) >= 3:  # with pulses about, look for their weaker ones as well
+        spread = 1.4826 * float(np.median(np.abs(share - np.median(share))))
+        level = min(level, max(0.05, float(np.median(share)) + 8 * spread))
+    for start, stop in _runs(share > level):
         part = HALF_DB[survey.bursts[start:stop][:, where]].mean(axis=0) - 1.0
         out.append(_Patch(int(where[0]), int(where[-1]) + 1, start, stop, float(part.mean())))
     return out
@@ -397,9 +403,48 @@ def _splatter(burst: Candidate, steady: Sequence[Candidate]) -> bool:
     """A strong signal that peaks for a moment also spills over its own edges, about 25 dB down."""
     for other in steady:
         gap = max(burst.low_hz - other.high_hz, other.low_hz - burst.high_hz)
-        if gap < 1.5 * other.width_hz and burst.peak_db < other.peak_db - 18 and burst.duty < 0.1:
+        if gap > max(1.5 * other.width_hz, CLICK_HZ) or burst.duty > 0.1:
+            continue
+        if gap < 1.5 * other.width_hz and burst.peak_db < other.peak_db - 14:
+            return True
+        if burst.peak_db < other.peak_db - 6 and _clicks(burst, other):
             return True
     return False
+
+
+def _clicks(burst: Candidate, other: Candidate) -> bool:
+    """Whether every burst is a click from the other signal switching on or off."""
+    edges = np.array([[s.start, s.stop] for s in other.spans]).ravel()
+    return all(
+        s.seconds < CLICK_S and np.abs(edges - (s.start + s.stop) / 2).min() < CLICK_S
+        for s in burst.spans
+    )
+
+
+def companions(found: Sequence[Candidate], row_s: float) -> set[int]:
+    """Ids of pieces of a stronger signal close by: they are only ever on air when it is."""
+    out: set[int] = set()
+    slack = 2 * row_s
+    ordered = sorted(found, key=lambda c: -c.peak_db)
+    for index, main in enumerate(ordered):
+        if main.id in out or not main.spans:
+            continue
+        starts = np.array([s.start - slack for s in main.spans])
+        stops = np.array([s.stop + slack for s in main.spans])
+        on = min(1.0, main.duty * (1 + 2 * slack * len(starts) / max(main.on_air_s, 1e-6)))
+        reach = max(1.5 * main.width_hz, COMPANION_HZ)
+        for c in ordered[index + 1 :]:
+            gap = max(c.low_hz - main.high_hz, main.low_hz - c.high_hz)
+            if c.id in out or c.teeth or gap > reach or not c.spans:
+                continue
+            middle = np.array([(s.start + s.stop) / 2 for s in c.spans])
+            at = np.searchsorted(starts, middle, side="right") - 1
+            shared = int(np.count_nonzero((at >= 0) & (middle <= stops[at])))
+            # chance would put a burst inside the other's bursts with probability "on"
+            chance = float(stats.binom.sf(shared - 1, middle.size, on))
+            if shared >= 0.65 * middle.size and chance < (1e-2 if gap <= TOUCH_HZ else 1e-4):
+                out.add(c.id)
+    return out
 
 
 def find(survey: Survey) -> list[Candidate]:

@@ -79,8 +79,11 @@ class Channel:
         power = signal.oaconvolve(self.envelope**2, kernel, mode="same")
         noise = max(self.noise_power, 1e-15)
         top = float(np.percentile(power, 98))
-        if top < 2.5 * noise:  # too weak to tell on from off
-            return np.ones(self.iq.size, bool)
+        if top < 2.5 * noise:  # perhaps on air for less than 2% of the time
+            count = min(power.size, max(1, round(self.rate_hz * 0.004)))
+            top = float(np.partition(power, -count)[-count:].mean())
+            if top < 6 * noise:  # too weak to tell on from off
+                return np.ones(self.iq.size, bool)
         return power > max(noise * 1.6, noise + 0.2 * (top - noise))
 
     @cached_property

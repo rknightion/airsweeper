@@ -118,6 +118,7 @@ class ModeS:
                 score_count(count, FRAMES_NEEDED),
                 {**facts, "carries": "position"},
                 candidate,
+                covers=(low, high),
             )
         yield Evidence(
             "mode-s",
@@ -125,6 +126,7 @@ class ModeS:
             score_count(proved, FRAMES_NEEDED),
             {**facts, "carries": "data"},
             candidate,
+            covers=(low, high),
         )
 
     def _on_air(

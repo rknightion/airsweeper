@@ -24,6 +24,7 @@ waveform = ["constant_envelope"]
 [ook-device]
 label = "On-off keyed device"
 kind = "signal"
+general = true
 parent = "short-range-device"
 description = "A simple remote control, bell or sensor that sends data by switching its carrier on and off."
 widths_hz = [1000, 200000]
@@ -32,6 +33,7 @@ waveform = ["on_off"]
 [fsk-device]
 label = "FSK device"
 kind = "signal"
+general = true
 parent = "short-range-device"
 description = "A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies."
 widths_hz = [3000, 500000]

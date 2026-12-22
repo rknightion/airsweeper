@@ -832,6 +832,7 @@ class Uat:
                 "carries": "position" if air else "data",
             },
             _found(survey, UAT_HZ, 1_300_000, snr, duty),
+            covers=(UAT_HZ - 650_000, UAT_HZ + 650_000),
         )
 
     def _on_air(self, subject: SliceSubject, start: float, noise: float) -> Complex:

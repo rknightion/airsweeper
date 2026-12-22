@@ -301,7 +301,7 @@ class Queries:
         rows = self._rows(
             "SELECT r.id, r.name, q.label AS radio, p.name AS pass, r.centre_hz, r.rate_hz, r.usable_hz,"
             " r.start, r.seconds, r.format, r.scale, r.gain, r.dropped, r.state, r.error, r.bytes,"
-            " a.floor_db, a.clip, a.took_s, a.not_examined, a.turned_off, a.code_version,"
+            " a.floor_db, a.clip, a.took_s, a.not_examined, a.turned_off, a.errors, a.code_version,"
             " (SELECT count(*) FROM observation o WHERE o.recording = r.id AND inside = 0) AS observations,"
             " (SELECT count(*) FROM observation o WHERE o.recording = r.id AND inside = 0"
             " AND type IS NOT NULL) AS named"
@@ -312,6 +312,7 @@ class Queries:
         )
         for row in rows:
             row["turned_off"] = json.loads(row["turned_off"] or "[]")
+            row["errors"] = json.loads(row["errors"] or "[]")
             row["samples_kept"] = row["state"] != "removed"
         return {"total": total[0]["count"], "recordings": rows}
 

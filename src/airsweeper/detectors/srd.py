@@ -502,8 +502,7 @@ class ShortRange:
     name = "srd"
     version = 1
     scope: Literal["channel"] = "channel"
-    # nothing reports short-range-device itself: it is named through its children
-    types = ("wmbus", "zwave", "ook-device", "fsk-device", "data", "short-range-device")
+    types = ("wmbus", "zwave", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -555,7 +554,9 @@ class ShortRange:
         if secret:
             facts["encrypted"] = any(secret)
         level = Certainty.DECODED if decoded else Certainty.MEASURED
-        return Evidence(first.type, level, score_count(len(kept), 1), facts)
+        c = subject.candidate  # one of the two tones may have become a candidate of its own
+        covers = (c.low_hz - 60_000, c.high_hz + 60_000)
+        return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
 
     def _plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
         if not bursts:
