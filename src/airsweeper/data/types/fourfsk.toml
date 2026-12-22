@@ -1,0 +1,64 @@
+# Digital two-way radio. Almost all of it is 4-level FSK.
+
+[dmr]
+label = "DMR"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital two-way radio used by businesses and radio amateurs. Two calls share one channel by taking turns."
+widths_hz = [5000, 13000]
+waveform = ["constant_envelope"]
+
+[dpmr]
+label = "dPMR"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital two-way radio in a very narrow channel, used by businesses and licence-free handhelds."
+widths_hz = [2500, 7000]
+waveform = ["constant_envelope"]
+
+[nxdn]
+label = "NXDN"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital two-way radio for businesses, sold as NEXEDGE and IDAS."
+widths_hz = [2500, 13000]
+waveform = ["constant_envelope"]
+
+[p25-1]
+label = "P25 phase 1"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital two-way radio used by police, fire and ambulance services, mostly in North America and Australia."
+widths_hz = [5500, 13500]
+waveform = ["constant_envelope"]
+
+[p25-2]
+label = "P25 phase 2"
+kind = "signal"
+parent = "digital-voice"
+description = "The newer P25 public safety radio, with two calls sharing one channel by taking turns."
+widths_hz = [6000, 14000]
+
+[ysf]
+label = "System Fusion"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital voice for radio amateurs, made by Yaesu and also called C4FM."
+widths_hz = [4500, 14000]
+waveform = ["constant_envelope"]
+
+[dstar]
+label = "D-STAR"
+kind = "signal"
+parent = "digital-voice"
+description = "Digital voice for radio amateurs, with call signs and slow data sent beside the speech."
+widths_hz = [3500, 9000]
+waveform = ["constant_envelope"]
+
+[m17]
+label = "M17"
+kind = "signal"
+parent = "digital-voice"
+description = "An open digital voice mode designed by radio amateurs."
+widths_hz = [6000, 13000]
+waveform = ["constant_envelope"]
