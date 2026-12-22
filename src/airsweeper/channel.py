@@ -282,6 +282,9 @@ class _Job:
     out: NDArray[np.complex64] | None = None
 
 
+SLOW_HZ = 6000
+
+
 def _segments(candidate: Candidate, seconds: float, rate: int) -> list[tuple[int, int]]:
     """Which stretches of time to keep: the longest times on air first, up to the budget."""
     budget = KEEP_S if rate <= 50_000 else KEEP_SAMPLES / rate
@@ -292,7 +295,9 @@ def _segments(candidate: Candidate, seconds: float, rate: int) -> list[tuple[int
         Span(max(0.0, s.start - pad), min(seconds, s.stop + pad)) for s in candidate.spans
     ] or [Span(0.0, seconds)]
     kept: list[Span] = []
-    for span in sorted(merge_spans(spans, 0.1), key=lambda s: s.seconds, reverse=True):
+    # slow keying, such as Morse, has long gaps that belong to it
+    gap = 1.0 if candidate.width_hz <= SLOW_HZ else 0.1
+    for span in sorted(merge_spans(spans, gap), key=lambda s: s.seconds, reverse=True):
         if budget <= 0.01:
             break
         taken = min(span.seconds, budget)

@@ -14,6 +14,7 @@ from airsweeper.model import Candidate, Span, shared_time
 from airsweeper.survey import GROUP, Survey
 
 STEADY_DB = 3.0  # mean over the floor
+LINE_DB = 0.8  # one bin over its neighbours
 PEAK_DB = 5.0  # mean of the strongest 1% of rows over the floor
 JOIN_BINS = 5
 SPLIT_HZ = 20_000
@@ -22,6 +23,7 @@ GROW_DB = 4.0
 COMPANION_HZ, TOUCH_HZ = 60_000, 3000
 TONES_HZ = 10_000  # largest gap between the tones of one signal
 CLICK_HZ, CLICK_S = 15_000, 0.008
+EDGE_HZ = 5_000
 MAX_SPANS = 2000
 MAX_CANDIDATES = 6000
 HALF_DB = 10.0 ** (np.arange(256) / 20.0)  # burst map step to power over the floor
@@ -194,6 +196,11 @@ def _steady(survey: Survey, moments: list[_Patch]) -> list[Candidate]:
     mean_over = mean_db - floor
     peak_over = peak - floor
     hits = (mean_over > STEADY_DB) | (peak_over > PEAK_DB)
+    # a line much narrower than a bin barely lifts it, but over a whole recording the mean is very smooth
+    line = mean_over - ndimage.median_filter(mean_over, 15, mode="nearest")
+    hits |= line > max(
+        LINE_DB, 10 * 4.34 / np.sqrt(waterfall.shape[0] * survey.row_s * survey.bin_hz)
+    )
     hits[: usable.start] = False
     hits[usable.stop :] = False
     profile = np.maximum(mean_over, peak_over)
@@ -405,6 +412,9 @@ def _splatter(burst: Candidate, steady: Sequence[Candidate]) -> bool:
     """A strong signal that peaks for a moment also spills over its own edges, about 25 dB down."""
     for other in steady:
         gap = max(burst.low_hz - other.high_hz, other.low_hz - burst.high_hz)
+        edge = gap < EDGE_HZ and burst.width_hz < 0.5 * other.width_hz
+        if edge and other.duty > 0.5 and burst.peak_db < other.peak_db - 3:
+            return True  # a wide FM signal swings past its usual edge on loud passages
         if gap > max(1.5 * other.width_hz, CLICK_HZ) or burst.duty > 0.1:
             continue
         if gap < 1.5 * other.width_hz and burst.peak_db < other.peak_db - 14:
