@@ -1,0 +1,1038 @@
+---
+kind: design
+reader: contributor
+design_status: approved
+---
+
+# airsweeper: architecture
+
+This page records the design of airsweeper. It is updated in the same change when the build departs from it.
+
+*   **Author:** Rob Knight
+*   **Status:** Approved by a non-interactive EGM pass (a panel of fresh-context design reviewers) on 22 December 2026
+*   **Date:** 2026-12-22
+
+--------------------------------------------------------------------------------
+
+## Overview
+
+airsweeper sweeps a wide stretch of radio spectrum with one or more software-defined radios (SDRs), keeps the raw
+samples, works out what every signal is, and shows the result on a built-in web page. It is a public, MIT-licensed
+product that ships as a container. A user without a radio can try it on a synthetic recording that comes with it.
+
+The repository is `rknightion/airsweeper`; the container image, the Python package and the command are also called
+`airsweeper`. It replaces a private prototype that did the same job for one radio model and one machine. This document
+records the structure of the product: its parts, the data that passes between them, how a signal gets its name, and how
+we measure whether the names are right.
+
+Words used throughout:
+
+*   **IQ samples**: the raw output of an SDR, pairs of numbers that describe the radio signal around a centre frequency.
+*   **Recording**: IQ samples from one radio, at one centre frequency, over one stretch of time (60 seconds or less).
+*   **Slice**: the part of the spectrum one recording covers, for example 8 MHz.
+*   **Candidate**: a patch of frequency and time in a recording where there is more energy than the noise.
+*   **Detector**: a plug-in that looks at a candidate, or at a whole slice, and reports evidence about what it is.
+*   **Evidence**: one detector's statement: a signal type, how sure it is, and the measurements behind it.
+*   **Observation**: a candidate after naming: one signal heard in one recording.
+*   **Signal**: the same thing heard over several recordings, merged.
+*   **SigMF**: an open file format for recordings: a sample file plus a JSON description.
+
+## The Problem
+
+A person with an SDR can look at one signal at a time and guess what it is. We found no open tool that covers a wide
+range unattended, keeps the samples, and names what it heard with a stated certainty. SDRangel, SDRTrunk and
+trunk-recorder decode chosen families live on channels the user sets up. rtl_433 and readsb each cover one family.
+FISSURE is a laboratory framework built on GNU Radio. inspectrum shows a saved file and leaves naming to the user.
+
+The prototype showed that the idea works, and also where it fails:
+
+*   Recording and analysis in one process ran a 31 GB machine out of memory.
+*   Naming was one long function of ordered `if` statements. Adding a type meant editing it, and an early rule could
+    hide a better later one. The page showed a name but not why.
+*   Interference made by nearby electronics (rows of evenly spaced lines, and groups that pulse together) was named as
+    voice until a test for it was added.
+*   A fixed 8-bit scale clipped strong bursts, and buried the quiet floor on other slices.
+*   Bursts on air for a fraction of a second vanished in 100 ms averages.
+*   Many families (TETRA, airband, ACARS, VDL2, AIS, GSM, ADS-B, television) were named from shape and place alone.
+*   Radio serial numbers, paths, antenna names and one radio model were written into the code. There were no tests.
+
+A study of the prototype's saved recordings shaped several choices here. The figures themselves are private; the lessons
+are these:
+
+*   Many clear signals had no name, and many signals heard several times changed name between visits.
+*   Short bursts were seen but never measured, because measuring needed a strong 100 ms average.
+*   Sync lines without a checksum produced false "decoded" names. A decoder fed with other signal types prints such
+    lines often.
+*   An outside decoder that **crashed** was read as "no hits", which hid a second fault in how its samples were cut.
+*   Several decoders did work on channels cut from wide recordings stored in 8 bits.
+*   One wide mobile carrier produced a long list of separate marks.
+
+## Goals
+
+1.  **Recognise many kinds of signal.** This is the main point of the product. In version 1 every tier 1 family in the
+    coverage table meets the bar set under "Benchmark". Every tier 2 family has a detector too, marked experimental
+    where it misses the bar.
+2.  **Say how sure it is, and why.** Each signal shows its type, one of four certainty levels, and the evidence.
+3.  **Measure detection.** A repeatable benchmark on generated signals reports hits and false names per type, and a
+    small version runs in CI on every change.
+4.  **Keep every sample of a recording by default,** so a signal missed today can be found later by better code. Samples
+    may be stored with fewer bits only where that costs less than 0.1 dB of signal-to-noise ratio (see "Storing
+    samples").
+5.  **Run within stated limits.** Memory and disk use are bounded and estimated before a run starts.
+6.  **Let a contributor add a detector** by adding files (a detector, a generator and their data), with no change to the
+    core.
+7.  **Start from nothing in Docker** in a few commands, with or without a radio.
+8.  **Work with one or many radios,** starting with the Airspy R2 and RTL-SDR.
+
+## Non-Goals
+
+*   Listening live, audio playback, or acting as a scanner.
+*   Decrypting anything, or following a conversation between channels.
+*   Showing message contents by default. See "Content and the law".
+*   Transmitting.
+*   Direction finding or locating a transmitter.
+*   A public multi-user service. The page is for the owner's own network and has no login.
+*   Running one catalogue across several machines. Recordings can be moved between machines as files instead.
+*   A trained classifier in version 1 (see Alternatives).
+
+## Open Questions
+
+*   **Airspy drop counts.** The recorder reads libairspy's count of dropped samples. That path can only be proved on a
+    real Airspy R2, which is available later in the build.
+*   **RTL-SDR** cannot be tested on hardware by us. It ships marked "experimental: untested on hardware" until someone
+    reports a test.
+*   **Thresholds** come from generated signals and one site. They need trying elsewhere, which users can do with the
+    local benchmark profile.
+
+## Critical User Journeys (CUJs)
+
+### CUJ 1: Try it with no radio
+
+*   **Given**: a computer with Docker and no SDR.
+*   **When**: the user runs the image with the `demo` command and opens the page.
+*   **Then**: within two minutes the page shows a spectrum, a waterfall and a list of named signals from a synthetic
+    recording, and says in plain view that the data is synthetic.
+
+### CUJ 2: Sweep with one radio
+
+*   **Given**: an RTL-SDR or Airspy on USB, and a data folder.
+*   **When**: the user runs `airsweeper plan`, reads the time, memory and disk it will need, then runs `airsweeper run`.
+*   **Then**: recordings appear, are analysed in the background, and the page fills in as it goes. If the disk reaches
+    its limit, recording pauses and the page says so. By default nothing is deleted.
+
+### CUJ 3: Go back to an unknown signal
+
+*   **Given**: a signal marked unknown.
+*   **When**: the user opens it.
+*   **Then**: they see its measurements, similar unknown signals, every recording that covers its frequency, and a
+    button that downloads just that signal as a SigMF file for another tool.
+
+### CUJ 4: Add a detector
+
+*   **Given**: a contributor who knows a signal type.
+*   **When**: they add a detector, a generator, a type file and a test, then run `bench --update-quality`, which writes
+    the quality file.
+*   **Then**: the new type has a row in the benchmark table, and CI fails if it causes false names for other types.
+
+### CUJ 5: Improve old results
+
+*   **Given**: recordings analysed by an older version.
+*   **When**: the user runs `airsweeper reanalyse`.
+*   **Then**: results are replaced from the kept samples. The radio is not needed.
+
+## Technical Plan (Architecture)
+
+### Shape of the system
+
+Three kinds of process share one data folder. They do not call each other.
+
+```text
+ radio(s)                         data folder                              browser
+    |                                                                          |
+    v             recordings/*.sigmf-data + .sigmf-meta                        v
+ +--------+  ---> +----------------------------------+  <--- +---------+   +-------+
+ | record |       | recordings/   samples (SigMF)    |       | analyse |   |  web  |
+ | 1 per  |  ---> | catalogue.db  SQLite, WAL mode   |  <--> | 1 child |   | read- |
+ | radio  | state | spectra/      one .npz per rec.  |       | per job |   | only  |
+ +--------+       | reference/    fetched registers  |  ---> +---------+   +-------+
+      \           +----------------------------------+                         /
+       \                         ^        \________________________________/
+        +---- run (supervisor: starts the three, restarts one that dies) ----+
+```
+
+*   **record** has one process per radio. It captures to `<name>.part`, checks the length and the dropped-sample count,
+    completes the recording as described under "Order of writing". It never imports analysis code.
+*   **analyse** works through two kinds of job, each in its own **child process** with a memory limit and a time limit.
+    When a child ends, all its memory is returned. If it is killed, only that recording is affected.
+    *   **prepare** makes the survey and archives the samples. Prepare children run beside the examine child, never
+        behind it: one per radio, up to the number of processor cores less one, and at least one. So raw samples do not
+        wait for examine. If prepare still cannot keep up, a radio pauses when three of its raw recordings are waiting,
+        and the page says so. This applies only while `analyse` is running; `record` alone stops only for disk space.
+        `plan` counts those three.
+    *   **examine** does everything else, from the archived file. It runs in one child.
+*   **web** opens the catalogue read-only and serves JSON and static files.
+*   **run** is a small supervisor for the usual case. Each part can also be run alone, for example `record` on a small
+    computer and `analyse` on a larger one after copying the recordings across and running `airsweeper import`.
+
+The samples are the source of truth. The catalogue can be rebuilt from them with `import` and `reanalyse`.
+
+### Recording states
+
+```text
+ ready --prepare--> prepared --examine--> done
+   |                   |
+   +---- 3 failures ---+--> failed     (samples kept; "reanalyse" puts it back)
+```
+
+Only one `analyse` process may run per data folder; it holds a file lock. So a job is claimed with a plain `UPDATE`, and
+jobs that were running when it stopped are put back at the next start.
+
+**Order of writing.** Files come first and rows second. The `.sigmf-meta` file names its sample file, and replacing it
+is the moment a change takes effect:
+
+1.  `record` writes samples to `<name>.part`, flushes, renames it to `.sigmf-data`, writes `.sigmf-meta` through a
+    temporary name, and then adds the row in state `ready`.
+2.  `prepare` writes and checks `.sigmf-data.zst`, replaces `.sigmf-meta` with one that names it, updates the row, and
+    deletes `.sigmf-data`.
+
+At start, `analyse` trusts the metadata files. A recording without a row gets one, a row is corrected to match its
+metadata, and a sample file that no metadata names is deleted if the recording has another. `record` deletes its own
+radio's `.part` files, which are captures that never finished. Tests kill the process between each pair of steps.
+
+**A detector that crashes** must not cost the rest of the results. Python errors are caught per detector, and external
+programs already run apart. What is left is a native crash, a hang or a memory kill in our own code, which should be
+rare. The child writes the name of its current step to a small file. The parent ends a child whose step has not changed
+for 120 seconds. If the step was a detector, examine runs again with that detector off for this recording, and the page
+says so. If it was a core step, that is a failure; after three, the recording is `failed` and its samples stay.
+
+### Sources
+
+A source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
+format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns the sample count, the dropped-sample count
+(or "unknown") and the start time. The sample count is also compared with the time that passed. A capture that is more
+than 1% short, or that dropped samples, is retried up to three times. After that the best attempt is kept and marked as
+having gaps.
+
+| Source | How it reads the radio | Why | Proof planned for version 1 |
+| --- | --- | --- | --- |
+| Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | a real R2 |
+| RTL-SDR | `rtl_sdr` as a subprocess; drops are "unknown", only the timing check applies | librtlsdr is GPL, so it stays outside our process | none on hardware: marked experimental |
+| File | any SigMF recording | import, and re-running old data | tests in CI |
+| Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
+
+SoapySDR would open many more radios. Its Python binding is built only for the system Python, so it needs a second
+Python and a helper process, and we have no such radio to test. It is left for after version 1, as one more source
+class.
+
+Gain is picked per radio and slice with short test captures at several settings: the lowest gain that is within 1 dB of
+the best signal-to-noise ratio without clipping. A fixed gain can be set in the configuration.
+
+### Passes and planning
+
+A **pass** is a named list of frequency ranges, a dwell time, how many times to visit each slice, and a gain rule
+(measured or fixed). The default is two passes: `quick` (10 seconds a slice over everything the radio reaches) and
+`dwell` (60 seconds a slice). A slice is as wide as the part of the radio's spectrum that is flat and free of aliases (8
+MHz of 10 on an Airspy R2, 2 MHz of 2.4 on an RTL-SDR). Slices overlap by 100 kHz, so a signal narrower than that is
+whole in at least one of them. Wider ones are joined later (see "Signals wider than a slice"). Dwells longer than 60
+seconds are several recordings. With several radios, each slice goes to a radio whose configured range covers it. Slices
+that more than one radio covers are dealt out in turn, in frequency order, so each radio can work out its own share from
+the configuration.
+
+Settings live in one file, `config.toml` in the data folder: the radios (a label, a driver, optional serial number,
+optional range), the passes, the country pack, storage limits, an optional location, and the `[content]` list. With no
+file, airsweeper uses every radio it finds, the default passes and the `generic` pack. While that pack is in use,
+`plan`, `run` and the page say so and name the command line and setting that choose another, such as `--country uk`.
+
+`airsweeper plan` prints the number of slices, hours, peak disk before compression, final disk, and memory. `run` prints
+the same and refuses to start if the disk cannot hold one recording above the free-space reserve. It warns if the whole
+plan will not fit. When the reserve or the size limit is reached, recording pauses, and starts again when 5% more space
+is free. `airsweeper remove` deletes chosen recordings and keeps their results. Automatic deletion of the oldest samples
+exists only as an explicit setting.
+
+**Continuing a pass.** `record` looks for an unfinished pass with the same name and settings, and adds one if there is
+none. A slice is done when the pass has a recording for that radio, centre, visit and part, so a restart continues where
+it stopped. When all slices are done the pass is marked finished and `record` ends; `run` keeps analysing and serving.
+
+### Analysis of one recording
+
+```text
+ prepare:  samples --> 1 survey --> 2 archive
+ examine:  3 candidates --> 4 slice detectors --> 5 channels --> 6 channel detectors --> 7 naming --> 8 merge and group
+```
+
+1.  **Survey.** Read the file in blocks. Compute a spectrum with bins of about 1.2 kHz. Keep three things: the noise
+    floor per bin, a waterfall with one row per 100 ms, and a **burst map** with one row per 2 ms and bins of about 5
+    kHz. The noise floor and waterfall are kept in `spectra/` (about 5 MB a recording at 10 MS/s). The burst map is
+    about 60 MB, so it is not kept: examine makes it again from the samples.
+2.  **Archive.** Samples are packed and compressed, read back and compared, and only then replace the raw file.
+3.  **Candidates.** Two searches feed one list. The steady search looks at averages against the floor. The burst search
+    looks for connected patches in the burst map that are above a threshold set for one false patch or fewer per
+    recording in pure noise. Each candidate has edges in frequency, a list of times on air, and a signal-to-noise ratio.
+4.  **Slice detectors** see the whole survey and all candidates. Interference combs and wide signals (television, DAB,
+    mobile networks) can only be recognised here. They attach evidence to candidates or add candidates of their own. Two
+    rules follow: candidates that lie inside a wide signal are kept and marked "inside" it, and are examined only if
+    they stand 10 dB above it; and all teeth of a comb become one candidate that lists its teeth.
+5.  **Channels.** A channeliser reads the file once more and cuts each candidate out at a sample rate that suits its
+    width. Samples come from the times on air first, up to a fixed budget per candidate. Total memory for channels is
+    capped; if the list does not fit, it is processed in batches with one more read per batch.
+6.  **Channel detectors** see one channel. Shared measurements (envelope, frequency, demodulated audio, symbol-rate
+    lines) are computed once per channel when first asked for.
+7.  **Naming** turns evidence into one name. See below.
+8.  **Merge and group.** Observations at the same frequency and width join one signal. Unknown signals are grouped.
+
+**Signals wider than a slice.** Television, LTE and NR carriers can be wider than the usable part of a slice, and then
+no quiet floor is visible. Cyclic-prefix tests do not need one, so they run on every slice. A wide type's entry in the
+type list gives its possible widths. Merging joins observations of the same wide type in neighbouring slices into one
+signal up to that width. From a 2 MHz slice these types can be recognised as a family (LTE or NR, DVB-T), but their
+exact width and edges are only as good as the slices around them.
+
+Channels are examined in a fixed order: strongest first, but every fourth place goes to a weak or short candidate, and
+candidates already measured as interference go last. If the time limit is near, the rest are stored as "not examined"
+and the page shows the count. A repeat with a larger `analysis.time_factor` reaches them.
+
+**Re-analysis** has two forms. `reanalyse` does everything again from the samples, and makes the survey again only if
+the survey code's version has changed. `reanalyse --names` applies new naming rules or a new band plan to stored
+evidence and reads no samples. Both take a filter (frequency range, type, or date).
+
+### Detectors
+
+A detector implements this interface:
+
+```python
+class Detector(Protocol):
+    name: str                       # "dmr"
+    version: int                    # raised when results would change
+    scope: Literal["slice", "channel"]
+    types: tuple[str, ...]          # type ids it may report, from data/types/*.toml
+    needs: tuple[str, ...]          # external programs, empty for our own code
+    facts: Mapping[str, Fact]       # the measurements it may report, each with a unit and a range, or a list of words
+    def wants(self, candidate) -> bool: ...
+    def examine(self, subject, context) -> Iterable[Evidence]: ...
+
+@dataclass(frozen=True)
+class Evidence:
+    type: str                       # type id
+    certainty: Certainty            # DECODED, MEASURED or LIKELY
+    score: float                    # 0 to 1, orders evidence of equal certainty
+    facts: Mapping[str, float | int | bool | str]   # measurements, shown on the page
+    candidate: Candidate | None = None               # slice detectors say which one, or give a new one
+    content: tuple[str, ...] = ()   # decoded text; dropped unless the user opted in for this type
+```
+
+*   `wants` is a cheap filter on width, duration and signal strength. It may use frequency to save time only where the
+    signal is defined by frequency (for example ADS-B at 1090 MHz). It is not given the band plan.
+*   `context` gives the recording's centre, rate and length, and `run_tool` for external programs. It never holds the
+    band plan.
+*   A detector that raises an exception is recorded as an error for that candidate. The others still run.
+*   A detector whose `needs` are not installed is skipped, and the page lists it as unavailable.
+*   Detectors and generators are found by scanning the modules in `detectors/` and `synth/`. A module lists its objects
+    in a tuple named `DETECTORS` or `GENERATORS`; no registry in the code changes. A new type also needs an entry in a
+    type file and in its quality file. The objects passed to `examine` are `Channel` or `SliceSubject`. Their full
+    definitions, and `Context` and `Generator`, are under "Fixed interfaces". Loading detectors from other packages can
+    come later; it would be a promise to keep the interface stable, and it is too early for that.
+
+**External programs** run as subprocesses through one wrapper. It applies a time limit and an output limit, runs in a
+temporary folder with plain file names, and never logs output. A crash, a time-out or a non-zero exit is an **error**,
+never "no hits". Each adapter asks for its own channel at the rate and level the program needs (for rtl_433: 250 kHz
+wide at 433 MHz, 1 MHz at 868 MHz, with automatic level), and turns output into counts and declared facts.
+
+**Our own code comes first.** Sync words, cyclic-prefix lags, symbol rates and checksums are published for most digital
+types, and numpy and scipy are enough to test them. That keeps the core MIT, makes the result explainable, and works on
+amd64 and arm64. Each family has one main route. External programs run in the product only where they add types that we
+would not write: **rtl_433** (hundreds of sensors) and **multimon-ng** (FLEX and selective-calling variants). Others
+(dsdcc, readsb, direwolf) are used only in tests, to check our generators and detectors against code written by someone
+else.
+
+### Certainty and naming
+
+| Level | Meaning | Rule for detector authors |
+| --- | --- | --- |
+| decoded | a protocol check passed | a checksum or error-correcting code passed, often enough that noise would do it less than once in a million recordings. A sync word alone is never enough |
+| measured | the waveform matches | structure that does not depend on frequency: a sync word repeated at the protocol's spacing, symbol rate with modulation, cyclic prefix, chirp, tone pair, comb spacing |
+| likely | shape and place fit | the band plan expects it here, **and** width, timing and at least one property of the waveform agree (carrier present, constant envelope, on-off keying and so on) |
+| unknown | nothing proved | kept, measured and grouped. If only the band plan and width fit, the page says "unknown; this band is used for ..." |
+
+Naming is a short, fixed procedure. It knows about certainty, parents and interference, but no signal type:
+
+1.  Add band-plan evidence. A band lists its expected types; the type list gives each one's width and waveform
+    properties. The first type whose width, channel spacing and waveform all fit is reported as `likely`, never higher.
+    If only width fits, it is stored as a hint and the observation stays unknown.
+2.  Cap evidence for experimental types at `likely`. Then the highest certainty wins.
+3.  **Interference wins a tie.** At equal certainty, evidence for interference beats evidence for a signal. The
+    exception is a bare carrier, which means only "no modulation found": any measured signal type beats it. A comb is
+    proved by many candidates together, while the signal evidence on one of its lines comes from that line alone. A
+    `decoded` signal still beats `measured` interference, so a real transmission that sits on a comb line keeps its
+    name.
+4.  Among signals at equal certainty, a type beats its own parent ("DMR" beats "4,800 baud digital voice"). Then the
+    detector's score decides. A score is the margin of the deciding measurement above its threshold: 0 at the threshold
+    and 1 at 10 dB or more above it, or for counted checks such as repeated sync words, 0 at the required count and 1 at
+    ten times that count. Scores from different detectors are only roughly comparable, which is why they come last.
+5.  The observation is marked **disputed**, and the page shows both names, when a losing type has the same certainty and
+    is neither a parent nor a child of the winner.
+6.  All evidence is stored, including the losers.
+
+A **merged signal** can carry several types, because channels are shared. Each type that was `measured` or `decoded` in
+any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
+then the most visits; the others are listed as "also heard as". A name therefore survives a visit when the signal was
+too weak, and a single decode does not hide a different type heard many times. Signals and groups are derived data:
+after an analysis, those near its frequencies are recomputed from observations in frequency and time order, so the
+result does not depend on the order of analysis. A recomputed signal keeps the id of the old signal that it matches
+under the same merge rule, so links keep working.
+
+**data/types/*.toml** holds one file per family. Together they list each type once: id, label, family, parent, a
+sentence of description, whether it is a signal, interference or a receiver artefact, and `recognition` (`"detector"`,
+or `"none"` for a type that is listed but cannot be recognised yet). Detectors, generators, the benchmark and the page
+all use these ids. A test fails if a detector names a type that is not in the list, or a type has no detector and is not
+marked `recognition = "none"`.
+
+### Coverage
+
+"Own" is our code. "Aim" is the best level version 1 aims for. **Tier 1** families must meet the benchmark bar before
+the first release. **Tier 2** families must all have a detector in the first release; one that misses the bar is marked
+experimental. The generated table in `docs/detectors.md` shows what was reached and what each detector was tested
+against.
+
+| Tier | Family | Types | How | Aim |
+| --- | --- | --- | --- | --- |
+| 1 | Interference | steady comb, pulsed comb, broadband pulses, bare carrier | own | measured |
+| 1 | Receiver artefacts | centre spike, image, overload | own | measured |
+| 1 | Analogue voice | AM, narrow FM, CTCSS and DCS tones; SSB | own | measured; SSB likely |
+| 1 | Broadcast FM | WFM, stereo pilot, RDS | own (RDS block check) | decoded |
+| 1 | Digital voice | DMR, P25 phase 1, YSF, D-STAR, M17; dPMR, NXDN, P25 phase 2 | own sync words, then header codes | decoded for the first five; others measured |
+| 1 | TETRA | downlink, uplink | own: symbol rate and training sequences | measured |
+| 1 | Pagers | POCSAG; FLEX | own (BCH check); multimon-ng | decoded |
+| 1 | Aviation | airband AM, ACARS, ADS-B and Mode S; VDL2, VOR, ILS, DME | own | decoded for ACARS and Mode S; others measured |
+| 1 | Marine and packet | AIS, AX.25 at 1200 and 9600, APRS; DSC; VHF voice | own | decoded; voice likely |
+| 1 | Short-range devices | OOK and FSK sensors and remotes | rtl_433; own burst measurements | decoded; else likely |
+| 1 | Low-power networks | LoRa and Meshtastic | own | measured |
+| 1 | Mobile and broadcast | GSM and GSM-R, LTE, NR, DAB, DVB-T, DVB-T2 | own: FCCH tone and timing, sync signals, cyclic prefix, null symbol | measured |
+| 2 | Trunking control | DMR Tier III, P25 control, MPT1327, EDACS, SmartNet | own | decoded where a code is published; else measured |
+| 2 | Signalling tones and old pagers | DTMF, ZVEI, CCIR, EEA; ERMES | multimon-ng; own | measured |
+| 2 | Low-power networks | Sigfox, Z-Wave, Wireless M-Bus | own | measured; decoded by checksum for the last two |
+| 2 | Weather balloons | RS41; DFM, M10 and M20, iMet, LMS6, Meisei | own frame headers | decoded for RS41; others measured |
+| 2 | Amateur | CW, RTTY, PSK31, FT8, SSTV | own | measured |
+| 2 | Satellite | Meteor LRPT, Inmarsat STD-C, Iridium, 406 MHz beacons, amateur | own: symbol rate, burst timing | measured or likely |
+| 2 | Other | UAT, wireless microphones, L-band radar | own | UAT decoded, radar measured, microphones likely |
+| none | DECT, GSM 1800, and others listed in the type files | listed, not yet recognised | | |
+
+The DAB cyclic-prefix lag can also be strong where there is no DAB, so DAB also needs its null symbol every 96 ms.
+
+GNSS sits below the noise and needs a special antenna, so version 1 only labels the band.
+
+### Unknown signals
+
+An unknown observation stores a **signature**: width, time on air, burst length, repeat period, envelope variation,
+frequency deviation, number of frequency levels and strongest symbol-rate line. Two signatures match when each value is
+within the tolerances given under "Core methods". A new unknown joins the nearest matching group or starts one. The page
+lists groups by size. A signal too wide for a channel gets a simpler signature from a short stretch of full-rate
+samples. Grouping only sorts; it never gives a name.
+
+The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file.
+
+### Storing samples
+
+New recordings are written as the radio gives them (Airspy 16-bit, RTL-SDR unsigned 8-bit). The archive step compresses
+them with zstd at level 1, in independent one-second frames with an index, so any second can be read without the rest.
+
+A 16-bit recording is also scaled to 8 bits when that loses almost nothing. The scale is chosen so that the quiet floor
+has a standard deviation of 6 steps; if more than 1 sample in 10,000 would clip in the worst 50 ms, 3 steps are tried.
+If that still clips, or the original floor is already under 3 steps, 16 bits are kept. At 3 steps, rounding adds a noise
+power of 1/12 to a noise power of 9, which raises the floor by 0.04 dB. Scaling keeps every sample, at every time and
+frequency, but not every bit. The scale and the reason are in the metadata. `[storage] lossless = true` always keeps 16
+bits.
+
+In a trial, a minute at 10 MS/s took about 720 MB in 8 bits and 1,630 MB in 16 bits. One 60-second pass over 24 to 1,766
+MHz is therefore about 160 GB, against 360 GB without scaling. That difference is why scaling is the default.
+
+Metadata follows SigMF 1.2, with an `airsweeper` extension for gain, scale, dropped samples and pass name. It holds no
+radio serial number, no location, and no host name. Radios have a user-chosen label. The compressed file ends
+`.sigmf-data.zst`, which is not part of the SigMF standard, so `airsweeper export` writes a standard pair.
+
+### Catalogue
+
+SQLite in WAL mode, with a schema version and forward migrations. Writers keep transactions short.
+
+| Table | One row for | Main columns |
+| --- | --- | --- |
+| radio | a configured radio | label, driver |
+| pass | one run of a pass | name, settings, started, finished |
+| recording | one capture | radio, pass, centre, rate, start, length, format, gain, dropped, state, attempts, path, bytes |
+| analysis | the current analysis of a recording | code version, floor, clipping, time taken, count not examined, detectors turned off after a crash |
+| observation | one candidate | recording, signal, edges, ratio, time on air, bursts, type, certainty, disputed, measurements |
+| evidence | one statement by one detector | observation, detector, version, type, certainty, score, facts |
+| signal | a merged signal | centre, width, main type, certainty, first and last heard, group |
+| signal_type | one type heard on a signal | signal, type, certainty, visits, last heard |
+| unknown_group | a group of unknowns | signature, size |
+| content | decoded text, only if switched on | observation, detector, text |
+
+An analysis writes in one transaction that first deletes the rows it replaces, so a repeat cannot double anything.
+
+### Kinds of content
+
+A type often says what a signal is but not what it carries. Two facts are shared by all detectors: `carries` (voice,
+data, control, paging, position, idle or mixed) and `encrypted` (true or false). They come from headers and structure,
+for example a DMR slot type or a P25 algorithm field, never from the message. The page can filter on both. Sensor
+detections also give the protocol's name from rtl_433's own list, such as a make of weather station, but never the
+device's number.
+
+### Content and the law
+
+In the UK, section 48 of the Wireless Telegraphy Act 2006 makes two things an offence, without lawful authority:
+**using** radio apparatus with intent to obtain the contents, sender or addressee of a message that is not meant for
+you, and **disclosing** such information. So turning content on is not harmless just because nothing is shared. Other
+countries differ. The product is built to answer "what kind of signal is this?" and nothing more:
+
+*   By default nothing from inside a message is stored: no text, speech, call signs, addresses, aircraft or ship
+    identities, positions, telephone or radio identities.
+*   Identities are often plain numbers, so a rule about text is not enough. A detector may report only the `facts` it
+    declares, each with a unit and a range or a word list. The code that calls the detector drops anything else.
+    Reviewers check declarations: an identity may not be declared.
+*   `content` is dropped in one place, right after a detector returns, unless its type is named in `[content]
+    store_for`, which is empty by default. It exists for messages a user may read: their own sensors, amateur packets,
+    broadcast data. The setting cannot be changed from the page. The page shows stored content only for those types. A
+    test sends messages with known text **and known numbers** through every detector and searches the data folder and
+    logs for both.
+*   The documentation explains this and tells users to check their own law. It is not legal advice.
+
+Raw samples do hold whatever was on air. The documentation says so where it describes sharing files.
+
+### Country packs and reference data
+
+A **country pack** is a folder of data files: `bandplan.toml` (ranges, services, channel spacing, expected types) and
+optional reference tables. Version 1 ships `uk` and a small `generic` pack for anywhere else.
+
+"Who might this be?" is a lookup in reference tables by frequency, type and, only if the user configured a location,
+distance. Its results are listed as possible users, never used as evidence for a name.
+
+| Data | In the pack | Basis |
+| --- | --- | --- |
+| Ofcom Wireless Telegraphy Register | compact snapshot: frequency, width, emission, licence type, power, height, position to 0.01 degrees, organisation | Ofcom's open data page lists the current file under its open licence (Open Government Licence v3) |
+| Full register | `airsweeper fetch-register` downloads it from Ofcom to the user's machine | user's own copy |
+| Ofcom frequency allocation table | yes, with its notice | permission notice inside the file |
+| Fixed channel lists (PMR446, AIS, ACARS and so on) | written by us from published standards | facts with a cited source |
+| RadioReference, RepeaterBook, SigID wiki, UK AIP | no | their terms do not allow it |
+
+The licence does not cover personal data. The build step drops the surname and first-name columns and every row that
+uses them, the licence number and the exact grid reference. It keeps a company name only if it has a company or
+public-body word (the full list is in the plan), and blanks the rest. Rows with a blank name lose their position.
+One-person companies can still appear, because they are on the register as organisations. The snapshot has its own
+licence notice, date and attribution, and is not covered by MIT.
+
+### Web page
+
+Python serves it with Starlette and uvicorn. The front end is plain JavaScript modules and canvas, with no build step
+and nothing loaded from other sites. The JSON interface is read-only: `/api/status`, `/api/signals`,
+`/api/signals/{id}`, `/api/groups`, `/api/recordings`, `/api/bands`, `/api/slices`, `/api/spectrum`,
+`/api/waterfall/{recording}`, `/api/detectors` and `/api/cut`. Views: progress and disk, the whole spectrum with signals
+marked, a sortable and filterable signal list, every recording with its gain, gaps and waterfall even when nothing was
+found in it, one signal with every measurement, all its evidence and its history, what the country pack says about its
+band and channel, groups of unknowns, and the detector list with test status.
+
+It has no login. The documentation publishes the port on 127.0.0.1 and explains how to open it to a home network. The
+`Host` header must be `localhost`, an IP address or a name listed in the configuration; this stops a hostile web site
+from reaching the page through the user's browser. Raw samples hold whatever was on air, so `/api/cut` answers only when
+the `Host` header is `localhost` or `127.0.0.1`, unless `[web] share_samples = true`. The client's address is not
+checked, because in Docker it is always the bridge. This is a guard against accidents, not a lock: someone on the
+network can forge the header, so the documentation says not to open the port to a network that is not trusted. A cut is
+limited to 100 MB, one at a time. The page does not show the configured location.
+
+### Benchmark
+
+Each type has a **generator** that builds its waveform from the published standard, separate from the detector's file. A
+**scene** is a slice of noise with several signals placed at known frequencies and times, plus negative scenes: noise
+only, steady combs, pulsed combs, carriers, and strong neighbours. Negative scenes are placed in the busiest planned
+bands (airband, business radio, 433 and 868 MHz). Each signal is made at several signal-to-noise ratios with random
+frequency error, timing, filtering and content. Scenes go through the whole analysis, not through single detectors.
+
+For each type and ratio the report gives: found at all, named correctly, level reached, wrong name, and how many times
+other things were given this name. "Named correctly" means the type itself or one of its children. It is written to
+`docs/benchmark.md`.
+
+**The bar**, at 15 dB in the signal's own width: a detector that aims for `decoded` or `measured` is right in at least
+90% of trials, its type is given to other signals in at most 1% of trials, and it gives no `decoded` or `measured` name
+in a negative scene. A type that misses the bar is **experimental**. That status, the CI floor and the CI false-name
+limit for each type live in `data/quality/<family>.toml`, which ships with the program. The naming step reads it and
+caps evidence for an experimental type at `likely`; the page says when a cap was applied.
+
+*   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB), six trials for each type
+    and ratio, fixed random seeds so that a result changes only when code does, about five minutes. Types that need more
+    than 10 seconds of signal, such as FT8, run in the full profile only. CI fails in four cases: a type is named
+    correctly less often than its floor in its quality file; a type is given to other signals more often than its
+    false-name limit in the same file; any negative scene yields a `decoded` or `measured` signal name; or `likely`
+    signal names in negative scenes exceed 1 in 20 candidates. `bench --update-quality` writes both numbers for a new
+    type from a measured run; the file is reviewed like code. A type without an entry fails.
+*   **Local profile**: `bench --background FOLDER` adds generated signals to the user's own recordings, so that real
+    interference is part of the test. Only totals per type are printed. Its results are not published with small counts,
+    because those could hint at what is on air locally.
+*   **Full profile**: 0 to 30 dB in 5 dB steps, 40 trials, and some scenes at 10 million samples a second. It runs
+    weekly and before a release, and writes the published table.
+
+A generator and a detector written by the same person can share a mistake. So where an independent decoder exists
+(multimon-ng, rtl_433, readsb, direwolf, dsdcc), a test feeds it our generated signal. The benchmark table says which
+types have that check. Real recordings are used only on the owner's machine; the documentation states which detectors
+were tried on them, with no details.
+
+### Container
+
+One image, for amd64 and arm64, based on the Debian slim Python 3.15 image. It adds Debian's packages of rtl-sdr,
+libairspy, multimon-ng and rtl_433. Most are GPL, run as separate programs, and keep their own licences: the image
+carries the licence texts and a third-party list, and each release publishes the matching source packages. The image is
+not described as MIT as a whole. It runs as a non-root user; the documentation shows how to pass a USB device.
+Dependencies that Debian does not package are left out of version 1.
+
+## Alternatives Considered
+
+### Alternative A: one process with threads
+
+*   **Pros**: least code, no queue.
+*   **Cons**: a leak or a large slice stops recording as well. This happened in the prototype.
+*   **Reason for Rejection**: Rejected by author: lost recording time cannot be recovered, while late analysis can.
+
+### Alternative B: a message broker or PostgreSQL
+
+*   **Pros**: several machines could share work.
+*   **Cons**: more services for a home user to run and back up.
+*   **Reason for Rejection**: Rejected by author: the queue holds tens of items, and SQLite's atomic update is enough.
+    Copying files covers a second machine.
+
+### Alternative C: build on GNU Radio
+
+*   **Pros**: many existing blocks and decoders.
+*   **Cons**: GPL, large, tied to the system Python, and awkward to run over saved files with random access.
+*   **Reason for Rejection**: Rejected by author: the core would have to become GPL and each detector a flowgraph, which
+    raises the bar for contributors.
+
+### Alternative D: wrap existing decoders only
+
+*   **Pros**: quick, and each is well tested by others.
+*   **Cons**: almost none can report type without content; many need fixed rates; they say nothing about types they do
+    not know, and running all of them on every candidate is slow.
+*   **Reason for Rejection**: Rejected by author as the main method: used only where they add types that we would not
+    write, and in tests.
+
+### Alternative E: a trained classifier
+
+*   **Pros**: could put a name to waveforms with no written rule.
+*   **Cons**: published work ([O'Shea and others, 2018](https://arxiv.org/abs/1712.04578)) reports 64 to 80% on
+    over-the-air signals after training on synthetic data, against 95.6% when trained over the air. Those classes are
+    modulations, not services. The best-known dataset is licensed for non-commercial use only. We have no labelled real
+    data that may be published.
+*   **Reason for Rejection**: Rejected by author for version 1: the benchmark will show which types rules miss. If one
+    is added it is a detector like any other and may report no more than `likely`.
+
+### Alternative F: results as JSON files
+
+*   **Pros**: simple, easy to inspect.
+*   **Cons**: the prototype kept JSON and a database built from it, and had to rebuild one from the other on each start.
+*   **Reason for Rejection**: Rejected by author: one store of results is enough, and samples allow a rebuild.
+
+## Non-Functional Requirements
+
+*   **Memory**: a record process stays under 200 MB because samples go straight to disk. The prepare child is limited to
+    1 GB and each examine child to 2 GB by default (`analysis.memory_mb`), and they size their blocks and channel
+    batches to fit. With one of each, the whole program needs about 4 GB.
+*   **Speed**: a trial of the survey transform in numpy, on one core of an arm64 cloud server, took about 0.4 seconds
+    per second of 10 MS/s samples and 0.04 at 2.4 MS/s. zstd took under 0.04. Targets on one core, per second recorded:
+    prepare takes at most 0.8 seconds at 10 MS/s; examine takes at most 1 second at 2.4 MS/s and 3 seconds at 10 MS/s.
+    So examining a 10 MS/s sweep falls behind, by design, and finishes after the recording does.
+*   **Disk**: raw 10 MS/s 16-bit samples take 40 MB a second until prepared, and about 12 MB a second after. One
+    60-second pass from 24 to 1,766 MHz in 8 MHz slices is about 220 recordings and 160 GB, up to 360 GB if every slice
+    needed 16 bits. It takes 3.7 hours of listening, plus a few seconds a slice for tuning and gain tests. `plan` shows
+    the range.
+*   **Failure**: power loss can lose the capture in progress and no finished recording. See "Order of writing".
+*   **Privacy**: no telemetry and no outbound network access, except the fetch command when the user runs it.
+*   **Compatibility**: before 1.0 the catalogue may need a `reanalyse` after an upgrade. Recordings stay readable.
+
+## Risks
+
+| Risk | What we do |
+| --- | --- |
+| False names from local interference | interference detectors run on every slice; negative scenes gate CI |
+| A generator repeats a detector's mistake | independent decoder checks; status per detector is public |
+| Breadth leads to many shallow detectors | first-tier families must meet the bar; a detector that misses it is capped at `likely` and marked experimental |
+| A user breaks the law by reading messages | content is off, named per type, and explained; no speech is ever decoded |
+| The page is exposed: it has no login | local by default, `Host` check, samples only to localhost, read-only interface |
+| Hostile input: imported files, or radio signals crafted to break a decoder | import checks sizes and types and never unpickles; decoders run in a child with limits, as a non-root user with no added rights |
+| Examine falls far behind on a 10 MS/s sweep | expected and shown on the page; it does not hold raw samples or stop recording |
+| Disk fills | estimated before the start, recording pauses, nothing is lost |
+| A country pack leaks personal data | the build step allow-lists columns and names; a test checks the shipped file |
+| A decoder prints message text | one wrapper, output never logged, marker-string test |
+| A slow or crashing detector blocks the queue | ended after 120 seconds without progress, and turned off for that recording |
+
+## Related work
+
+We will write our own small SigMF reader and writer, because the reference library is LGPL and does not read compressed
+data. TorchSig (MIT) generates training signals but needs PyTorch and has no protocol framing. The signal lists of SigID
+wiki and Artemis have no open licence, so the page links to them and copies nothing.
+
+## Future Improvements
+
+*   SoapySDR as a source, and detectors loaded from other packages.
+*   Retuning by a known offset to tell receiver artefacts from real signals.
+*   Extra visits to slices where an earlier pass heard most.
+*   More country packs. Detectors for bands above 1766 MHz.
+
+## Detailed Implementation Plan
+
+The work lands in phases. Each leaves `just check` green. From Phase 5 on the program runs end to end. All files are new
+except `README.md`, which is replaced. Python product modules are written relative to `src/airsweeper/`; every other
+path is relative to the repository root. Runtime dependencies are numpy, scipy, starlette and uvicorn. zstd comes from
+the standard library (`compression.zstd`, Python 3.14 and later; the project uses 3.15). Development dependencies are
+pytest, httpx, ruff and ty.
+
+`just check` runs formatting, ruff, ty, pytest and the leak scan. `just bench` runs the CI benchmark profile. `just
+image` builds the image.
+
+**A family** is a group of related types with one owner. Its name fixes its files: `detectors/<family>.py`,
+`synth/<family>.py`, `data/types/<family>.toml`, `data/quality/<family>.toml` and `tests/detectors/test_<family>.py`. So
+a contributor adds up to five files and edits none.
+
+### Fixed interfaces
+
+These names are frozen at the end of Phase 6, after five families have used them on synthetic and file sources. Until
+then a change is made in the same commit as every use. Candidate edges, centres, and a recording's centre and rate are
+integers in Hz. Other frequencies and rates are floats in Hz. Times are seconds from the start of the recording. Levels
+are dB relative to full scale. A signal-to-noise ratio is signal power over noise power inside the candidate's own
+width.
+
+```python
+# model.py
+class Certainty(IntEnum): UNKNOWN = 0; LIKELY = 1; MEASURED = 2; DECODED = 3
+@dataclass(frozen=True)
+class Span: start: float; stop: float
+@dataclass(frozen=True)
+class Candidate:
+    id: int                                         # position in the list; the core numbers new ones from slice detectors, which pass -1
+    low_hz: int; high_hz: int; centre_hz: int
+    snr_db: float; peak_db: float; duty: float      # duty: share of the recording on air
+    spans: tuple[Span, ...]                         # times on air in 2 ms steps; beyond 2,000 the closest are merged
+    origin: Literal["steady", "burst", "detector"]
+    teeth: tuple[int, ...] = ()                     # for a comb: the centre of each line
+@dataclass(frozen=True)
+class Fact:                                         # exactly one of the three forms
+    unit: str = ""; low: float | None = None; high: float | None = None    # a number in a range
+    flag: bool = False                                                     # true or false
+    words: frozenset[str] = frozenset()                                    # one of these words
+@dataclass(frozen=True)
+class Measurements:                                 # made by the core for every examined channel; stored; used by the band-plan step and by grouping
+    occupied_hz: float; burst_s: float; repeat_s: float | None; envelope_cv: float; carrier_fraction: float
+    deviation_hz: float; levels: int; line_hz: float | None; line_db: float
+    waveform: frozenset[str]                        # of "carrier", "constant_envelope", "on_off", "noise_like", "sidebands"
+@dataclass(frozen=True)
+class Evidence: ...                                 # as in "Detectors"
+
+# survey.py
+@dataclass
+class Survey:
+    centre_hz: int; rate_hz: int; seconds: float; usable_hz: int; clip: float
+    freqs: NDArray[float64]          # bin centres, absolute Hz
+    mean_db: NDArray[float32]; floor_db: NDArray[float32]; max_db: NDArray[float32]
+    waterfall_db: NDArray[float16]   # rows of 100 ms by freqs
+    row_s: float; burst_row_s: float # true lengths of a waterfall row (about 100 ms) and a burst row (about 2 ms)
+    bursts: NDArray[uint8] | None    # rows of burst_row_s by groups of 4 bins; half-dB steps above the floor; None when loaded from disk
+    burst_freqs: NDArray[float64]
+
+# channel.py
+class Channel:
+    candidate: Candidate; rate_hz: int; iq: NDArray[complex64]; times: tuple[Span, ...]; noise_power: float
+    # computed on first use, then kept
+    envelope: NDArray[float32]                      # |iq|
+    phase_step_hz: NDArray[float32]                 # instantaneous frequency, one shorter than iq
+    active: NDArray[bool_]                          # samples on air
+    active_iq: NDArray[complex64]                   # iq[active]
+    measurements: Measurements
+    def audio_fm(self, rate_hz: float) -> NDArray[float32]          # discriminator output in Hz of deviation, zero when off air
+    def audio_am(self, rate_hz: float) -> NDArray[float32]          # envelope less its mean, divided by its mean
+    def resampled(self, rate_hz: float) -> NDArray[complex64]
+    def line(self, kind: Literal["envelope", "transition"], hz: float, tol_hz: float) -> float
+        # height in dB, over the local median, of a spectral line in |iq|^2 or in |change of phase_step_hz|
+
+# detectors/base.py
+class ToolError(Exception): ...                                      # argv[0], and "crash", "timeout", "exit" or "missing"
+class SliceSubject:
+    survey: Survey; candidates: tuple[Candidate, ...]
+    def read(self, start_s: float, seconds: float) -> NDArray[complex64]                      # full-rate samples
+    def tune(self, centre_hz: float, width_hz: float, start_s: float, seconds: float, rate_hz: float) -> NDArray[complex64]
+class Context:
+    centre_hz: int; rate_hz: int; seconds: float
+    def run_tool(self, argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> bytes
+        # writes data to input<suffix> in a new folder, puts its path where argv has "{input}", returns at most 4 MB of stdout
+
+# synth/base.py
+class Generator(Protocol):
+    type: str; rate_hz: float; width_hz: float; band_hz: tuple[int, int]; min_seconds: float
+    markers: tuple[str, ...]                                           # text and numbers placed inside the message, for the privacy test
+    def make(self, rng: numpy.random.Generator, seconds: float) -> NDArray[complex64]   # unit power while on air, zero elsewhere
+
+# sources/base.py
+@dataclass(frozen=True)
+class RadioInfo: driver: str; low_hz: int; high_hz: int; rates: tuple[int, ...]; usable: float; gains: tuple[float, ...]; format: str
+@dataclass(frozen=True)
+class Capture: samples: int; dropped: int | None; start: datetime; elapsed: float
+class Source(Protocol):
+    def describe(self) -> RadioInfo: ...
+    def capture(self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path) -> Capture: ...
+```
+
+**Channel rates.** A channel's rate is the smallest of 25, 50, 100, 250 and 500 kHz, 1 MHz and 2.4 MHz that is at least
+twice the candidate's width, or the recording's own rate if that is lower. Candidates wider than 1.2 MHz get no channel;
+only slice detectors see them, and the core makes their `Measurements` from 0.5 seconds of full-rate samples. At rates
+up to 50 kHz at most 20 seconds are kept, otherwise at most 4 million samples.
+
+**The band-plan step** is a function in `naming.py`, not a detector: `bandplan_evidence(candidate, measurements, plan,
+types) -> Evidence | Hint | None`. No detector is given the band plan.
+
+### Core methods and starting values
+
+Values marked * are starting points. They are tuned in Phase 6 on generated scenes, then on real recordings with the
+local profile, and every change goes with a benchmark run.
+
+| Step | Method |
+| --- | --- |
+| Transform | Hann window, no overlap, size = the power of two nearest rate / 1,220 Hz. A full-scale tone reads 0 dB. The first 50 ms after tuning are skipped. A burst row is the whole number of transforms nearest 2 ms and a waterfall row the whole number of burst rows nearest 100 ms; the survey stores the true lengths, and all times use them |
+| Floor | per bin, the median over the 100 ms rows; then the 25th percentile over 401 neighbouring bins; corrected so that pure noise reads within 0.3 dB of its true level |
+| Steady search | a bin is hit when its mean is 3 dB* over the floor, or the mean of its strongest 1% of rows (at least 3) is 5 dB*. Hits less than 5 bins apart join. A join wider than 20 kHz is split where the profile dips 8 dB* between peaks |
+| Burst search | a cell is hit above the level that pure noise passes once per recording, taken from the chi-squared distribution for the number of averages. It grows into neighbours above 4 dB*. Patches whose centres are within a quarter of their width or 5 kHz join as one candidate with several spans |
+| One list | a burst patch that overlaps a steady candidate by half its width adds its spans to it; otherwise it is a new candidate |
+| Order | strongest first; every fourth place goes to the weakest or shortest left; interference last |
+| Channeliser | overlap-save with blocks of about one million samples and 10% overlap, pass band 1.4 times the candidate's width with raised-cosine edges, phase continuous across blocks. At most 512 MB of channels at a time |
+| Steady comb | 8 or more steady narrow candidates (under 60 kHz, on air over 85%) at one spacing between 20 and 320 kHz, each within 4 kHz of its place, no two missing in a row. Spacings within 125 Hz of 6.25, 12.5, 25, 50, 100 or 200 kHz are left alone |
+| Pulsed comb | 8 or more candidates whose on-air patterns match (correlation 0.8* or more) over at least 1 MHz, with three or more bursts |
+| Merge | centres within a quarter of the smaller width or 1.5 kHz, whichever is larger, and widths within a factor of two. Wide types join across slices when their edges meet within 200 kHz. Combs join when spacings agree within 0.5% |
+| Unknown groups | equal `levels` and `waveform`; width, burst length and deviation within a factor of 1.5; repeat within 1.2; envelope variation within 0.1; line within 1%. A value missing on both sides matches |
+| Gain | five settings spread over the radio's range, 0.4 seconds each; clipping under 1 in 10,000; the lowest within 1 dB of the best ratio on the 40 strongest bins; the middle setting if nothing is heard |
+
+### File formats
+
+```toml
+# config.toml (every key, with its default)
+country = "generic"
+[storage]
+reserve_gb = 20          # free space always left
+limit_gb = 0             # 0 means no limit
+lossless = false
+delete_oldest = false
+[analysis]
+memory_mb = 2048
+time_factor = 10         # examine may take this many times the recording length, and at least 5 minutes
+[web]
+listen = "127.0.0.1"     # the image sets 0.0.0.0 through AIRSWEEPER_LISTEN
+port = 8080
+hosts = []               # extra names accepted in the Host header
+share_samples = false
+[content]
+store_for = []           # type ids
+[location]               # optional; used only to sort possible users
+latitude = 0.0
+longitude = 0.0
+[[radio]]                # none listed: use every radio found
+label = "main"
+driver = "airspy"        # airspy or rtlsdr
+serial = ""
+rate_hz = 0              # 0 means the driver's best
+gain = "auto"            # or a number
+low_hz = 0
+high_hz = 0
+[[pass]]                 # none listed: quick (10 s) then dwell (60 s)
+name = "quick"
+ranges_mhz = []          # none: everything the radio reports
+seconds = 10
+visits = 1
+gain = ""                # "" follows the radio's setting; "auto" or a number wins over it
+```
+
+```toml
+# data/types/fourfsk.toml
+[dmr]
+label = "DMR"
+parent = "digital-voice"
+kind = "signal"              # signal, interference or artefact
+recognition = "detector"     # or "none"
+description = "Digital two-way radio with two time slots."
+widths_hz = [7000, 14000]    # smallest and largest
+waveform = ["constant_envelope"]
+wide = false
+
+# data/quality/fourfsk.toml (written by "bench --update-quality")
+[dmr]
+experimental = false
+floor = 0.9                  # smallest share named correctly in the CI profile
+false_limit = 0.01
+tested = "synthetic"         # or "real" or "untested"
+crosscheck = "dsdcc"         # or ""
+
+# data/packs/uk/bandplan.toml
+[[band]]
+low_hz = 446000000
+high_hz = 446200000
+name = "PMR446 walkie-talkies"
+types = ["nfm-voice", "dmr", "dpmr"]
+raster_hz = 6250
+offset_hz = 0
+source = "Ofcom IR 2009"
+```
+
+A recording is named `<UTC start as YYYYMMDDTHHMMSSZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
+SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
+`airsweeper:dropped`, `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
+`airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte
+offsets. `spectra/<name>.npz` holds `freqs`, `mean_db`, `floor_db`, `max_db` and `waterfall_db` as half-dB `uint8`, and
+the survey version.
+
+### Catalogue schema
+
+```sql
+PRAGMA user_version = 1;      -- raised by numbered migration functions in catalogue.py
+CREATE TABLE radio(id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, driver TEXT NOT NULL);
+CREATE TABLE pass(id INTEGER PRIMARY KEY, name TEXT NOT NULL, settings TEXT NOT NULL, started TEXT NOT NULL, finished TEXT);
+CREATE TABLE recording(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, radio INTEGER NOT NULL REFERENCES radio, pass INTEGER REFERENCES pass,
+  centre_hz INTEGER NOT NULL, rate_hz INTEGER NOT NULL, usable_hz INTEGER NOT NULL, start TEXT NOT NULL, seconds REAL NOT NULL, format TEXT NOT NULL,
+  gain REAL, dropped INTEGER, state TEXT NOT NULL CHECK(state IN ('ready','preparing','prepared','examining','done','failed','removed')),
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, bytes INTEGER NOT NULL, synthetic INTEGER NOT NULL DEFAULT 0, scale REAL,
+  visit INTEGER NOT NULL DEFAULT 0, part INTEGER NOT NULL DEFAULT 0, UNIQUE(pass, radio, centre_hz, visit, part));
+CREATE TABLE analysis(recording INTEGER PRIMARY KEY REFERENCES recording ON DELETE CASCADE, code_version TEXT NOT NULL, survey_version INTEGER NOT NULL,
+  finished TEXT NOT NULL, took_s REAL NOT NULL, floor_db REAL NOT NULL, clip REAL NOT NULL, not_examined INTEGER NOT NULL, turned_off TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE signal(id INTEGER PRIMARY KEY AUTOINCREMENT, centre_hz INTEGER NOT NULL, width_hz INTEGER NOT NULL, type TEXT, certainty INTEGER NOT NULL,
+  first TEXT NOT NULL, last TEXT NOT NULL, visits INTEGER NOT NULL, best_snr_db REAL NOT NULL, disputed INTEGER NOT NULL, unknown_group INTEGER REFERENCES unknown_group);
+CREATE TABLE signal_type(signal INTEGER NOT NULL REFERENCES signal ON DELETE CASCADE, type TEXT NOT NULL, certainty INTEGER NOT NULL,
+  visits INTEGER NOT NULL, last TEXT NOT NULL, PRIMARY KEY(signal, type));
+CREATE TABLE observation(id INTEGER PRIMARY KEY AUTOINCREMENT, recording INTEGER NOT NULL REFERENCES recording ON DELETE CASCADE, signal INTEGER REFERENCES signal ON DELETE SET NULL,
+  low_hz INTEGER NOT NULL, high_hz INTEGER NOT NULL, centre_hz INTEGER NOT NULL, snr_db REAL NOT NULL, peak_db REAL NOT NULL, duty REAL NOT NULL, bursts INTEGER NOT NULL,
+  type TEXT, certainty INTEGER NOT NULL, disputed INTEGER NOT NULL, hint TEXT, examined INTEGER NOT NULL, inside INTEGER NOT NULL DEFAULT 0, capped INTEGER NOT NULL DEFAULT 0, measurements TEXT, teeth TEXT, spans TEXT NOT NULL);
+CREATE TABLE evidence(id INTEGER PRIMARY KEY, observation INTEGER NOT NULL REFERENCES observation ON DELETE CASCADE, detector TEXT NOT NULL, version INTEGER NOT NULL,
+  type TEXT, certainty INTEGER, score REAL, facts TEXT NOT NULL, error TEXT);
+CREATE TABLE content(observation INTEGER NOT NULL REFERENCES observation ON DELETE CASCADE, detector TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE unknown_group(id INTEGER PRIMARY KEY, signature TEXT NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE status(part TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT NOT NULL, updated TEXT NOT NULL);   -- what each radio and job is doing
+CREATE INDEX recording_state ON recording(state, start); CREATE INDEX observation_centre ON observation(centre_hz);
+CREATE INDEX observation_signal ON observation(signal); CREATE INDEX observation_recording ON observation(recording);
+CREATE INDEX evidence_observation ON evidence(observation); CREATE INDEX signal_centre ON signal(centre_hz);
+```
+
+Foreign keys are on. Ids are never used twice. JSON columns hold objects with the field names used above.
+
+### JSON interface
+
+All are `GET`. Errors are `{"error": "<text>"}` with 400 for a bad parameter, 403 for a refused host or cut, 404 for an
+unknown id and 409 while another cut runs.
+
+| Path | Parameters | Returns |
+| --- | --- | --- |
+| `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done |
+| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `sort`, `limit` (500, at most 5,000), `offset` | total, and rows of `signal` with label, family, kind, band and "also heard as" |
+| `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
+| `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
+| `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | every recording: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
+| `/api/bands` | `low`, `high` | the pack's bands, allocations and channel names |
+| `/api/slices` | | per centre and radio: visits, seconds, floor, gain, clipping, not examined, detectors turned off |
+| `/api/spectrum` | `low`, `high`, `points` (2,000) | frequency, highest and mean level over the floor, by radio |
+| `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64 |
+| `/api/detectors` | | per type: label, detector, available, experimental, tested, benchmark numbers |
+| `/api/cut` | `recording`, `low`, `high`, `start`, `seconds` | a tar with a SigMF pair, 100 MB at most |
+
+### Commands
+
+Every command takes `--country PACK`, `--data FOLDER` (default `/data` in the image, else `./airsweeper-data`) and
+`--config FILE`. Exit code 0 is success, 1 a failure, 2 a usage or configuration error.
+
+| Command | Options | Does |
+| --- | --- | --- |
+| `plan` | `--pass NAME` | prints slices, hours, disk (low and high), memory |
+| `run` | `--pass NAME` | supervisor for record, analyse and web |
+| `record` | `--radio LABEL`, `--pass NAME` | captures |
+| `analyse` | `--once` | works through jobs; `--once` stops when none are left |
+| `web` | | serves the page |
+| `demo` | `--seconds N` | makes or copies the synthetic recordings, analyses them, serves the page |
+| `import` | `PATH...`, `--move` | checks and copies SigMF recordings in |
+| `reanalyse` | `--names`, `--low`, `--high`, `--type`, `--since` | puts recordings back, or renames from stored evidence |
+| `cut` | `--low`, `--high`, `--out`, `--start`, `--seconds` | writes that range from every recording that covers it |
+| `export` | `RECORDING`, `--out` | writes a standard, uncompressed SigMF pair |
+| `remove` | `--before DATE`, `--low`, `--high`, `--yes` | deletes samples and keeps results: metadata is marked removed first, then the row, then the file |
+| `detectors` | `--markdown` | lists types, detectors and status; writes `docs/detectors.md` |
+| `bench` | `--profile ci\|full\|local`, `--family`, `--background FOLDER`, `--update-quality`, `--out` | benchmark |
+| `fetch-register` | | downloads the current Ofcom file, applies the same filter as the bundled snapshot, and stores the result in `reference/`, where it replaces the snapshot |
+| `doctor` | | reports radios found, programs missing, disk speed and free space |
+
+### Detector specifications
+
+Each row gives what the detector looks for. Constants are taken from the source named, not from memory; where a standard
+and a program disagree, the standard wins and the test names it. "Rule" is what gives the aimed level. Sync words are
+correlated in both polarities. Each lane adds its declared facts from the last column.
+
+| Family | Types | Constants and source | Rule | Facts |
+| --- | --- | --- | --- | --- |
+| interference | comb-steady, comb-pulsed, pulses, carrier | see "Core methods" | as there; carrier: over 85% on air, and no modulation: 99% of power within 10 Hz of the centre over 1 second, no line in the envelope within 30 dB of the carrier | spacing, teeth, repeat rate |
+| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: the mirror of a signal 25 dB stronger with matching bursts; overload: clipping over 1 in 1,000 | level |
+| analogue | am-voice, nfm-voice, ssb-voice, with tones | CTCSS list and DCS 134.4 bit/s, 23-bit Golay (ETSI TS 103 236) | AM: carrier with matching sidebands and speech-like envelope over 300 to 3,000 Hz; FM: constant envelope with speech-like audio; a tone held for 0.7 s confirms | tone, code, deviation |
+| broadcast | wfm, rds | pilot 19 kHz, RDS 57 kHz, 1,187.5 bit/s, block syndromes (IEC 62106) | wfm measured by pilot; rds decoded by 5 blocks in sequence | stereo, blocks |
+| fourfsk | dmr, dpmr, nxdn, p25-1, p25-2, ysf, dstar, m17 | sync words from ETSI TS 102 361-1, TS 102 658, TIA-102 and the M17 specification; rates 2,400, 4,800 and 6,000 a second | measured: 3 syncs at frame spacing with at most 2 symbol errors. decoded: DMR slot type (Golay) and CSBK checksum, P25 NID (BCH), YSF FICH, D-STAR header and M17 LSF checksums | rate, deviation, slots, colour code |
+| tetra | tetra-down, tetra-up | 18,000 symbols/s, training sequences (ETSI EN 300 392-2, 9.4.4) | line at 18 kHz of 15 dB, width over 15 kHz, and a training sequence in 10% of slots | slots used |
+| trunking | dmr-tier3, p25-control, mpt1327, edacs, smartnet | ETSI TS 102 361-4, TIA-102, MPT 1327 (1,200 bit/s, 1,200 and 1,800 Hz) | continuous carrier with repeated control frames; decoded where the frame has a checksum | rate |
+| paging | pocsag, flex, ermes | POCSAG sync 7CD215D8, BCH(31,21), 512, 1,200 and 2,400 bit/s (ITU-R M.584); FLEX through multimon-ng; ERMES ETS 300 133-4 | POCSAG decoded: sync and 8 code words with a good BCH and parity | rate, batches |
+| tones | dtmf, zvei, ccir, eea | through multimon-ng | a valid sequence of 3 or more | digits counted, never which |
+| aviation | acars, vdl2, vor, ils, dme, uat | ICAO Annex 10; ARINC 618 | ACARS decoded by checksum; VDL2 by its 16-symbol start; VOR by 30 Hz and 9,960 Hz; ILS by 90 and 150 Hz; DME by pulse-pair spacing | messages, tone depth, pair spacing |
+| modes | mode-s, ads-b | preamble and CRC-24 (ICAO Annex 10 vol IV) | decoded by 3 frames with a good checksum | frames, strongest level |
+| hdlc | ais, ax25-1200, ax25-9600, aprs | HDLC flag and CRC-16; ITU-R M.1371; AX.25 2.2 | decoded by one good frame of 10 bytes or more | frames |
+| dsc | dsc-vhf | 1,300 and 2,100 Hz, 1,200 baud, 10-bit symbols (ITU-R M.493) | phasing sequence and symbol check | calls |
+| sondes | rs41, dfm, m10, m20, imet, lms6, meisei | frame headers from published sonde research | measured by two headers at frame spacing; RS41 decoded by block checksum | frames |
+| lora | lora, meshtastic | chirps with bandwidths 125, 250 and 500 kHz, factors 7 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and channel | bandwidth, factor |
+| srd | sigfox, zwave, wmbus, ook-device, fsk-device | ITU-T G.9959; EN 13757-4 | sync word; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation |
+| sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y autolevel -Y minsnr=6` | decoded by a protocol with its own checksum | events, group, protocol |
+| cellular | gsm, gsm-r, lte, nr | 3GPP TS 45.002 (tone at +67.7 kHz, frames of 4.615 ms), 36.211, 38.211 | GSM by its tone at frame spacing; LTE and NR by cyclic prefix, then primary sync signal | spacing, sync period |
+| ofdm | dab, dvb-t, dvb-t2 | ETSI EN 300 401, 300 744, 302 755 | cyclic prefix 8 times* its surroundings; DAB also needs its null symbol every 96 ms | prefix ratio, mode |
+| amateur | cw, rtty, psk31, ft8, sstv | 45.45 baud and 170 Hz; 31.25 baud; Costas array; 1,900 and 1,200 Hz | the named structure, for 5 seconds or more | speed, shift |
+| satellite | lrpt, inmarsat-c, iridium, beacon-406 | 72 and 80 ksymbol/s; 1,200 symbol/s; 25 ksymbol/s bursts; 400 bit/s | symbol-rate line or burst timing | rate |
+| radar | radar-l, radio-mic | pulse length and repeat rate; width and pilot | equal pulses at a steady interval; microphones likely | pulse length, repeat rate |
+
+### Phases
+
+| Phase | Files | Proof |
+| --- | --- | --- |
+| 1 Repository | `pyproject.toml`, `uv.lock`, `.python-version`, `justfile`, `LICENSE`, `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, `renovate.json`, `.gitignore`, `.github/workflows/ci.yml`, `codeql.yml`, `dependency-review.yml`, `scorecard.yml`, `.github/zizmor.yml`; from the public repository rknightion/agent-history, unchanged: `bin/leak-scan`, `bin/leak-terms-hash`, `bin/test_leak_scan.py`, `hooks/pre-commit`, `hooks/commit-msg`, `hooks/pre-push`, `leak-patterns.public.txt` | `just check` passes; a planted private term is refused |
+| 1 Core types | `__init__.py`, `__main__.py`, `model.py`, `taxonomy.py`, `config.py`, `packs.py`, `data/packs/uk/bandplan.toml`, `data/packs/generic/bandplan.toml` | `tests/test_config.py`: unknown key, wrong type, no file. `tests/test_taxonomy.py`: parents exist, no cycles, no gaps or overlaps in the band plan |
+| 2 Storage | `sigmf.py`, `catalogue.py`, `schema.sql` | `tests/test_sigmf.py`: round trip of four formats; the scaling rule on both sides of each limit; one-second random access. `tests/test_catalogue.py`: states, one-transaction replace, migration |
+| 3 Signals | `synth/base.py`, `synth/scene.py`, `synth/analogue.py`, `synth/interference.py`, `synth/fourfsk.py`, `synth/ofdm.py`, `survey.py`, `candidates.py`, `channel.py` | `tests/test_survey.py`: floor within 0.3 dB. `tests/test_candidates.py`: 20 noise scenes give at most 20 burst patches; a 5 ms burst at 12 dB is found; two carriers 25 kHz apart stay two. `tests/test_channel.py`: a tone keeps its phase across blocks |
+| 4 Naming | `detectors/__init__.py`, `detectors/base.py`, families interference, artefact, analogue, fourfsk, ofdm; `naming.py`, `merge.py` | `tests/test_naming.py`: each rule, an interference tie, a cap, a dispute, a fact that was not declared. `tests/test_merge.py`: two types on one channel, a wide signal over three slices, order does not matter |
+| 5 Program | `analyse.py`, `sources/__init__.py`, `sources/base.py`, `sources/file.py`, `sources/synthetic.py`, `plan.py`, `record.py`, `supervise.py`, `cli.py`, `web/__init__.py`, `web/app.py`, `web/queries.py`, `web/static/index.html`, `app.js`, `charts.js`, `style.css` | `tests/test_jobs.py`: a kill between each pair of steps in "Order of writing"; a detector that kills the child; a corrupt file. `tests/test_record.py`: short capture, retry, pause at the reserve. `tests/test_web.py`: every path, a foreign host, a cut from another address. `tests/test_demo.py`: the demo lists its known signals |
+| 6 Benchmark | `bench.py`, `data/quality/*.toml` for the families so far, `tests/test_privacy.py`, the `bench` job in `ci.yml` | CI profile passes; its run time is measured and the trial count set from it. Peak memory and time per recorded second are printed and compared with the targets. **The interfaces freeze here** |
+| 7 Breadth | the five files of each remaining family, in parallel lanes: broadcast and cellular; tetra and trunking; paging and tones; aviation and modes; hdlc, dsc and sondes; lora, srd and sensors; amateur, satellite and radar. Also `tests/crosscheck/Dockerfile` and `tests/crosscheck/test_crosscheck.py` | each lane: its test file, its benchmark rows, and the cross-check where an independent decoder exists |
+| 8 Radios | `sources/airspy.py`, `sources/rtlsdr.py` | `tests/test_sources.py` with a stand-in library and program. On an Airspy R2: 60 seconds with no dropped samples, and final disk use within the range that `plan` printed. This gate does not block phase 7 |
+| 9 Reference data | `reference.py`, `data/packs/uk/register.csv.zst`, `allocations.json`, `channels.toml`, `NOTICE.md`; possible users added to `web/queries.py` and `app.js` | `tests/test_reference.py`: only allowed columns, every name passes the word list, no position on a blanked row |
+| 10 Release | `Dockerfile`, `compose.yml`, `.dockerignore`, `THIRD_PARTY.md`, `.github/workflows/release-please.yml`, `publish.yml`, `release-please-config.json`, `.release-please-manifest.json`; `docs/index.md`, `getting-started.md`, `radios.md`, `configuration.md`, `detectors.md`, `benchmark.md`, `adding-a-detector.md`, `country-packs.md`, `law-and-privacy.md`, `operations.md` | the image builds on amd64 and arm64, runs `demo`, and lists the expected signals; the published image is pulled and run |
+
+**Finding what is missing.** Phase 7 starts with a list of every signal type known to be used from 0 to 6 GHz, taken
+from public signal catalogues and the UK frequency table. Types with no detector are entered with `recognition = "none"`
+and a reason, so the page and documentation can say "we know of this and cannot name it yet". Early entries are HFDL,
+NAVTEX, DRM, WSPR, Orbcomm, Inmarsat Aero, NB-IoT, TETRAPOL, amateur television and DECT.
+
+**Getting started** covers, in Docker only: pull the image, run the demo and open the page; make a data folder; pass a
+USB radio through; choose a country; read `plan`; run a first sweep; update; remove everything. Each command is run as
+written before release, including a sample download through the published port.
+
+A type file is added with its detector, so the test that every type has a detector holds in every phase. `bench
+--update-quality` runs the full profile, with the experimental cap turned off, to set `experimental` (15 dB) and
+`false_limit`; it then runs the CI profile to set `floor`, less a margin of 0.1. Types that run only in the full profile
+have `floor = -1`, which CI skips. After lanes merge, one run of `bench --update-quality` on the combined tree rewrites
+the quality files, because a new detector can change another type's false names.
+
+**Register lookup.** `reference.py build INPUT.csv OUTPUT` reads the columns frequency, station type, channel width, ERP
+and its unit, antenna height, emission code, company, product description, latitude and longitude, and uses the surname
+and first-name columns only to drop rows. A company name is kept if one of its words, ignoring case and full stops, is:
+ltd, limited, plc, llp, cic, council, university, college, school, academy, nhs, trust, hospital, police, fire,
+ambulance, constabulary, authority, airport, port, harbour, railway, network, bbc, corporation, company, association,
+society, club, ministry, agency, department, government. `possible_users(centre_hz, type, location) -> list` returns at
+most 20 rows within 3 kHz (half a channel at 25 kHz spacing or more), nearest first when a location is set, then by
+emission that fits the type.
+
+### Verification Plan
+
+*   **Every change**: `just check` and the CI benchmark profile.
+*   **Detectors**: each type that has a detector and is not experimental is named at its aimed level at 20 dB, and noise
+    gives no name.
+*   **Privacy**: marker text and marker numbers from every generator appear nowhere in the catalogue, spectra, logs or
+    JSON.
+*   **Limits**: a prepare child stays under 1 GB and an examine child under 2 GB on a 60-second recording at 10 MS/s;
+    both speed targets are checked in the full profile.
+*   **Before release**: the full profile, the cross-checks, the leak scan over the whole history, and CUJ 1 to 5 by hand
+    on the published image.
+
