@@ -1,0 +1,16 @@
+# Sound broadcasting on FM.
+
+[wfm]
+label = "Broadcast FM"
+kind = "signal"
+description = "A radio station on FM, in mono or stereo."
+widths_hz = [60000, 280000]
+waveform = ["constant_envelope"]
+
+[rds]
+label = "Broadcast FM with RDS"
+kind = "signal"
+parent = "wfm"
+description = "A radio station on FM that also sends its name and other data to the radio."
+widths_hz = [60000, 280000]
+waveform = ["constant_envelope"]

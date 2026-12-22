@@ -1,0 +1,40 @@
+# Signals from satellites, and beacons that satellites listen for.
+
+[lrpt]
+label = "Weather satellite picture (LRPT)"
+kind = "signal"
+parent = "satellite"
+description = "Digital pictures of the Earth from a Meteor-M weather satellite as it passes over."
+widths_hz = [60000, 180000]
+
+[noaa-apt]
+label = "Weather satellite picture (NOAA APT)"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+reason = "NOAA switched off the last satellites that sent it in 2025"
+description = "Analogue pictures of the Earth from the older NOAA weather satellites."
+widths_hz = [30000, 50000]
+waveform = ["constant_envelope"]
+
+[inmarsat-c]
+label = "Inmarsat-C"
+kind = "signal"
+parent = "satellite"
+description = "Text messages and safety notices from a satellite to ships and vehicles."
+widths_hz = [1000, 6000]
+
+[iridium]
+label = "Iridium"
+kind = "signal"
+parent = "satellite"
+description = "Short bursts from Iridium satellite phones and the satellites that serve them."
+widths_hz = [15000, 80000]
+
+[beacon-406]
+label = "406 MHz emergency beacon"
+kind = "signal"
+parent = "satellite"
+description = "A burst from an emergency beacon on a ship, aircraft or person, for rescue satellites."
+widths_hz = [1000, 20000]
+waveform = ["carrier", "sidebands"]

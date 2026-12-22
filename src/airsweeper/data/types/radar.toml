@@ -1,0 +1,16 @@
+# Radar, and wireless microphones.
+
+[radar-l]
+label = "Long-range radar"
+kind = "signal"
+description = "Short, strong pulses from a radar that watches aircraft far away."
+widths_hz = [300000, 5000000]
+waveform = ["on_off"]
+wide = true
+
+[radio-mic]
+label = "Wireless microphone"
+kind = "signal"
+description = "A microphone or instrument on a stage or in a studio that sends its sound by radio."
+widths_hz = [40000, 250000]
+waveform = ["constant_envelope"]
