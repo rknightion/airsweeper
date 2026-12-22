@@ -1,0 +1,55 @@
+[rs41]
+label = "Vaisala RS41"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by Vaisala, the most common kind in Europe."
+widths_hz = [4000, 15000]
+waveform = ["constant_envelope"]
+
+[dfm]
+label = "Graw DFM"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by Graw."
+widths_hz = [4000, 16000]
+waveform = ["constant_envelope"]
+
+[m10]
+label = "Meteomodem M10"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by Meteomodem, common in France."
+widths_hz = [8000, 30000]
+waveform = ["constant_envelope"]
+
+[m20]
+label = "Meteomodem M20"
+parent = "weather-balloon"
+kind = "signal"
+description = "A small weather balloon transmitter made by Meteomodem."
+widths_hz = [8000, 30000]
+waveform = ["constant_envelope"]
+
+[imet]
+label = "InterMet iMet"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by InterMet, used in North America and for research."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]
+
+[lms6]
+label = "Lockheed Martin LMS6"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by Lockheed Martin, used in the United States."
+widths_hz = [4000, 16000]
+waveform = ["constant_envelope"]
+
+[meisei]
+label = "Meisei iMS-100 or RS-11G"
+parent = "weather-balloon"
+kind = "signal"
+description = "A weather balloon transmitter made by Meisei, used in Japan."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]
