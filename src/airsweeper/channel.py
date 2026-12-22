@@ -157,11 +157,24 @@ def _to_rate(values: NDArray, from_hz: float, to_hz: float) -> NDArray:
     return signal.resample_poly(values, round(to_hz) // whole, round(from_hz) // whole)
 
 
-def _occupied(iq: NDArray[np.complex64], rate_hz: float, noise: float) -> tuple[float, float]:
+def _occupied(channel: Channel, rate_hz: float, noise: float) -> tuple[float, float]:
     """Width that holds 99% of the power, and the share of power within 40 Hz of the strongest line."""
-    size = min(iq.size, 2 ** max(8, round(np.log2(rate_hz / 20))))
-    _, power = signal.welch(iq, rate_hz, nperseg=size, return_onesided=False, detrend=False)
-    power = np.maximum(np.fft.fftshift(power) - noise / rate_hz, 0)
+    size = 2 ** max(8, round(np.log2(rate_hz / 20)))
+    count = channel.iq.size // size
+    whole = channel.active[: count * size].reshape(count, size).mean(axis=1) > 0.9
+    if whole.sum() >= 4:
+        # joining stretches on air would put clicks between them, which look like extra width
+        window = np.hanning(size).astype(np.float32)
+        parts = channel.iq[: count * size].reshape(count, size)[whole] * window
+        power = np.mean(np.abs(fft.fft(parts, axis=1)) ** 2, axis=0)
+        power = power / (float(np.sum(window**2)) * rate_hz)
+    else:
+        iq = channel.active_iq if channel.active_iq.size >= 64 else channel.iq
+        size = min(iq.size, size)
+        _, power = signal.welch(iq, rate_hz, nperseg=size, return_onesided=False, detrend=False)
+    density = noise / rate_hz
+    power = np.fft.fftshift(power)
+    power = np.where(power > 2 * density, power - density, 0)
     total = float(power.sum())
     if total <= 0:
         return 0.0, 0.0
@@ -183,7 +196,7 @@ def measure(channel: Channel) -> Measurements:
     mean = max(float(envelope.mean()), 1e-12)
     # noise alone makes the envelope wobble; take that part out
     wobble = max(0.0, float(envelope.var()) - noise / 2) / mean**2
-    occupied, carrier = _occupied(iq, channel.rate_hz, noise)
+    occupied, carrier = _occupied(channel, channel.rate_hz, noise)
     smooth = max(1, round(channel.rate_hz / max(8 * occupied, 8000)))
     step = np.angle(iq[smooth:] * np.conj(iq[:-smooth])) * (channel.rate_hz / (2 * np.pi * smooth))
     weight = envelope[smooth:] > 0.5 * mean

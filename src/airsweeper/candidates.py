@@ -148,6 +148,14 @@ def times_on_air(survey: Survey, low_hz: float, high_hz: float) -> tuple[tuple[S
     noise = 1.0 / np.sqrt(survey.averages * _INDEPENDENT * columns)
     top = float(np.percentile(power, 95)) - 1.0
     strongest = float(np.percentile(power, 99.9)) - 1.0
+    if 0 < top < 10 * noise:
+        # weak but perhaps steady: look over a longer time, so that noise does not chop it up
+        smooth = min(power.size // 8, max(1, round((10 * noise / max(top, 0.5 * noise)) ** 2)))
+        steady = ndimage.uniform_filter1d(power, max(1, smooth), mode="nearest")
+        noise = noise / np.sqrt(max(1, smooth))
+        power = steady
+        top = float(np.percentile(power, 95)) - 1.0
+        strongest = float(np.percentile(power, 99.9)) - 1.0
     # a signal that is on air for less than 5% of the time does not show in the 95th percentile
     level = top if top > 4 * noise else strongest
     on = power > 1.0 + max(4 * noise, 0.2 * level)
@@ -161,17 +169,26 @@ def times_on_air(survey: Survey, low_hz: float, high_hz: float) -> tuple[tuple[S
     return _limit_spans(spans), min(1.0, duty)
 
 
-def _steady(survey: Survey) -> list[Candidate]:
+def _steady(survey: Survey, moments: list[_Patch]) -> list[Candidate]:
     usable = survey.usable
     floor = survey.floor_db
     waterfall = survey.waterfall_db.astype(np.float32)
+    mean_db = survey.mean_db
+    # a pulse across the whole slice lifts every bin of its row, which would look like many signals
+    quiet = np.ones(waterfall.shape[0], bool)
+    for patch in moments:
+        row = survey.burst_row_s / survey.row_s
+        quiet[int(patch.start * row) : int(patch.stop * row) + 1] = False
+    if not quiet.all() and quiet.sum() >= max(5, 0.2 * quiet.size):
+        waterfall = waterfall[quiet]
+        mean_db = 10 * np.log10(np.mean(10 ** (waterfall / 10), axis=0))
     strongest = max(3, round(0.01 * waterfall.shape[0]))
     if waterfall.shape[0] > strongest:
         top = np.partition(waterfall, -strongest, axis=0)[-strongest:]
     else:
         top = waterfall
     peak = 10 * np.log10(np.mean(10 ** (top / 10), axis=0))
-    mean_over = survey.mean_db - floor
+    mean_over = mean_db - floor
     peak_over = peak - floor
     hits = (mean_over > STEADY_DB) | (peak_over > PEAK_DB)
     hits[: usable.start] = False
@@ -225,23 +242,44 @@ def _candidate(
     )
 
 
-def _patches(survey: Survey, skip: NDArray[np.bool_]) -> list[_Patch]:
+def _usable_columns(survey: Survey) -> NDArray[np.bool_]:
+    columns = np.zeros(survey.burst_freqs.size, bool)
+    columns[survey.usable.start // GROUP + 1 : survey.usable.stop // GROUP - 1] = True
+    return columns
+
+
+def _broadband(survey: Survey) -> list[_Patch]:
+    """Moments when a large part of the slice rises at once. Taken cell by cell they fall to pieces."""
+    assert survey.bursts is not None
+    where = np.flatnonzero(_usable_columns(survey))
+    if where.size < 40:
+        return []
+    out = []
+    raised = survey.bursts[:, where[0] : where[-1] + 1] > round(GROW_DB * 2)
+    share = raised.mean(axis=1)
+    if np.median(share) > 0.2:  # a slice that is always this full has no pulses to tell apart
+        return []
+    for start, stop in _runs(share > 0.35):
+        part = HALF_DB[survey.bursts[start:stop][:, where]].mean(axis=0) - 1.0
+        out.append(_Patch(int(where[0]), int(where[-1]) + 1, start, stop, float(part.mean())))
+    return out
+
+
+def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> list[_Patch]:
     """Connected areas of the burst map that hold at least one cell noise would not reach."""
     assert survey.bursts is not None
     cells = survey.bursts
     hit = round(burst_threshold_db(survey) * 2)
     grow = round(GROW_DB * 2)
-    columns = np.zeros(cells.shape[1], bool)
-    columns[survey.usable.start // GROUP + 1 : survey.usable.stop // GROUP - 1] = True
-    columns &= ~skip
-    mask = (cells > grow) & columns
+    mask = (cells > grow) & _usable_columns(survey) & ~skip
+    out = list(moments)
+    for patch in out:
+        mask[patch.start : patch.stop] = False
     labels, count = ndimage.label(mask, np.ones((3, 3), int))
-    if not count:
-        return []
-    strong = np.unique(labels[(cells >= hit) & columns])
+    strong = np.unique(labels[(cells >= hit) & mask])
     strong = strong[strong > 0]
     if not strong.size:
-        return []
+        return out
     keep = np.zeros(count + 1, bool)
     keep[strong] = True
     where = np.flatnonzero(keep[labels].ravel())
@@ -251,7 +289,6 @@ def _patches(survey: Survey, skip: NDArray[np.bool_]) -> list[_Patch]:
     rows, cols = np.divmod(where, cells.shape[1])
     power = HALF_DB[cells.ravel()[where]] - 1.0
     first = np.flatnonzero(np.concatenate([[True], label[1:] != label[:-1]]))
-    out = []
     for begin, end in zip(first, np.append(first[1:], label.size), strict=True):
         c, p = cols[begin:end], power[begin:end]
         profile = np.bincount(c - c.min(), weights=p)
@@ -269,7 +306,7 @@ def _patches(survey: Survey, skip: NDArray[np.bool_]) -> list[_Patch]:
     return out
 
 
-def _bursts(survey: Survey, steady: list[Candidate]) -> list[Candidate]:
+def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> list[Candidate]:
     group_hz = GROUP * survey.bin_hz
     skip = np.zeros(survey.burst_freqs.size, bool)
     for c in steady:
@@ -278,7 +315,7 @@ def _bursts(survey: Survey, steady: list[Candidate]) -> list[Candidate]:
             b = int((c.high_hz - survey.freqs[0]) // group_hz) + 1
             skip[max(0, a) : b] = True
     clusters: list[list[_Patch]] = []
-    for patch in sorted(_patches(survey, skip), key=lambda p: p.low + p.high):
+    for patch in sorted(_patches(survey, skip, moments), key=lambda p: p.low + p.high):
         middle, width = (patch.low + patch.high) / 2, patch.high - patch.low
         for cluster in reversed(clusters[-40:]):
             other = cluster[0]
@@ -322,15 +359,26 @@ def _bursts(survey: Survey, steady: list[Candidate]) -> list[Candidate]:
     return out
 
 
+def _splatter(burst: Candidate, steady: Sequence[Candidate]) -> bool:
+    """A strong signal that peaks for a moment also spills over its own edges, about 25 dB down."""
+    for other in steady:
+        gap = max(burst.low_hz - other.high_hz, other.low_hz - burst.high_hz)
+        if gap < 1.5 * other.width_hz and burst.peak_db < other.peak_db - 18 and burst.duty < 0.1:
+            return True
+    return False
+
+
 def find(survey: Survey) -> list[Candidate]:
     """All candidates of a recording, in frequency order, with ids that are their positions."""
-    steady = _steady(survey)
+    moments = _broadband(survey)
+    steady = _steady(survey, moments)
     found = list(steady)
-    for burst in _bursts(survey, steady):
+    for burst in _bursts(survey, steady, moments):
         for index, other in enumerate(steady):
             overlap = min(burst.high_hz, other.high_hz) - max(burst.low_hz, other.low_hz)
             if overlap >= 0.5 * burst.width_hz:
-                if burst.width_hz <= 1.5 * other.width_hz:
+                # the burst map is coarse: its edges are only good to a cell or two
+                if burst.width_hz <= 1.5 * other.width_hz + 2 * GROUP * survey.bin_hz:
                     spans = _limit_spans(merge_spans([*other.spans, *burst.spans], 0.0))
                     duty = min(1.0, sum(s.seconds for s in spans) / survey.seconds)
                     steady[index] = found[index] = replace(other, spans=spans, duty=duty)
@@ -338,7 +386,8 @@ def find(survey: Survey) -> list[Candidate]:
                 if burst.snr_db > other.snr_db - 3:
                     continue
         else:
-            found.append(burst)
+            if not _splatter(burst, steady):
+                found.append(burst)
     found.sort(key=lambda c: c.snr_db, reverse=True)
     found = sorted(found[:MAX_CANDIDATES], key=lambda c: c.centre_hz)
     return [replace(c, id=index) for index, c in enumerate(found)]

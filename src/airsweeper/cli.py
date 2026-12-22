@@ -1,20 +1,491 @@
-"""The airsweeper command."""
+"""Sweeps radio spectrum, records it, works out what every signal is and shows it on a web page."""
 
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
 
 from airsweeper import __version__
+from airsweeper.config import ConfigError, PassPlan, load
+from airsweeper.storage import GB, Folder
+
+OK, FAILED, USAGE = 0, 1, 2
+UNRECORDED = "no recording matches"
+
+
+class Failure(Exception):
+    """Something the user can act on. Printed without a traceback."""
+
+
+def _mhz(text: str) -> int:
+    """A frequency in MHz, as Hz."""
+    return round(float(text) * 1e6)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="airsweeper", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--data", type=Path, help="data folder (default: ./airsweeper-data)")
+    shared.add_argument(
+        "--config", type=Path, help="settings file (default: config.toml in the data folder)"
+    )
+    shared.add_argument("--country", help="country pack, such as uk")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def add(name: str, does: str) -> argparse.ArgumentParser:
+        return commands.add_parser(name, help=does, description=does, parents=[shared])
+
+    def limits(command: argparse.ArgumentParser, needed: bool = False) -> None:
+        command.add_argument("--low", type=_mhz, default=0, required=needed, metavar="MHZ")
+        command.add_argument("--high", type=_mhz, default=0, required=needed, metavar="MHZ")
+
+    for name, does in (
+        ("plan", "show how long a sweep takes and what it needs, without recording"),
+        ("run", "record, analyse and serve the page"),
+        ("record", "only record"),
+    ):
+        command = add(name, does)
+        command.add_argument("--pass", dest="passes", action="append", metavar="NAME")
+        if name == "record":
+            command.add_argument("--radio", metavar="LABEL")
+    command = add("analyse", "only analyse")
+    command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    add("web", "only serve the page")
+    command = add("demo", "try it with invented signals and no radio")
+    command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
+    command.add_argument("--no-web", action="store_true", help="stop after the analysis")
+    command = add("import", "copy SigMF recordings into the data folder")
+    command.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    command.add_argument("--move", action="store_true", help="move them instead")
+    command = add("reanalyse", "analyse recordings again")
+    command.add_argument(
+        "--names", action="store_true", help="only name again, from stored evidence"
+    )
+    command.add_argument("--type", default="", help="only recordings where this type was heard")
+    command.add_argument("--since", default="", metavar="DATE")
+    limits(command)
+    command = add("cut", "write a piece of spectrum from every recording that covers it")
+    limits(command, needed=True)
+    command.add_argument("--out", type=Path, required=True)
+    command.add_argument("--start", type=float, default=0.0, metavar="SECONDS")
+    command.add_argument("--seconds", type=float)
+    command = add("export", "write one recording as a standard SigMF pair")
+    command.add_argument("recording")
+    command.add_argument("--out", type=Path, required=True)
+    command = add("remove", "delete samples and keep their results")
+    command.add_argument("--before", default="", metavar="DATE")
+    command.add_argument("--yes", action="store_true", help="do it without asking")
+    limits(command)
+    command = add("detectors", "list every signal type and how well it is recognised")
+    command.add_argument("--markdown", action="store_true")
+    command = add("bench", "measure the detectors against generated signals")
+    command.add_argument("--profile", choices=("ci", "full", "local"), default="ci")
+    command.add_argument("--family", action="append")
+    command.add_argument("--type", dest="types", action="append")
+    command.add_argument("--background", type=Path)
+    command.add_argument("--update-quality", action="store_true")
+    command.add_argument("--jobs", type=int, default=0, help="processes (default: one a core)")
+    command.add_argument("--trials", type=int, default=0, help="for each type and strength")
+    command.add_argument("--out", type=Path)
+    add("doctor", "check radios, programs and the disk")
+    command = commands.add_parser("_job", parents=[shared])
+    command.add_argument("kind", choices=("prepare", "examine"))
+    command.add_argument("name")
+    command.add_argument("--recording", type=int, required=True)
+    command.add_argument("--limit", type=float, required=True)
+    command.add_argument("--off", action="append", default=[])
+    return parser
+
+
+class App:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        chosen = args.data or os.environ.get("AIRSWEEPER_DATA") or "airsweeper-data"
+        self.folder = Folder(Path(chosen).resolve())
+        self.config_path: Path = args.config or self.folder.config
+        if args.config and not args.config.exists():
+            raise ConfigError(f"{args.config} does not exist")
+        config = load(self.config_path)
+        self.config = replace(config, country=args.country) if args.country else config
+        from airsweeper import packs
+
+        try:
+            packs.bandplan(self.config.country)
+        except ValueError as error:
+            raise ConfigError(str(error)) from error
+
+    def shared(self) -> list[str]:
+        """The options that a child process needs to see the same settings."""
+        out = ["--data", str(self.folder.root), "--country", self.config.country]
+        if self.args.config:
+            out += ["--config", str(self.args.config)]
+        return out
+
+    def catalogue(self):
+        from airsweeper.catalogue import Catalogue
+
+        self.folder.make()
+        return Catalogue(self.folder.catalogue)
+
+    def passes(self) -> list[PassPlan]:
+        names = getattr(self.args, "passes", None)
+        if not names:
+            return list(self.config.passes)
+        known = {plan.name: plan for plan in self.config.passes}
+        missing = [name for name in names if name not in known]
+        if missing:
+            raise ConfigError(f"no pass called {', '.join(missing)}; there is: {', '.join(known)}")
+        return [known[name] for name in names]
+
+    def everyone(self):
+        """Every radio with what it can do."""
+        from airsweeper.sources import SourceError, open_source, radios
+
+        found = []
+        for radio in radios(self.config):
+            try:
+                source = open_source(radio)
+            except SourceError as error:
+                raise Failure(f"{radio.label}: {error}") from error
+            found.append((radio, source.describe()))
+            source.close()
+        if not found:
+            raise Failure("no radio found. Is it plugged in? Try: airsweeper doctor")
+        return found
+
+    # commands
+
+    def plan(self) -> int:
+        self._say_plan(self.everyone())
+        return OK
+
+    def _say_plan(self, everyone) -> None:
+        from airsweeper.plan import needs, slices
+
+        passes = self.passes()
+        try:
+            total = needs(passes, everyone, self.config.storage.lossless)
+        except ValueError as error:
+            raise ConfigError(str(error)) from error
+        if not total.slices:
+            raise ConfigError("no radio reaches any part of the planned ranges")
+        for plan in passes:
+            count = len(slices(plan, everyone))
+            print(f"pass {plan.name}: {count} slices of {plan.seconds:g} s, {plan.visits} visit(s)")
+        free = self.folder.free() if self.folder.root.exists() else _free_near(self.folder.root)
+        print(f"recordings:  {total.recordings}")
+        print(f"time:        {_hours(total.hours)}")
+        print(f"disk:        {_size(total.low_bytes)} to {_size(total.high_bytes)} when finished")
+        print(
+            f"             {_size(total.waiting_bytes)} more while recordings wait for compression"
+        )
+        print(
+            f"free now:    {_size(free)}, of which {self.config.storage.reserve_gb:g} GB is kept free"
+        )
+        print(f"memory:      about {total.memory_mb / 1000:.1f} GB while analysing")
+        room = free - self.config.storage.reserve_gb * GB
+        if total.waiting_bytes > room:
+            raise Failure("the disk cannot hold even the first recordings above the reserve")
+        if total.low_bytes + total.waiting_bytes > room:
+            print(
+                "warning:     the whole plan does not fit; recording will pause when the disk is full"
+            )
+        self._say_country()
+
+    def _say_country(self) -> None:
+        if self.config.country == "generic":
+            from airsweeper import packs
+
+            others = ", ".join(name for name in packs.available() if name != "generic")
+            if others:
+                print(
+                    f'country:     none chosen. Add --country NAME, or country = "NAME" in config.toml. There is: {others}'
+                )
+
+    def run(self) -> int:
+        from airsweeper.supervise import Supervisor
+
+        everyone = self.everyone()
+        self._say_plan(everyone)
+        self.folder.make()
+        keeper = Supervisor()
+        for radio, _ in everyone:
+            extra = [part for name in self.args.passes or () for part in ("--pass", name)]
+            keeper.add(
+                f"record {radio.label}", "record", "--radio", radio.label, *extra, *self.shared()
+            )
+        keeper.add("analyse", "analyse", *self.shared())
+        keeper.add("page", "web", *self.shared())
+        return keeper.run()
+
+    def record(self) -> int:
+        from airsweeper.record import Recorder
+        from airsweeper.sources import SourceError, open_source
+
+        everyone = self.everyone()
+        labels = [radio.label for radio, _ in everyone]
+        wanted = self.args.radio or (labels[0] if len(labels) == 1 else "")
+        if wanted not in labels:
+            raise ConfigError(f"choose a radio with --radio: {', '.join(labels)}")
+        radio = next(radio for radio, _ in everyone if radio.label == wanted)
+        source = open_source(radio)
+        try:
+            Recorder(self.folder, self.config, radio, everyone, source).run(self.passes())
+        except SourceError as error:
+            raise Failure(f"{radio.label}: {error}") from error
+        finally:
+            source.close()
+        return OK
+
+    def analyse(self) -> int:
+        from airsweeper.analyse import Analyser, Busy
+
+        try:
+            analyser = Analyser(self.folder, self.config, config_path=self.args.config)
+        except Busy as error:
+            raise Failure(str(error)) from error
+        for name in analyser.damaged:
+            print(f"left alone, it is damaged or incomplete: {name}", file=sys.stderr)
+        try:
+            analyser.run(once=self.args.once)
+        finally:
+            analyser.close()
+        return OK
+
+    def web(self) -> int:
+        from airsweeper.web import serve
+
+        self.catalogue().close()
+        serve(self.folder, self.config)
+        return OK
+
+    def demo(self) -> int:
+        from airsweeper.demo import run
+
+        return run(
+            self.folder.root / "demo", self.args.seconds, not self.args.no_web, self.args.country
+        )
+
+    def import_(self) -> int:
+        from airsweeper.maintain import bring_in
+        from airsweeper.sigmf import RecordingError
+
+        catalogue = self.catalogue()
+        failures = 0
+        for path in self.args.paths:
+            for one in sorted(path.glob("*.sigmf-meta")) if path.is_dir() else [path]:
+                try:
+                    print(f"imported {bring_in(self.folder, catalogue, one, self.args.move)}")
+                except (RecordingError, OSError) as error:
+                    failures += 1
+                    print(f"not imported: {error}", file=sys.stderr)
+        catalogue.close()
+        return FAILED if failures else OK
+
+    def reanalyse(self) -> int:
+        from airsweeper.maintain import rename, select
+
+        catalogue = self.catalogue()
+        try:
+            if self.args.names:
+                print(f"named {rename(catalogue, self.config.country)} observations again")
+                return OK
+            args = self.args
+            rows = select(
+                catalogue,
+                ("done", "failed"),
+                args.low,
+                args.high,
+                since=args.since,
+                type_id=args.type,
+            )
+            for row in rows:
+                catalogue.set_state(row["id"], "prepared")
+            print(f"{len(rows)} recordings will be analysed again" if rows else UNRECORDED)
+        finally:
+            catalogue.close()
+        return OK
+
+    def cut(self) -> int:
+        from airsweeper.maintain import covering, cut
+
+        args = self.args
+        count = 0
+        for meta in covering(self.folder, args.low, args.high):
+            try:
+                made = cut(
+                    self.folder, meta, args.low, args.high, args.out, args.start, args.seconds
+                )
+            except ValueError as error:
+                print(f"{meta.name}: {error}", file=sys.stderr)
+                continue
+            print(f"wrote {made.file}: {made.seconds:.1f} s at {made.rate_hz} samples a second")
+            count += 1
+        if not count:
+            raise Failure(UNRECORDED)
+        return OK
+
+    def export(self) -> int:
+        from airsweeper.sigmf import Reader, export_pair, meta_path, read_meta
+
+        path = meta_path(self.folder.recordings, self.args.recording)
+        if path.parent != self.folder.recordings or not path.exists():
+            raise Failure(UNRECORDED)
+        with Reader(self.folder.recordings, read_meta(path)) as reader:
+            made = export_pair(reader, self.args.out, self.args.recording)
+        print(f"wrote {made.file}")
+        return OK
+
+    def remove(self) -> int:
+        from airsweeper.maintain import select
+        from airsweeper.storage import remove
+
+        args = self.args
+        if not (args.before or args.low or args.high):
+            raise ConfigError("say which recordings: --before DATE, --low MHZ or --high MHZ")
+        catalogue = self.catalogue()
+        try:
+            rows = select(catalogue, ("done", "failed"), args.low, args.high, before=args.before)
+            if not rows:
+                print(UNRECORDED)
+                return OK
+            size = _size(sum(row["bytes"] for row in rows))
+            print(f"{len(rows)} recordings, {size}. Their results are kept.")
+            if not args.yes and input("Delete these samples? [y/N] ").strip().lower() != "y":
+                print("nothing was deleted")
+                return OK
+            for row in rows:
+                remove(self.folder, catalogue, row["id"])
+            print(f"freed {size}")
+        finally:
+            catalogue.close()
+        return OK
+
+    def detectors(self) -> int:
+        from airsweeper.report import markdown, plain
+
+        print(markdown() if self.args.markdown else plain())
+        return OK
+
+    def bench(self) -> int:
+        from airsweeper.bench import run
+
+        args = self.args
+        return run(
+            args.profile,
+            families=args.family,
+            types=args.types,
+            background=args.background,
+            update=args.update_quality,
+            out=args.out,
+            jobs=args.jobs,
+            trials=args.trials,
+        )
+
+    def doctor(self) -> int:
+        from airsweeper.detectors import detectors, missing_programs
+        from airsweeper.sources import SourceError, open_source, radios
+
+        found = radios(self.config)
+        for radio in found:
+            try:
+                source = open_source(radio)
+                info = source.describe()
+                source.close()
+                says = f"{info.low_hz / 1e6:.0f} to {info.high_hz / 1e6:.0f} MHz, best rate {info.rates[0] / 1e6:g} MS/s"
+            except SourceError as error:
+                says = f"problem: {error}"
+            print(f"radio {radio.label} ({radio.driver}): {says}")
+        if not found:
+            print("radios: none found")
+        missing = sorted({program for d in detectors() for program in missing_programs(d)})
+        print(f"programs missing: {', '.join(missing) or 'none'}")
+        self.folder.make()
+        path = self.folder.working / "speed.tmp"
+        block = os.urandom(8 * 2**20)
+        began = time.monotonic()
+        with path.open("wb") as out:
+            for _ in range(32):
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        speed = 32 * len(block) / (time.monotonic() - began) / 1e6
+        path.unlink()
+        print(f"disk: writes {speed:.0f} MB/s, {_size(self.folder.free())} free")
+        if speed < 60:
+            print(
+                "warning: an Airspy at 10 MS/s needs 40 MB/s with room to spare; use a faster disk"
+            )
+        self._say_country()
+        return OK
+
+    def job(self) -> int:
+        from airsweeper.analyse import job
+
+        args = self.args
+        job(
+            self.folder,
+            args.kind,
+            args.name,
+            args.recording,
+            self.config.country,
+            args.limit,
+            args.off,
+            self.config,
+        )
+        return OK
+
+
+def _hours(hours: float) -> str:
+    minutes = round(hours * 60)
+    return (
+        f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{max(1, minutes)} min"
+    )
+
+
+def _size(count: float) -> str:
+    return (
+        f"{count / 1e9:.0f} GB"
+        if count >= 1e10
+        else f"{count / 1e9:.1f} GB"
+        if count >= 1e8
+        else f"{count / 1e6:.0f} MB"
+    )
+
+
+def _free_near(path: Path) -> int:
+    import shutil
+
+    while not path.exists():
+        path = path.parent
+    return shutil.disk_usage(path).free
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="airsweeper", description=__doc__)
-    parser.add_argument("--version", action="version", version=__version__)
-    parser.parse_args(argv)
-    parser.print_help()
-    return 2
+    args = _parser().parse_args(argv)
+    # a stop asked for by Docker or systemd should end every command as Ctrl+C does
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        app = App(args)
+        command: Callable[[], int] = getattr(
+            app, {"import": "import_", "_job": "job"}.get(args.command, args.command)
+        )
+        return command()
+    except ConfigError as error:
+        print(f"airsweeper: {error}", file=sys.stderr)
+        return USAGE
+    except Failure as error:
+        print(f"airsweeper: {error}", file=sys.stderr)
+        return FAILED
+    except KeyboardInterrupt:
+        return OK
 
 
 if __name__ == "__main__":

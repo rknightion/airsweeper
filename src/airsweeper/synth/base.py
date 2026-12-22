@@ -110,7 +110,9 @@ def speech(rng: np.random.Generator, count: int, rate_hz: float) -> NDArray[np.f
     slow = max(2, round(count / rate_hz * 5) + 1)
     syllables = np.interp(t, np.linspace(0, t[-1] + 1e-9, slow), rng.random(slow) ** 1.5)
     pauses = np.interp(t, np.linspace(0, t[-1] + 1e-9, slow), rng.random(slow) > 0.2)
-    audio = voiced * syllables * pauses
+    audio = voiced * (0.08 + syllables) * pauses
+    # transmitters compress speech, so that it is loud without exceeding its limit
+    audio = np.tanh(audio / (1.5 * float(np.sqrt(np.mean(audio**2))) + 1e-9))
     return audio / max(1e-9, float(np.abs(audio).max()))
 
 

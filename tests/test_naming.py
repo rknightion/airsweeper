@@ -1,0 +1,104 @@
+"""The naming rules, one by one, with made-up evidence."""
+
+from __future__ import annotations
+
+import pytest
+
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Measurements, Span
+from airsweeper.naming import bandplan_evidence, check, name
+from airsweeper.packs import Band, BandPlan
+from airsweeper.taxonomy import Quality, SignalType, Taxonomy
+
+L, M, D = Certainty.LIKELY, Certainty.MEASURED, Certainty.DECODED
+
+
+def _types() -> Taxonomy:
+    def one(name: str, kind: str = "signal", parent: str | None = None) -> SignalType:
+        return SignalType(
+            name,
+            name,
+            "x",
+            kind,
+            "",
+            parent,
+            widths_hz=(5000, 12_000),
+            waveform=frozenset({"carrier"}),
+        )
+
+    items = [
+        one("radio"),
+        one("dmr", parent="radio"),
+        one("trunk", parent="dmr"),
+        one("other"),
+        one("comb", "interference"),
+        one("carrier", "interference"),
+        one("new"),
+    ]
+    good = {item.id: Quality(experimental=item.id == "new") for item in items}
+    return Taxonomy({item.id: item for item in items}, good)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "expected"),
+    [
+        ([], (None, Certainty.UNKNOWN, False)),
+        ([("dmr", M, 0.5), ("other", L, 0.9)], ("dmr", M, False)),
+        ([("other", L, 0.9), ("dmr", D, 0.1)], ("dmr", D, False)),
+        ([("radio", M, 0.9), ("dmr", M, 0.2)], ("dmr", M, False)),  # a child says more
+        ([("dmr", M, 0.6), ("other", M, 0.4)], ("dmr", M, True)),
+        ([("dmr", M, 0.9), ("comb", M, 0.1)], ("comb", M, True)),  # a tie goes to interference
+        ([("dmr", D, 0.1), ("comb", M, 0.9)], ("dmr", D, False)),
+        ([("carrier", M, 0.9), ("dmr", M, 0.1)], ("dmr", M, False)),
+        ([("carrier", M, 0.9), ("dmr", L, 0.1)], ("carrier", M, False)),
+        ([("new", D, 0.9)], ("new", L, False)),
+    ],
+)
+def test_rules(evidence: list, expected: tuple) -> None:
+    named = name([Evidence(t, c, s) for t, c, s in evidence], _types())
+    assert (named.type, named.certainty, named.disputed) == expected
+
+
+def test_a_cap_is_marked() -> None:
+    assert name([Evidence("new", D, 1.0)], _types()).capped
+    assert not name([Evidence("dmr", D, 1.0)], _types()).capped
+
+
+def test_only_declared_facts_and_wanted_content_get_through() -> None:
+    said = Evidence(
+        "dmr",
+        D,
+        1.0,
+        {"colour": 3, "slot": 99, "caller": "someone", "carries": "voice"},
+        content=("hello",),
+    )
+    facts = {"colour": Fact("", 0, 15), "slot": Fact("", 1, 2)}
+    assert check(said, ("dmr",), facts, (), _types()).facts == {"colour": 3, "carries": "voice"}
+    assert check(said, ("dmr",), facts, (), _types()).content == ()
+    assert check(said, ("dmr",), facts, ("radio",), _types()).content == ("hello",)
+    with pytest.raises(ValueError, match="undeclared"):
+        check(said, ("other",), facts, (), _types())
+
+
+def test_the_band_plan_needs_the_waveform_to_agree() -> None:
+    plan = BandPlan("x", (Band(100_000_000, 101_000_000, "b", ("dmr",), 12_500),))
+    spans = (Span(0, 1),)
+    c = Candidate(0, 100_496_000, 100_504_000, 100_500_000, 20, 20, 1, spans)
+    fits = Measurements(
+        8000,
+        burst_s=None,
+        repeat_s=None,
+        envelope_cv=0.1,
+        carrier_fraction=0.5,
+        deviation_hz=100,
+        levels=1,
+        line_hz=None,
+        line_db=0,
+        waveform=frozenset({"carrier"}),
+    )
+    found, hint = bandplan_evidence(c, fits, plan, _types())
+    assert found is not None
+    assert (found.type, found.certainty, hint) == ("dmr", L, None)
+    found, hint = bandplan_evidence(c, None, plan, _types())
+    assert (found, hint) == (None, "dmr")
+    off_raster = Candidate(0, 100_501_000, 100_509_000, 100_505_000, 20, 20, 1, spans)
+    assert bandplan_evidence(off_raster, fits, plan, _types()) == (None, None)

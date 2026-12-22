@@ -1,0 +1,14 @@
+[centre-spike]
+label = "Receiver artefact: centre spike"
+kind = "artefact"
+description = "A line at the exact centre of the recording, made by the receiver itself."
+
+[image]
+label = "Receiver artefact: mirror image"
+kind = "artefact"
+description = "A weak copy of a strong signal on the other side of the centre, made by the receiver itself."
+
+[overload]
+label = "Receiver artefact: overload"
+kind = "artefact"
+description = "The receiver was driven too hard, so parts of this slice may not be real."

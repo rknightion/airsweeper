@@ -1,0 +1,21 @@
+[comb-steady]
+label = "Interference: steady comb"
+kind = "interference"
+description = "A row of evenly spaced lines from the clock of a nearby electronic device, such as a power supply or a screen."
+
+[comb-pulsed]
+label = "Interference: pulsed comb"
+kind = "interference"
+description = "Many lines that switch on and off together, from one nearby electronic device."
+
+[pulses]
+label = "Interference: broadband pulses"
+kind = "interference"
+description = "Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences."
+
+[carrier]
+label = "Bare carrier"
+kind = "interference"
+description = "A steady signal with nothing sent on it. Often a clock harmonic, sometimes an idle transmitter."
+widths_hz = [0, 8000]
+waveform = ["carrier"]

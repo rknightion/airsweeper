@@ -1,0 +1,74 @@
+"""The demo: an invented sweep, analysed for real."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from airsweeper import packs
+from airsweeper.analyse import Analyser
+from airsweeper.catalogue import Catalogue
+from airsweeper.config import load
+from airsweeper.model import Certainty
+from airsweeper.record import Recorder
+from airsweeper.sources.synthetic import Synthetic, demo_ranges
+from airsweeper.storage import Folder
+from airsweeper.taxonomy import load as load_types
+
+SETTINGS = """# Made by "airsweeper demo". Every signal in this folder is invented.
+country = "{country}"
+
+[storage]
+reserve_gb = 1
+
+[[radio]]
+label = "synthetic"
+driver = "synthetic"
+gain = 0
+
+[[pass]]
+name = "demo"
+seconds = {seconds}
+ranges_mhz = {ranges}
+"""
+
+
+def run(root: Path, seconds: float, web: bool, country: str | None = None) -> int:
+    folder = Folder(root)
+    folder.make()
+    if country is None:
+        country = "uk" if "uk" in packs.available() else "generic"
+    ranges = [list(pair) for pair in demo_ranges()]
+    folder.config.write_text(
+        SETTINGS.format(country=country, seconds=float(seconds), ranges=ranges), encoding="utf-8"
+    )
+    config = load(folder.config)
+    radio = config.radios[0]
+    source = Synthetic()
+    began = time.monotonic()
+    print(f"making {len(ranges)} synthetic recordings of {seconds:g} s", flush=True)
+    recorder = Recorder(folder, config, radio, [(radio, source.describe())], source)
+    recorder.run(config.passes)
+    print("analysing them", flush=True)
+    analyser = Analyser(folder, config, preparers=2, examiners=2)
+    try:
+        analyser.run(once=True)
+    finally:
+        analyser.close()
+    print(f"finished in {time.monotonic() - began:.0f} s\n", flush=True)
+    summary(folder)
+    if web:
+        from airsweeper.web import serve
+
+        serve(folder, config)
+    return 0
+
+
+def summary(folder: Folder) -> None:
+    types = load_types()
+    catalogue = Catalogue(folder.catalogue, readonly=True)
+    for row in catalogue.rows("SELECT * FROM signal ORDER BY centre_hz"):
+        label = types[row["type"]].label if row["type"] else "unknown"
+        level = Certainty(row["certainty"]).name.lower()
+        print(f"{row['centre_hz'] / 1e6:12.4f} MHz  {level:9}  {label}")
+    catalogue.close()

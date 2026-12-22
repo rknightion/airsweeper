@@ -20,6 +20,9 @@ CREATE TABLE evidence(id INTEGER PRIMARY KEY, observation INTEGER NOT NULL REFER
 CREATE TABLE content(observation INTEGER NOT NULL REFERENCES observation ON DELETE CASCADE, detector TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE unknown_group(id INTEGER PRIMARY KEY, signature TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE status(part TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT NOT NULL, updated TEXT NOT NULL);
-CREATE INDEX recording_state ON recording(state, start); CREATE INDEX observation_centre ON observation(centre_hz);
-CREATE INDEX observation_signal ON observation(signal); CREATE INDEX observation_recording ON observation(recording);
-CREATE INDEX evidence_observation ON evidence(observation); CREATE INDEX signal_centre ON signal(centre_hz);
+CREATE INDEX recording_state ON recording(state, start);
+CREATE INDEX observation_centre ON observation(centre_hz);
+CREATE INDEX observation_signal ON observation(signal);
+CREATE INDEX observation_recording ON observation(recording);
+CREATE INDEX evidence_observation ON evidence(observation);
+CREATE INDEX signal_centre ON signal(centre_hz);
