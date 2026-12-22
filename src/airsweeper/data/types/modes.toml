@@ -1,0 +1,17 @@
+[mode-s]
+label = "Mode S"
+kind = "signal"
+parent = "aviation"
+description = "Answers from aircraft to air traffic control radar on 1090 MHz."
+widths_hz = [1500000, 3500000]
+waveform = ["on_off"]
+wide = true
+
+[ads-b]
+label = "ADS-B"
+kind = "signal"
+parent = "mode-s"
+description = "Position reports that aircraft send out by themselves on 1090 MHz."
+widths_hz = [1500000, 3500000]
+waveform = ["on_off"]
+wide = true
