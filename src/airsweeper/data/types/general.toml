@@ -1,0 +1,94 @@
+# Parents that group more exact types. A detector may report one when it can tell the kind but not the exact type.
+
+[analogue-voice]
+label = "Analogue voice"
+kind = "signal"
+recognition = "none"
+reason = "a heading for AM, FM and SSB voice"
+description = "Speech sent by changing the strength or frequency of a carrier."
+
+[digital-voice]
+label = "Digital voice"
+kind = "signal"
+description = "Two-way radio that sends speech as data. The exact system was not recognised."
+widths_hz = [4000, 14000]
+waveform = ["constant_envelope"]
+
+[trunking]
+label = "Trunked radio control channel"
+kind = "signal"
+recognition = "none"
+reason = "a heading for the control channels of trunked radio systems"
+description = "The channel that tells radios in a shared system where to go."
+
+[pager]
+label = "Pager"
+kind = "signal"
+recognition = "none"
+reason = "a heading for paging systems"
+description = "One-way messages to pagers."
+
+[aviation]
+label = "Aviation"
+kind = "signal"
+recognition = "none"
+reason = "a heading for aircraft voice, data and navigation"
+description = "Signals used by aircraft and airports."
+
+[data]
+label = "Data transmission"
+kind = "signal"
+description = "Digital data with a clear symbol rate. The system was not recognised."
+widths_hz = [2000, 250000]
+
+[short-range-device]
+label = "Short-range device"
+kind = "signal"
+description = "A low-power device such as a sensor, a remote control or an alarm."
+widths_hz = [1000, 600000]
+waveform = ["on_off", "constant_envelope"]
+
+[mobile-network]
+label = "Mobile network"
+kind = "signal"
+recognition = "none"
+reason = "a heading for GSM, LTE and NR"
+description = "A base station or phone of a public mobile network."
+wide = true
+
+[digital-broadcast]
+label = "Digital broadcast"
+kind = "signal"
+recognition = "none"
+reason = "a heading for digital radio and television"
+description = "Digital radio or television."
+wide = true
+
+[ofdm]
+label = "OFDM signal"
+kind = "signal"
+description = "A wide digital signal made of many carriers. The system was not recognised."
+wide = true
+widths_hz = [150000, 20000000]
+waveform = ["noise_like"]
+
+[amateur]
+label = "Amateur mode"
+kind = "signal"
+recognition = "none"
+reason = "a heading for modes used mostly by radio amateurs"
+description = "A mode used mostly by radio amateurs."
+
+[satellite]
+label = "Satellite"
+kind = "signal"
+recognition = "none"
+reason = "a heading for signals from satellites"
+description = "A signal from a satellite."
+
+[weather-balloon]
+label = "Weather balloon"
+kind = "signal"
+recognition = "none"
+reason = "a heading for radiosondes"
+description = "A radiosonde that reports weather and its position as it rises."

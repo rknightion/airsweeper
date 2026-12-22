@@ -1,0 +1,2 @@
+# For anywhere without a pack of its own. Only services that use the same frequencies almost everywhere.
+country = "generic"

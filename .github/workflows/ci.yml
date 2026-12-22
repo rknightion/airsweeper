@@ -1,0 +1,67 @@
+name: CI
+on:
+  push: {branches: [main]}
+  pull_request:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: just check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: rknightion/.github/.github/actions/setup-just@1788d1fe9fd41b2f00a0dba032b623c926593e8e # v1.59.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version-file: .python-version}
+      - uses: rknightion/.github/.github/actions/setup-uv@1788d1fe9fd41b2f00a0dba032b623c926593e8e # v1.59.0
+      - run: uv sync --locked
+      - run: just hooks
+      - run: just check
+        env: {LEAK_SCAN_PUBLIC_ONLY: '1'}   # jobs that install dependencies never see private terms
+  history-scans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - if: ${{ !github.event.pull_request.head.repo.fork }}
+        env: {LEAK_TERMS: "${{ secrets.LEAK_TERMS }}"}
+        run: |
+          python3 bin/leak-scan --history
+          python3 bin/leak-scan --path .
+      - if: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          python3 bin/leak-scan --history --public-only
+          python3 bin/leak-scan --path . --public-only
+  secret-scan:
+    permissions: {contents: read}
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@1788d1fe9fd41b2f00a0dba032b623c926593e8e # v1.59.0
+  actionlint:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions: {contents: read}
+    uses: rknightion/.github/.github/workflows/actionlint.yml@1788d1fe9fd41b2f00a0dba032b623c926593e8e # v1.59.0
+  zizmor:
+    permissions: {security-events: write, contents: read, actions: read}
+    uses: rknightion/.github/.github/workflows/zizmor.yml@1788d1fe9fd41b2f00a0dba032b623c926593e8e # v1.59.0
+  ci-success:
+    if: ${{ always() }}
+    needs: [check, history-scans, secret-scan, actionlint, zizmor]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ needs.check.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
+          ACTIONLINT: ${{ needs.actionlint.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          want=success; [ "$EVENT" = pull_request ] || want=skipped
+          [ "$ACTIONLINT" = "$want" ]

@@ -1,0 +1,218 @@
+"""Steps 1 to 7 for one recording. Runs inside a child process; see analyse.py."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from airsweeper import __version__, candidates, packs, survey
+from airsweeper.catalogue import Analysis, Observed
+from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
+from airsweeper.detectors import detectors, missing_programs
+from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
+from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span
+from airsweeper.naming import check, from_findings
+from airsweeper.sigmf import Meta, Reader, archive
+from airsweeper.survey import Survey, make_survey
+from airsweeper.taxonomy import Taxonomy, load
+
+type Step = Callable[[str], None]
+
+
+def survey_path(folder: Path, name: str) -> Path:
+    return folder / "spectra" / f"{name}.npz"
+
+
+def prepare(folder: Path, meta: Meta, lossless: bool) -> Meta:
+    """Survey the raw samples and archive them."""
+    recordings = folder / "recordings"
+    with Reader(recordings, meta) as reader:
+        found = make_survey(reader)
+    path = survey_path(folder, meta.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    found.save(path)
+    return archive(recordings, meta, found.noise_rms(), lossless)
+
+
+class Examiner:
+    """Runs the detectors over one recording."""
+
+    def __init__(
+        self,
+        reader: Reader,
+        country: str = "generic",
+        store_content_for: Sequence[str] = (),
+        off: Iterable[str] = (),
+        only: Iterable[str] | None = None,
+        taxonomy: Taxonomy | None = None,
+        step: Step = lambda name: None,
+        deadline: float = float("inf"),
+    ) -> None:
+        self.reader = reader
+        self.plan = packs.bandplan(country)
+        self.store_for = tuple(store_content_for)
+        self.taxonomy = taxonomy or load()
+        self.off = set(off)
+        chosen = None if only is None else set(only)
+        self.detectors = [
+            d
+            for d in detectors()
+            if d.name not in self.off
+            and (chosen is None or d.name in chosen)
+            and not missing_programs(d)
+        ]
+        self.step = step
+        self.deadline = deadline
+        self.context = Context(reader.meta.centre_hz, reader.meta.rate_hz, reader.meta.seconds)
+
+    def ask(self, detector: Detector, subject: Channel | SliceSubject) -> list[Finding]:
+        """Run one detector. Whatever goes wrong is recorded as an error, without its text."""
+        self.step(f"detector:{detector.name}")
+        found: list[Finding] = []
+        try:
+            for item in detector.examine(subject, self.context):  # ty: ignore[invalid-argument-type]
+                kept = check(item, detector.types, detector.facts, self.store_for, self.taxonomy)
+                found.append(Finding(detector.name, detector.version, kept))
+        except ToolError as error:
+            found.append(Finding(detector.name, detector.version, error=str(error)))
+        except Exception as error:  # noqa: BLE001 - one detector must not end the analysis
+            # the text of an exception may hold part of a message, so only its kind is kept
+            found.append(Finding(detector.name, detector.version, error=type(error).__name__))
+        return found
+
+    def slice_step(
+        self, survey: Survey, found: list[Candidate]
+    ) -> tuple[list[Candidate], dict[int, list[Finding]]]:
+        """Run the slice detectors and number the candidates they add."""
+        findings: dict[int, list[Finding]] = {}
+        numbered: dict[Candidate, Candidate] = {}
+        found = list(found)
+        for detector in self.detectors:
+            if detector.scope != "slice":
+                continue
+            wanted = tuple(c for c in found if detector.wants(c))
+            for finding in self.ask(detector, SliceSubject(survey, wanted, self.reader)):
+                target = finding.evidence.candidate if finding.evidence else None
+                if target is None:
+                    continue
+                if target.id < 0:
+                    if target not in numbered:
+                        numbered[target] = replace(target, id=len(found), origin="detector")
+                        found.append(numbered[target])
+                    target = numbered[target]
+                findings.setdefault(target.id, []).append(finding)
+        return found, findings
+
+    def _covered(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> set[int]:
+        """Candidates that are only a piece of a wide signal."""
+        wide = [
+            c
+            for c in found
+            if any(
+                f.evidence
+                and self.taxonomy[f.evidence.type].wide
+                and f.evidence.certainty >= Certainty.MEASURED
+                for f in findings.get(c.id, ())
+            )
+        ]
+        inside: set[int] = set()
+        for c in found:
+            for w in wide:
+                if c.id == w.id or c.width_hz >= 0.95 * w.width_hz:
+                    continue
+                overlap = min(c.high_hz, w.high_hz) - max(c.low_hz, w.low_hz)
+                if overlap > 0.5 * c.width_hz and c.peak_db < w.peak_db + 10:
+                    inside.add(c.id)
+        return inside
+
+    def _order(self, found: list[Candidate], findings: dict[int, list[Finding]]) -> list[Candidate]:
+        """Strongest first, every fourth place to the weakest or shortest, known interference last."""
+
+        def known(c: Candidate) -> bool:
+            return any(
+                f.evidence
+                and f.evidence.certainty >= Certainty.MEASURED
+                and self.taxonomy[f.evidence.type].kind != "signal"
+                for f in findings.get(c.id, ())
+            )
+
+        strong = sorted((c for c in found if not known(c)), key=lambda c: -c.snr_db)
+        out: list[Candidate] = []
+        while strong:
+            take_weak = len(out) % 4 == 3
+            pick = min(strong, key=lambda c: (c.on_air_s, c.snr_db)) if take_weak else strong[0]
+            strong.remove(pick)
+            out.append(pick)
+        return out + sorted((c for c in found if known(c)), key=lambda c: -c.snr_db)
+
+    def run(self) -> Analysis:
+        began = time.monotonic()
+        self.step("survey")
+        made = make_survey(self.reader)
+        self.step("candidates")
+        found = candidates.find(made)
+        found, findings = self.slice_step(made, found)
+        inside = self._covered(found, findings)
+        measured: dict[int, Measurements] = {}
+        examined: set[int] = set()
+        narrow = [c for c in found if c.id not in inside and not c.teeth]
+        wide = [c for c in narrow if c.width_hz > WIDEST_HZ]
+        narrow = self._order([c for c in narrow if c.width_hz <= WIDEST_HZ], findings)
+        for c in wide:
+            self.step("measure")
+            measured[c.id] = self._measure_wide(made, c)
+            examined.add(c.id)
+        channels = Channeliser(self.reader, made).run(narrow)
+        self.step("channels")
+        for channel in channels:
+            c = channel.candidate
+            for detector in self.detectors:
+                if detector.scope == "channel" and detector.wants(c):
+                    findings.setdefault(c.id, []).extend(self.ask(detector, channel))
+            self.step("measure")
+            measured[c.id] = channel.measurements
+            examined.add(c.id)
+            if time.monotonic() > self.deadline:
+                break
+            self.step("channels")
+        made.bursts = None
+        self.step("naming")
+        observations = []
+        combs = [c for c in found if c.teeth]
+        for c in found:
+            own = tuple(findings.get(c.id, ()))
+            named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
+            if named.type and not c.teeth and self._is_tooth(c, named.type, combs):
+                continue
+            done = c.id in examined or bool(c.teeth)
+            observations.append(
+                Observed(c, named, measured.get(c.id), own, done, inside=c.id in inside)
+            )
+        return Analysis(
+            code_version=__version__,
+            survey_version=survey.VERSION,
+            took_s=time.monotonic() - began,
+            floor_db=float(made.floor_db[made.usable].mean()),
+            clip=made.clip,
+            not_examined=sum(not o.examined and not o.inside for o in observations),
+            turned_off=tuple(sorted(self.off)),
+            observations=tuple(observations),
+        )
+
+    def _is_tooth(self, c: Candidate, type_id: str, combs: list[Candidate]) -> bool:
+        if self.taxonomy[type_id].kind != "interference":
+            return False
+        return any(any(c.low_hz <= tooth <= c.high_hz for tooth in comb.teeth) for comb in combs)
+
+    def _measure_wide(self, made: Survey, c: Candidate) -> Measurements:
+        """A wide candidate gets a simpler description, from half a second of full-rate samples."""
+        start = max(0.0, min(c.spans[0].start, made.seconds - 0.5)) if c.spans else 0.0
+        subject = SliceSubject(made, (c,), self.reader)
+        rate = made.rate_hz
+        iq = subject.tune(c.centre_hz, min(c.width_hz * 1.1, rate), start, 0.5, rate)
+        width = min(c.width_hz * 1.1, rate)
+        noise = made.noise_density(c.low_hz, c.high_hz) * width
+        whole = (Span(start, start + iq.size / rate),)
+        return measure(Channel(c, rate, iq, whole, noise))

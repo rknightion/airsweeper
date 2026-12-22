@@ -1,0 +1,110 @@
+"""Survey, candidates and channels, on recordings made here."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper import candidates as finding
+from airsweeper.channel import Channeliser
+from airsweeper.model import Candidate, Span
+from airsweeper.survey import Survey, make_survey
+from airsweeper.synth.scene import Placement
+from tests.helpers import CENTRE, RATE, record, tone
+
+
+def test_floor_is_close_to_the_true_noise(tmp_path: Path) -> None:
+    _, reader = record(tmp_path, [], seconds=2.0)
+    survey = make_survey(reader)
+    # the scene has a 1 dB tilt, so compare the density in the middle with what was made
+    made = 0.01**2 / RATE
+    measured = survey.noise_density(CENTRE - 100_000, CENTRE + 100_000)
+    assert abs(10 * np.log10(measured / made)) < 1.2
+
+
+def test_noise_gives_no_candidates(tmp_path: Path) -> None:
+    total = 0
+    for seed in range(8):
+        _, reader = record(tmp_path, [], seconds=2.0, seed=seed)
+        total += len(finding.find(make_survey(reader)))
+    assert total <= 8
+
+
+def test_two_carriers_stay_two(tmp_path: Path) -> None:
+    placed = [Placement(tone(), CENTRE + 200_000 + n * 25_000, 25.0) for n in (0, 1)]
+    _, reader = record(tmp_path, placed)
+    found = finding.find(make_survey(reader))
+    assert [round(c.centre_hz, -3) for c in found] == [CENTRE + 200_000, CENTRE + 225_000]
+    assert all(c.duty > 0.95 for c in found)
+
+
+def test_short_burst_is_found_with_its_time(tmp_path: Path) -> None:
+    placed = [Placement(tone(5000, burst_s=0.005), CENTRE - 300_000, 15.0, start_s=1.5)]
+    _, reader = record(tmp_path, placed)
+    found = finding.find(make_survey(reader))
+    assert len(found) == 1
+    assert abs(found[0].centre_hz - (CENTRE - 300_000)) < 5000
+    assert abs(found[0].spans[0].start - 1.5) < 0.01
+    assert found[0].on_air_s < 0.05
+
+
+def test_wide_signal_does_not_raise_its_own_floor(tmp_path: Path) -> None:
+    def make(rng: np.random.Generator, seconds: float) -> np.ndarray:
+        count = round(seconds * 1_000_000)
+        return (rng.standard_normal((count, 2)) @ np.array([1, 1j]) / 2**0.5).astype(np.complex64)
+
+    from airsweeper.synth.base import Generator
+
+    noise = Generator("noise", 1_000_000, 1_000_000, (0, 0), make)
+    _, reader = record(tmp_path, [Placement(noise, CENTRE, 15.0)])
+    found = finding.find(make_survey(reader))
+    assert max(c.width_hz for c in found) == pytest.approx(1_000_000, rel=0.1)
+
+
+def _candidate(low: int, high: int, seconds: float) -> Candidate:
+    whole = (Span(0.0, seconds),)
+    return Candidate(0, low, high, (low + high) // 2, 20.0, -40.0, 1.0, whole)
+
+
+@pytest.mark.parametrize("rate", [2_400_000, 3_000_000, 10_000_000])
+def test_channel_keeps_phase_across_blocks(tmp_path: Path, rate: int) -> None:
+    seconds = 1.0
+    _, reader = record(
+        tmp_path, [Placement(tone(), CENTRE + 401_000, 40.0)], seconds=seconds, rate_hz=rate
+    )
+    survey = make_survey(reader)
+    wanted = _candidate(CENTRE + 396_000, CENTRE + 406_000, seconds)
+    channel = next(iter(Channeliser(reader, survey).run([wanted])))
+    assert channel.rate_hz == 25_000
+    assert channel.iq.size == round(channel.rate_hz * seconds)
+    phase = np.unwrap(np.angle(channel.iq[200:-200]))
+    slope, start = np.polyfit(np.arange(phase.size), phase, 1)
+    assert np.std(phase - slope * np.arange(phase.size) - start) < 0.1
+    assert slope * channel.rate_hz / (2 * np.pi) == pytest.approx(
+        CENTRE + 401_000 - channel.centre_hz, abs=2
+    )
+
+
+def test_channel_level_and_noise_match(tmp_path: Path) -> None:
+    _, reader = record(tmp_path, [Placement(tone(10_000), CENTRE + 401_000, 20.0)], seconds=2.0)
+    survey = make_survey(reader)
+    wanted = _candidate(CENTRE + 396_000, CENTRE + 406_000, 2.0)
+    empty = _candidate(CENTRE - 406_000, CENTRE - 396_000, 2.0)
+    signal, noise = Channeliser(reader, survey).run([wanted, empty])
+    assert 10 * np.log10(np.mean(noise.envelope**2) / noise.noise_power) == pytest.approx(
+        0, abs=0.6
+    )
+    # 20 dB in 10 kHz, seen through a 14 kHz channel
+    assert 10 * np.log10(signal.snr) == pytest.approx(18.5, abs=1.0)
+
+
+def test_survey_survives_a_round_trip(tmp_path: Path) -> None:
+    _, reader = record(tmp_path, [], seconds=1.0)
+    survey = make_survey(reader)
+    survey.save(tmp_path / "s.npz")
+    again = Survey.load(tmp_path / "s.npz")
+    assert again.bursts is None
+    assert np.array_equal(again.floor_db, survey.floor_db)
+    assert np.abs(again.waterfall_db - survey.waterfall_db).max() < 0.5

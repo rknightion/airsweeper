@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+build/
+dist/
+*.egg-info/
+.env
+# Recordings and results never belong in the repository
+airsweeper-data/
+*.sigmf-data
+*.sigmf-data.zst
+*.sigmf-meta
+*.iq
+*.db
+*.npz
