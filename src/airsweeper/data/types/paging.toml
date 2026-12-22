@@ -1,0 +1,23 @@
+[pocsag]
+label = "POCSAG pager"
+kind = "signal"
+parent = "pager"
+description = "Short text and number messages sent to pagers, often in hospitals and by fire services."
+widths_hz = [6000, 20000]
+waveform = ["constant_envelope"]
+
+[flex]
+label = "FLEX pager"
+kind = "signal"
+parent = "pager"
+description = "Pager messages in the faster FLEX system, sent in frames on a fixed clock."
+widths_hz = [6000, 20000]
+waveform = ["constant_envelope"]
+
+[ermes]
+label = "ERMES pager"
+kind = "signal"
+parent = "pager"
+description = "Pager messages in the European ERMES system, now almost out of use."
+widths_hz = [8000, 25000]
+waveform = ["constant_envelope"]
