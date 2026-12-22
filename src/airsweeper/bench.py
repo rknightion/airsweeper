@@ -276,6 +276,12 @@ def table(summary: Summary, title: str) -> str:
     levels = sorted({level for _, level in summary.scores})
     names = sorted({name for name, _ in summary.scores}, key=lambda n: (known[n].family, n))
     lines = [
+        "---",
+        "description: How often each type is named rightly and wrongly, at several strengths.",
+        "kind: reference",
+        "reader: operator",
+        "---",
+        "",
         f"# {title}",
         "",
         "Made by `airsweeper bench`. Every number comes from generated signals, not from the air. Each cell is the share",

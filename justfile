@@ -58,6 +58,30 @@ image-demo tag="airsweeper:dev":
     set -euo pipefail
     docker run --rm {{ tag }} demo --no-web --check
 
+# Run the tests that need rtl_433, inside the image
+[group('build')]
+image-test tag="airsweeper:dev":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -c \
+        '/usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0 && PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider tests/detectors/test_sensors.py'
+
+# Fetch the Debian source packages of the programs in an image, for a release
+[group('release')]
+image-sources tag="airsweeper:dev":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p dist
+    docker run --rm --user root --entrypoint bash {{ tag }} -euo pipefail -c '
+        sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
+        apt-get update -qq >&2
+        apt-get install -y -qq --no-install-recommends dpkg-dev >&2
+        mkdir /tmp/sources && cd /tmp/sources
+        dpkg-query -W -f "\${source:Package}=\${source:Version}\n" rtl-433 rtl-sdr librtlsdr0 libairspy0 libsoapysdr0.8 libusb-1.0-0 tini |
+            sort -u | xargs apt-get source -qq --download-only >&2
+        tar -c .' > dist/debian-sources.tar
+    tar -tf dist/debian-sources.tar
+
 # Install the leak-gate git hooks
 [group('dev')]
 hooks:

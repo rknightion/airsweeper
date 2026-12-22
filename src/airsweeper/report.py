@@ -38,6 +38,12 @@ def markdown() -> str:
     known = load()
     named_by = _named_by()
     lines = [
+        "---",
+        "description: Every signal type, how well it is recognised, and what it was tested against.",
+        "kind: reference",
+        "reader: operator",
+        "---",
+        "",
         "# What airsweeper can recognise",
         "",
         'This page is made by `airsweeper detectors --markdown`. "Good" means that the detector met the bar in the',

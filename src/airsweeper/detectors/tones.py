@@ -2,7 +2,8 @@
 
 DTMF pairs are ITU-T Q.23. The limits on time, frequency and level difference follow the receivers listed in Q.24. The
 tone tables of the five-tone systems are the ones that multimon-ng and the Wikipedia article "Selcall" agree on. CCIR
-and EEA share their number tones, so the length of a tone tells them apart: 100 ms, 40 ms, and 70 ms for ZVEI.
+and EEA share their number tones, so the length of a tone tells them apart: 100 ms
+(Wikipedia, "CCIR (selcall)", after ITU-R M.257, which was withdrawn and has not been read), 40 ms, and 70 ms for ZVEI.
 
 The number of tones is reported, and never which digits they stand for.
 """

@@ -1,7 +1,7 @@
 ---
 kind: design
 reader: contributor
-design_status: approved
+design_status: built
 ---
 
 # airsweeper: architecture
@@ -13,6 +13,40 @@ This page records the design of airsweeper. It is updated in the same change whe
 *   **Date:** 2026-12-22
 
 --------------------------------------------------------------------------------
+
+## Where the build differs
+
+The rest of this page is the design as approved. Version 0.1 differs from it as follows.
+
+*   **Outside programs.** Only `rtl_433` is used. FLEX, the tone systems and the trunking channels have detectors of
+    their own instead of going through multimon-ng, so the image does not carry it.
+*   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
+    tuning.
+*   **More modules.** `examine.py` runs the detectors over one recording, `storage.py` watches the disk, `maintain.py` holds
+    import, cut, export and reanalyse, `merge.py` joins observations into signals, `report.py` lists the detectors,
+    `trial.py` is shared by the tests and the benchmark, `demo.py` runs the demo, and `reference.py` handles the register.
+*   **Burst search.** The threshold is set for 0.03 false patches in a recording, not one, with a saddle-point formula in
+    place of the chi-squared distribution: neighbouring bins behind a Hann window are not independent.
+*   **Weak lines.** A bin that stands 0.8 dB over its neighbours in the mean of the whole recording is a hit as well. It
+    finds Morse code, PSK31 and FT8 at 12 dB, which are far narrower than a bin.
+*   **Overload.** When a whole slice rises for a moment, the narrow signal that caused it is taken out as a candidate.
+    Without that, a strong device close by was lost in a candidate 8 MHz wide.
+*   **One signal, one name.** `Evidence.covers` lets a detector say which other candidates belong to its signal. Pieces that
+    are on air only when a stronger neighbour is are dropped as its companions, by a binomial test.
+*   **General types.** `data`, `fsk-device` and other types marked `general` give way to any exact one.
+*   **The band plan** suggests a name only where the band has a channel raster, the type is not general, and no detector
+    said anything.
+*   **Errors.** An analysis stores which detectors failed, and the page shows them.
+*   **One more artefact, `spill`:** the skirt beside a signal that is at least 30 dB stronger.
+*   **Weak unknowns.** An unknown signal under 10 dB is listed as "too weak to name", and is left out of the first view.
+*   **Quality** is stored for each family. A type passes at 90% right at 15 dB and at most 1% wrongly given.
+*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side.
+*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
+    image on both processor types.
+*   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
+    is not plainly an organisation's is blanked together with its position.
+*   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
+    `test_program.py`.
 
 ## Overview
 

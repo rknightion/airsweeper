@@ -76,8 +76,9 @@ def missed(folder: Folder) -> list[str]:
     types = load_types()
     catalogue = Catalogue(folder.catalogue, readonly=True)
     heard = catalogue.rows("SELECT low_hz, high_hz, type FROM observation")
+    stored = [row["text"] for row in catalogue.rows("SELECT text FROM content")]
     catalogue.close()
-    out = []
+    out = [f"nothing should be: {len(stored)} messages were stored"] if stored else []
     for generator, hz, _ in world():
         middle = hz + generator.offset_hz
         names = {

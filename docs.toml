@@ -1,0 +1,41 @@
+[site]
+name = "airsweeper"
+description = "Sweeps a wide stretch of radio spectrum and works out what every signal is"
+author = "Rob Knight"
+keywords = ["sdr", "sigmf", "spectrum", "rtl-sdr", "airspy"]
+exclude = []
+
+[[site.nav]]
+Home = "index.md"
+
+[[site.nav]]
+"Getting started" = "getting-started.md"
+
+[[site.nav]]
+Radios = "radios.md"
+
+[[site.nav]]
+Settings = "configuration.md"
+
+[[site.nav]]
+"Day to day" = "operations.md"
+
+[[site.nav]]
+"What it recognises" = "detectors.md"
+
+[[site.nav]]
+Benchmark = "benchmark.md"
+
+[[site.nav]]
+"Law and privacy" = "law-and-privacy.md"
+
+[[site.nav]]
+Extending = [{ "Add a detector" = "adding-a-detector.md" }, { "Country packs" = "country-packs.md" }]
+
+[[site.nav]]
+"Design records" = [{ Architecture = "designs/architecture.md" }]
+
+[[social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/rknightion/airsweeper"
+name = "GitHub Repository"

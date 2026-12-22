@@ -1,0 +1,41 @@
+name: Release
+on:
+  push:
+    branches: [main]
+    paths-ignore: [".github/**", "renovate.json"]
+permissions: {contents: read}
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+jobs:
+  release-please:
+    name: prepare or publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # makes the release and its branch
+      pull-requests: write # opens the release pull request
+      issues: write # labels it
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+  publish:
+    needs: release-please
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      actions: read # permits reusable workflow metadata access
+      contents: write # attaches files to the release
+      packages: write # pushes the image
+      id-token: write # obtains keyless signing credentials
+      attestations: write # publishes provenance attestations
+      security-events: write # uploads container scan results
+    with:
+      # empty for a push that made no release: that publishes the "main" tag
+      release_tag: ${{ needs.release-please.outputs.tag_name }}
