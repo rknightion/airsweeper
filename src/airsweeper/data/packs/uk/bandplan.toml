@@ -693,7 +693,7 @@ source = "Ofcom IR 2030"
 low_hz = 868600000
 high_hz = 869400000
 name = "Alarms and meters at 868 MHz"
-types = ["wmbus", "fsk-device", "ook-device"]
+types = ["wmbus", "x3d", "fsk-device", "ook-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 

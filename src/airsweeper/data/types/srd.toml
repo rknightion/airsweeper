@@ -21,6 +21,14 @@ description = "Readings from a water, heat, gas or electricity meter, or a smoke
 widths_hz = [70000, 330000]
 waveform = ["constant_envelope"]
 
+[x3d]
+label = "Delta Dore X3D"
+kind = "signal"
+parent = "short-range-device"
+description = "Heating and home control: thermostats, window contacts and switches of the maker Delta Dore."
+widths_hz = [120000, 330000]
+waveform = ["constant_envelope"]
+
 [ook-device]
 label = "On-off keyed device"
 kind = "signal"

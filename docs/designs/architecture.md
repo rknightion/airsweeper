@@ -1046,7 +1046,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | dsc | dsc-vhf | 1,300 and 2,100 Hz, 1,200 baud, 10-bit symbols (ITU-R M.493) | phasing sequence and symbol check | calls |
 | sondes | rs41, dfm, m10, m20, imet, lms6, meisei | frame headers from published sonde research | measured by two headers at frame spacing; RS41 decoded by block checksum | frames |
 | lora | lora, meshtastic | chirps with bandwidths 125, 250 and 500 kHz, factors 7 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and channel | bandwidth, factor |
-| srd | sigfox, zwave, wmbus, ook-device, fsk-device | ITU-T G.9959; EN 13757-4 | sync word; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation |
+| srd | sigfox, zwave, wmbus, x3d, ook-device, fsk-device | ITU-T G.9959; EN 13757-4; the X3D notes in rtl_433 | sync word; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation, kind of message (X3D) |
 | sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y minsnr=5` and a `minlevel` set to the noise, or lower for a weak signal | decoded by a protocol with its own checksum | events, group, protocol |
 | cellular | gsm, gsm-r, lte, nr | 3GPP TS 45.002 (tone at +67.7 kHz, frames of 4.615 ms), 36.211, 38.211 | GSM by its tone at frame spacing; LTE and NR by cyclic prefix, then primary sync signal | spacing, sync period |
 | ofdm | dab, dvb-t, dvb-t2 | ETSI EN 300 401, 300 744, 302 755 | cyclic prefix 8 times* its surroundings; DAB also needs its null symbol every 96 ms | prefix ratio, mode |

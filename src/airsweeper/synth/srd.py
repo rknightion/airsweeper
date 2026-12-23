@@ -1,8 +1,9 @@
-"""Low-power devices: Sigfox, Z-Wave, wireless M-Bus, plain on-off and FSK devices, and an unnamed data link.
+"""Low-power devices: Sigfox, Z-Wave, wireless M-Bus, Delta Dore X3D, plain on-off and FSK devices, and an unnamed data link.
 
 Z-Wave follows ITU-T G.9959 (01/2015). Wireless M-Bus follows EN 13757-4 as set out in the Texas Instruments notes
 SWRA234 (modes S and T) and SWRA522 (mode C). The Sigfox uplink follows draft-zuniga-lpwan-sigfox-system-description and
-the frame types and replica codes that the renard project published. The on-off device uses the timing of the PT2262 and
+the frame types and replica codes that the renard project published. X3D follows the notes in rtl_433's
+deltadore_x3d.c; its maker publishes nothing. The on-off device uses the timing of the PT2262 and
 EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modules (preamble AA, sync word 2D D4).
 """
 
@@ -163,6 +164,56 @@ def zwave(rate: str) -> Generator:
     )
 
 
+# Delta Dore X3D
+
+X3D_DEVICE = 0x5A17C3
+
+
+def ccitt_whitened(data: Sequence[int]) -> list[int]:
+    """Each byte XOR the low eight bits of a nine-bit register (x^9 + x^5 + 1, all ones), first bit out on top."""
+    key, out = 0x1FF, []
+    for byte in data:
+        out.append(byte ^ int(f"{key & 0xFF:08b}"[::-1], 2))
+        for _ in range(8):
+            key = key >> 1 | ((key ^ key >> 5) & 1) << 8
+    return out
+
+
+def x3d_frame(rng: np.random.Generator, message: int) -> list[int]:
+    """A frame of one kind: 0 from a sensor, with a temperature, 1 standard, 2 setup, 3 beacon."""
+    device = [X3D_DEVICE >> shift & 0xFF for shift in (0, 8, 16)] + [int(rng.integers(256))]
+    body = (
+        [0x98, 0x00, 0x08, 0x00, *rng.integers(0, 256, 2).tolist()] if message == 0 else [0, 0, 0]
+    )
+    head = [*device, *body, *rng.integers(0, 256, 2).tolist()]
+    check = -sum(head) & 0xFFFF
+    head += [check >> 8, check & 0xFF]
+    load = rng.integers(0, 256, 14).tolist() if message == 1 else []
+    flags = 0 if load else 0x20
+    frame = [0, 0xFF, int(rng.integers(256)), message, flags | len(head) & 0x1F, *head, *load]
+    frame[0] = len(frame) + 2
+    value = crc(_bits(frame), 0x1021, 16)
+    return [*frame, value >> 8, value & 0xFF]
+
+
+def x3d_burst(rng: np.random.Generator, messages: tuple[int, ...]) -> IQ:
+    frame = x3d_frame(rng, int(rng.choice(messages)))
+    bits = _bits([0xAA] * 4 + [0x81, 0x69, 0x96, 0x7E, *ccitt_whitened(frame)])
+    return gfsk(bits, 20, 800_000, 80_000, 0.0)
+
+
+def x3d(messages: tuple[int, ...] = (0, 1, 2, 3)) -> Generator:
+    return _generator(
+        "x3d",
+        800_000,
+        220_000,
+        (868_950_000, 868_950_000),
+        partial(x3d_burst, messages=messages),
+        (0.1, 0.3),
+        markers=(str(X3D_DEVICE), f"{X3D_DEVICE:X}"),
+    )
+
+
 # Sigfox
 
 FRAME_TYPES = (
@@ -284,6 +335,7 @@ GENERATORS = (
     sigfox(100, (0, 1, 2, 3, 4)),
     zwave("R3"),
     wmbus(("T", "C")),
+    x3d(),
     Generator("ook-device", 100_000, 11_000, (433_100_000, 434_700_000), ook_wave),
     _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),
     Generator("data", 96_000, 21_000, (450_000_000, 460_000_000), data_wave),
