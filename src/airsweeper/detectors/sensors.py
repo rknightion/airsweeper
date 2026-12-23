@@ -39,7 +39,8 @@ BANDS_HZ = (
     (863_000_000, 876_000_000),
     (902_000_000, 928_000_000),
 )
-OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN"}  # the srd and lora families name these more exactly
+# the srd and lora families name these more exactly
+OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN", "DeltaDore-X3D"}
 # Bits of checksum that have to come right. Each stray burst is one try at passing by chance, and a busy band has
 # hundreds, so 16 bits alone fall short of the one in a million that "decoded" stands for.
 MEASURED_BITS, DECODED_BITS = 16, 32

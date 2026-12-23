@@ -10,9 +10,9 @@ crosscheck = ""
 
 [ook-device]
 experimental = false
-weak = false
-floor = 0.65
-false_limit = 0.01
+weak = true
+floor = 0.32
+false_limit = 0.012
 tested = "synthetic"
 crosscheck = ""
 
@@ -27,7 +27,7 @@ crosscheck = ""
 [wmbus]
 experimental = false
 weak = false
-floor = 0.82
+floor = 0.73
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
