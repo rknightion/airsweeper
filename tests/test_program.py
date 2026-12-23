@@ -134,6 +134,21 @@ def test_a_short_capture_is_tried_again_and_the_best_is_kept(tmp_path: Path) -> 
     assert not list((tmp_path / "recordings").glob("*.part"))
 
 
+def test_only_the_lowest_gain_is_left_under_a_strong_signal(tmp_path: Path) -> None:
+    class Loud(Fake):
+        def capture(
+            self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        ) -> Capture:
+            n = np.arange(round(seconds * rate_hz))
+            wave = 25_000 * 10 ** (gain / 20) * np.exp(0.4j * n).astype(np.complex64)
+            np.clip(wave.view(np.float32), -32768, 32767).astype("<i2").tofile(path)
+            return Capture(n.size, 0, datetime(2026, 1, 1, tzinfo=UTC), seconds)
+
+    item = slices(PLAN, [(RADIO, INFO)])[0]
+    many = replace(INFO, gains=tuple(map(float, range(22))))
+    assert record.choose_gain(Loud(), many, item, tmp_path / "iq") == 0.0
+
+
 def test_gain_stops_before_clipping(tmp_path: Path) -> None:
     class Loud(Fake):
         def capture(
@@ -371,6 +386,15 @@ def test_a_cut_can_take_the_whole_width(data: Folder, tmp_path: Path) -> None:
     low = meta.centre_hz - meta.rate_hz // 2
     made = maintain.cut(data, meta, low, low + meta.rate_hz, tmp_path / "out")
     assert (made.rate_hz, made.samples) == (meta.rate_hz, meta.samples)
+
+
+def test_a_cut_stops_at_the_edge_of_what_was_sampled(data: Folder, tmp_path: Path) -> None:
+    meta = next(maintain.covering(data, 433_190_000, 433_210_000))
+    top = meta.centre_hz + meta.rate_hz // 2
+    made = maintain.cut(data, meta, top - 400_000, top + 5_000_000, tmp_path / "out")
+    assert (made.centre_hz, made.usable_hz) == (top - 200_000, 400_000)
+    with pytest.raises(ValueError, match="does not cover"):
+        maintain.cut(data, meta, top, top + 1_000_000, tmp_path / "out")
 
 
 def test_a_later_cut_says_when_it_starts(data: Folder, tmp_path: Path) -> None:
