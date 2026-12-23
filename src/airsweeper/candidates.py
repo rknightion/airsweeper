@@ -22,6 +22,7 @@ SPLIT_DB = 8.0
 GROW_DB = 4.0
 CORE_DB = 20.0
 COMPANION_HZ, TOUCH_HZ = 60_000, 3000
+WHOLE_DB = 10  # splashes around a strong burst are weaker than this
 TONES_HZ = 10_000  # largest gap between the tones of one signal
 HUMPS_DB = 3.0
 CLICK_HZ, CLICK_S = 15_000, 0.008
@@ -197,7 +198,9 @@ def times_on_air(survey: Survey, low_hz: float, high_hz: float) -> tuple[tuple[S
     noise = 1.0 / np.sqrt(survey.averages * _INDEPENDENT * columns)
     top = float(np.percentile(power, 95)) - 1.0
     strongest = float(np.percentile(power, 99.9)) - 1.0
-    if 0 < top < 10 * noise:
+    # on air for less than 5% of the time, but clear when it is
+    rare = strongest > max(10 * noise, 10 * top)
+    if 0 < top < 10 * noise and not rare:
         # weak but perhaps steady: look over a longer time, so that noise does not chop it up
         smooth = min(power.size // 8, max(1, round((10 * noise / max(top, 0.5 * noise)) ** 2)))
         steady = ndimage.uniform_filter1d(power, max(1, smooth), mode="nearest")
@@ -205,9 +208,11 @@ def times_on_air(survey: Survey, low_hz: float, high_hz: float) -> tuple[tuple[S
         power = steady
         top = float(np.percentile(power, 95)) - 1.0
         strongest = float(np.percentile(power, 99.9)) - 1.0
-    # a signal that is on air for less than 5% of the time does not show in the 95th percentile
-    level = top if top > 4 * noise else strongest
+    level = top if top > 4 * noise and not rare else strongest
     on = power > 1.0 + max(4 * noise, 0.2 * level)
+    if rare:
+        # a burst only partly fills its first and last rows, and its start and end are what a decoder needs
+        on = ndimage.binary_dilation(on) & (power > 1.0 + 4 * noise)
     if not on.any():
         smooth = ndimage.uniform_filter1d(power, 25)
         on = smooth > 1.0 + max(noise, 0.5 * (float(smooth.max()) - 1.0))
@@ -727,6 +732,9 @@ def companions(found: Sequence[Candidate], row_s: float) -> set[int]:
             gap = max(c.low_hz - main.high_hz, main.low_hz - c.high_hz)
             if c.id in out or c.teeth or gap > reach or not c.spans:
                 continue
+            wider = gap <= TOUCH_HZ and c.width_hz > 2 * main.width_hz
+            if wider and c.snr_db > main.snr_db - WHOLE_DB:
+                continue  # the stronger one is a tone of this one, split off by the search
             middle = np.array([(s.start + s.stop) / 2 for s in c.spans])
             at = np.searchsorted(starts, middle, side="right") - 1
             shared = int(np.count_nonzero((at >= 0) & (middle <= stops[at])))
