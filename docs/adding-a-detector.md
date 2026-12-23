@@ -61,7 +61,7 @@ uv run airsweeper bench --family example
 uv run airsweeper bench --family example --profile full --update-quality
 ```
 
-The first is what CI runs. The second writes the quality file. A type that is right in fewer than 90% of trials at 15 dB, or is given wrongly in more than 1%, is marked experimental.
+The first is what CI runs. The second writes the quality file. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
 To try it among your own real signals, without printing anything about them:
 

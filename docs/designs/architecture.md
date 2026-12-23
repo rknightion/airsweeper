@@ -39,7 +39,10 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
 *   **Errors.** An analysis stores which detectors failed, and the page shows them.
 *   **One more artefact, `spill`:** the skirt beside a signal that is at least 30 dB stronger.
 *   **Weak unknowns.** An unknown signal under 10 dB is listed as "too weak to name", and is left out of the first view.
-*   **Quality** is stored for each family. A type passes at 90% right at 15 dB and at most 1% wrongly given.
+*   **Quality** is stored for each family. Only a name given wrongly in more than 1% of trials makes a type
+    experimental. Finding fewer than 90% at 15 dB is a separate mark, "misses some", and does not lower the certainty of
+    the names that are given. CI compares wrong names with their limit by a binomial test, since its runs are short.
+*   **Several radios.** `run` tells its recorders what each radio can do, because one that is in use cannot be asked.
 *   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side.
 *   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
     image on both processor types.

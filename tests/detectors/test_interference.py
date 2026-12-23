@@ -49,7 +49,8 @@ def test_a_tone_on_a_carrier_is_not_a_bare_carrier() -> None:
         return unit((1 + 0.2 * np.sin(2 * np.pi * 90 * t)).astype(np.complex64))
 
     tone = Generator("am", 48_000, 1000, (0, 0), make)
-    found = analyse([Placement(tone, 110_100_000, 20.0)], 110_000_000, 2.0, detectors=OWN)
+    # where no band plan suggests a name
+    found = analyse([Placement(tone, 60_100_000, 20.0)], 60_000_000, 2.0, detectors=OWN)
     assert [o.named.type for o in found] == [None]
 
 

@@ -2,6 +2,7 @@
 
 [dsc-mf]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -9,6 +10,7 @@ crosscheck = ""
 
 [dsc-vhf]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"

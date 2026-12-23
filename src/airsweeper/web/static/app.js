@@ -267,12 +267,12 @@ async function recordings(mine, id) {
 async function types(mine) {
   const { types: all } = await get("detectors");
   if (mine !== turn) return;
-  const state = (t) => t.recognition === "none" ? "cannot be recognised yet" : !t.detectors.length ? "group of types" : !t.available ? `needs ${t.missing.join(", ")}` : t.experimental ? "experimental" : "good";
+  const state = (t) => t.recognition === "none" ? "cannot be recognised yet" : !t.detectors.length ? "group of types" : !t.available ? `needs ${t.missing.join(", ")}` : t.experimental ? "experimental" : t.weak ? "misses some" : "good";
   const tested = { real: "real and generated signals", synthetic: "generated signals", untested: "nothing" };
   const section = (title, text, list) => el("section", { class: "panel" }, el("h2", {}, title), el("p", { class: "quiet" }, text), table([["Type"], ["State"], ["Tested against"], ["Heard", { num: true }], ["What it is"]], list.map((t) => ({ cells: [t.label, state(t), t.detectors.length ? tested[t.tested] : "", t.heard ? String(t.heard) : "", t.recognition === "none" && t.reason ? `${t.description} ${t.reason}` : t.description] }))));
   const by = (a, b) => a.label.localeCompare(b.label);
   view.replaceChildren(el("h1", {}, "What airsweeper knows"),
-    section("Can be recognised", "Good means right in at least 90% of tests at 15 dB and hardly ever wrong. Names from experimental detectors are never shown as more than likely.", all.filter((t) => t.recognition !== "none" && t.detectors.length).sort(by)),
+    section("Can be recognised", "Good means right in at least 90% of tests at 15 dB and hardly ever wrong. Misses some means fewer than 90%, though the names it gives are sound. Experimental ones were wrong too often, and are never shown as more than likely.", all.filter((t) => t.recognition !== "none" && t.detectors.length).sort(by)),
     section("Known, but not recognised yet", "These are listed so that you know what an unknown signal could be.", all.filter((t) => t.recognition === "none").sort(by)));
 }
 

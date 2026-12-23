@@ -16,6 +16,7 @@ from itertools import groupby
 from pathlib import Path
 
 import numpy as np
+from scipy import stats
 
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.model import Certainty
@@ -35,7 +36,7 @@ CI_LONGEST_S = 10.0
 BUSY_HZ = (127_000_000, 162_000_000, 433_900_000, 868_500_000)
 NEGATIVE = ("noise", "comb-steady", "comb-pulsed", "pulses", "carriers", "strong")
 LIKELY_LIMIT = 0.05
-LEAST_FOR_FALSE = 100  # with fewer trials of other types a share of false names means nothing
+LUCK = 0.001  # a few wrong names in a short run prove nothing; this few by chance do
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +229,8 @@ def judge(summary: Summary) -> list[str]:
     for type_id, share in summary.false_names.items():
         limit = known.quality.get(type_id, Quality()).false_limit
         count = round(share * summary.false_trials[type_id])
-        if summary.false_trials[type_id] >= LEAST_FOR_FALSE and count > 1 and share > limit:
+        chance = float(stats.binom.sf(count - 1, summary.false_trials[type_id], limit))
+        if count and chance < LUCK:
             problems.append(f"{type_id}: given to {share:.1%} of other signals, limit {limit:.1%}")
     return problems
 
@@ -252,7 +254,8 @@ def update_quality(full: Summary, ci: Summary) -> None:
             had_ci = any(n == name for n, _ in ci.scores)
             before = kept.get(name, {})
             made = Quality(
-                experimental=right < BAR or false > FALSE_BAR,
+                experimental=false > FALSE_BAR,
+                weak=right < BAR,
                 floor=max(0.0, round(_share(ci, name) - MARGIN, 2)) if had_ci else -1.0,
                 false_limit=max(FALSE_BAR, round(1.5 * false + 0.005, 3)),
                 tested=before.get("tested", "synthetic"),

@@ -30,7 +30,8 @@ class SignalType:
 class Quality:
     """How well the benchmark says a type is recognised."""
 
-    experimental: bool = True
+    experimental: bool = True  # its name was given wrongly too often, or was never measured
+    weak: bool = False  # misses more than one in ten at 15 dB; the names it does give are sound
     floor: float = -1.0  # -1: not checked in CI
     false_limit: float = 0.01
     tested: str = "untested"

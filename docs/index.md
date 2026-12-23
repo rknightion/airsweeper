@@ -27,6 +27,6 @@ Recording and analysis are separate. A recorder steps the radio across the spect
 | Likely | The width, the place and the shape fit, but that is not proof. |
 | Unknown | Nothing recognised it. |
 
-A detector that has not passed the [benchmark](benchmark.md) is called experimental, and never says more than "likely".
+A type whose name was given wrongly too often in the [benchmark](benchmark.md), or was never measured, is called experimental and never shown as more than "likely".
 
 An unknown signal under 10 dB is listed apart, as "too weak to name", since hardly any detector works at that strength. Unknown signals that look alike are put in one group.

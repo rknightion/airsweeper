@@ -2,6 +2,7 @@
 
 [dmr]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
@@ -9,6 +10,7 @@ crosscheck = ""
 
 [dpmr]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -16,6 +18,7 @@ crosscheck = ""
 
 [dstar]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -23,6 +26,7 @@ crosscheck = ""
 
 [m17]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -30,6 +34,7 @@ crosscheck = ""
 
 [nxdn]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
@@ -37,6 +42,7 @@ crosscheck = ""
 
 [p25-1]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -44,6 +50,7 @@ crosscheck = ""
 
 [p25-2]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -51,6 +58,7 @@ crosscheck = ""
 
 [ysf]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"

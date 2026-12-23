@@ -2,6 +2,7 @@
 
 [gsm]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -9,6 +10,7 @@ crosscheck = ""
 
 [gsm-r]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -16,6 +18,7 @@ crosscheck = ""
 
 [lte]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
@@ -23,6 +26,7 @@ crosscheck = ""
 
 [nr]
 experimental = false
+weak = false
 floor = 0.82
 false_limit = 0.01
 tested = "synthetic"

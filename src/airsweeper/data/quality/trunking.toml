@@ -2,6 +2,7 @@
 
 [dmr-tier3]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
@@ -9,6 +10,7 @@ crosscheck = ""
 
 [edacs]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -16,6 +18,7 @@ crosscheck = ""
 
 [mpt1327]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "real"
@@ -23,6 +26,7 @@ crosscheck = ""
 
 [p25-control]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
@@ -30,6 +34,7 @@ crosscheck = ""
 
 [smartnet]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"

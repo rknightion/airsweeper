@@ -2,13 +2,15 @@
 
 [radar-l]
 experimental = false
-floor = 0.57
+weak = false
+floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
 [radio-mic]
 experimental = false
+weak = false
 floor = 0.9
 false_limit = 0.01
 tested = "synthetic"

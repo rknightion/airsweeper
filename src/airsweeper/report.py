@@ -13,7 +13,9 @@ def _status(item: SignalType, known: Taxonomy) -> str:
         return "not recognised"
     if item.id not in known.quality:
         return "not measured"
-    return "experimental" if known.experimental(item.id) else "good"
+    if known.experimental(item.id):
+        return "experimental"
+    return "misses some" if known.quality[item.id].weak else "good"
 
 
 def _named_by() -> dict[str, list[str]]:
@@ -37,6 +39,7 @@ def plain() -> str:
 def markdown() -> str:
     known = load()
     named_by = _named_by()
+    headings = {item.parent for item in known.values()}
     lines = [
         "---",
         "description: Every signal type, how well it is recognised, and what it was tested against.",
@@ -47,8 +50,9 @@ def markdown() -> str:
         "# What airsweeper can recognise",
         "",
         'This page is made by `airsweeper detectors --markdown`. "Good" means that the detector met the bar in the',
-        '[benchmark](benchmark.md): right in at least 90% of trials at 15 dB, and hardly ever wrong. "Experimental" means',
-        'that it missed the bar, so its names are never shown as more than "likely".',
+        '[benchmark](benchmark.md): right in at least 90% of trials at 15 dB, and hardly ever wrong. "Misses some" means',
+        'that it finds fewer than that, though the names it gives are sound. "Experimental" means that its name was',
+        'given wrongly in more than 1% of trials, so it is never shown as more than "likely".',
         "",
     ]
     items = sorted(
@@ -83,6 +87,6 @@ def markdown() -> str:
     lines += [
         f"| {i.label} | {i.reason} | {i.description} |"
         for i in sorted(known.values(), key=lambda i: i.label.lower())
-        if i.recognition == "none"
+        if i.recognition == "none" and i.id not in headings
     ]
     return "\n".join(lines)

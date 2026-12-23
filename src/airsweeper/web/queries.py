@@ -469,6 +469,7 @@ class Queries:
                     "missing": missing,
                     "available": any(not missing_programs(d) for d in mine),
                     "experimental": quality.experimental,
+                    "weak": quality.weak,
                     "tested": quality.tested,
                     "crosscheck": quality.crosscheck,
                     "heard": counts.get(type_id, 0),
