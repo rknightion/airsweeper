@@ -14,7 +14,7 @@ from ctypes import CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint8, c_uint32
 from ctypes.util import find_library
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from airsweeper.sources.base import SETTLE_S, Capture, RadioInfo, SourceError
 
@@ -126,34 +126,34 @@ class Airspy:
         written = 0
         problem: list[OSError] = []
 
-        def write() -> None:
+        def write(out: BinaryIO) -> None:
             nonlocal written
-            with path.open("wb") as out:
-                while (data := waiting.get()) is not None:
-                    try:
-                        written += out.write(data) // 4
-                    except OSError as error:
-                        problem.append(error)
-                        state["left"] = 0
-                        break
-            while problem and waiting.get() is not None:
-                pass
+            while (data := waiting.get()) is not None:
+                if problem:
+                    continue  # so that nobody waits for room in the queue
+                try:
+                    written += out.write(data) // 4
+                except OSError as error:
+                    problem.append(error)
+                    state["left"] = 0
 
         callback = _Callback(receive)
-        writer = threading.Thread(target=write)
-        writer.start()
-        began = time.monotonic()
-        try:
-            self._check(library.airspy_start_rx(device, callback, None))
-            self._check(library.airspy_set_freq(device, c_uint32(centre_hz)))
-            limit = began + 1.2 * seconds + 5
-            while state["left"] > 0 and time.monotonic() < limit:
-                time.sleep(0.02)
-            elapsed = time.time() - first[0] if first else 0.0
-        finally:
-            library.airspy_stop_rx(device)
-            waiting.put(None)
-            writer.join()
+        # opened here, so that a folder that cannot be written to is an error before the radio starts
+        with path.open("wb") as out:
+            writer = threading.Thread(target=write, args=(out,))
+            writer.start()
+            began = time.monotonic()
+            try:
+                self._check(library.airspy_start_rx(device, callback, None))
+                self._check(library.airspy_set_freq(device, c_uint32(centre_hz)))
+                limit = began + 1.2 * seconds + 5
+                while state["left"] > 0 and time.monotonic() < limit:
+                    time.sleep(0.02)
+                elapsed = time.time() - first[0] if first else 0.0
+            finally:
+                library.airspy_stop_rx(device)
+                waiting.put(None)
+                writer.join()
         if problem:
             raise problem[0]
         start = datetime.fromtimestamp(first[0] if first else time.time(), UTC)

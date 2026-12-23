@@ -96,6 +96,13 @@ def test_airspy_offers_its_best_rate_first() -> None:
     assert Airspy(library=Library()).describe().rates == (10_000_000, 2_500_000)
 
 
+def test_airspy_never_starts_without_a_file_to_write(tmp_path: Path) -> None:
+    library = Library()
+    with pytest.raises(FileNotFoundError):
+        Airspy(library=library).capture(100_000_000, RATE, 0.1, 14.0, tmp_path / "gone" / "iq")
+    assert library.thread is None
+
+
 def test_airspy_that_refuses_is_an_error(tmp_path: Path) -> None:
     radio = Airspy(library=Library(refuse="airspy_set_samplerate"))
     with pytest.raises(SourceError, match="AIRSPY_ERROR_MADE_UP"):

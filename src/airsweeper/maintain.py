@@ -72,7 +72,8 @@ class _MixDown:
         half = min(width_hz / 2, 0.49 * rate_hz)
         edge = max(self.rate_hz - width_hz, 0.05 * width_hz) / 2
         count = min(4001, max(31, round(3.3 * rate_hz / edge) | 1))
-        self.taps = signal.firwin(count, half + edge / 2, fs=rate_hz).astype(np.float32)
+        corner = min(half + edge / 2, 0.499 * rate_hz)
+        self.taps = signal.firwin(count, corner, fs=rate_hz).astype(np.float32)
         self.pad = count // 2
         self.whole = self.step == 1 and width_hz >= 0.95 * rate_hz
 

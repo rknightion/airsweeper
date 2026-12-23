@@ -366,6 +366,13 @@ def test_a_cut_holds_the_signal_in_the_middle(data: Folder, tmp_path: Path) -> N
     assert np.sort(spectrum)[-200:].sum() > 0.8 * spectrum.sum()
 
 
+def test_a_cut_can_take_the_whole_width(data: Folder, tmp_path: Path) -> None:
+    meta = next(maintain.covering(data, 433_190_000, 433_210_000))
+    low = meta.centre_hz - meta.rate_hz // 2
+    made = maintain.cut(data, meta, low, low + meta.rate_hz, tmp_path / "out")
+    assert (made.rate_hz, made.samples) == (meta.rate_hz, meta.samples)
+
+
 def test_a_later_cut_says_when_it_starts(data: Folder, tmp_path: Path) -> None:
     meta = next(maintain.covering(data, 433_190_000, 433_210_000))
     made = maintain.cut(data, meta, 433_190_000, 433_210_000, tmp_path / "out", 0.75, 0.5)
