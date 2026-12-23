@@ -19,6 +19,9 @@ TAIL_S = 1.0  # a program may hand over its last samples this much late
 LEAST_S = 0.025  # samples arrive in blocks, so a shorter gap cannot be told from a late block
 CRYSTAL = 300e-6  # most that the clock of a radio is out, with some to spare
 RATE_ERROR = 0.1
+AHEAD_S = (
+    1.0  # samples cannot come before their time, but late ones that catch up look a little like it
+)
 
 
 class SourceError(Exception):
@@ -124,7 +127,10 @@ class Pace:
     def finish(self) -> tuple[int | None, Gaps]:
         """How many samples were lost, or None if that is not known, and where."""
         at, kept, count = np.array(self._seen, np.float64).reshape(-1, 3).T
-        checked = at[-1] - at[0] - TAIL_S if at.size else 0.0
+        spent = at[-1] - at[0] if at.size else 0.0
+        if at.size and count[-1] / self.rate_hz - spent > AHEAD_S:
+            self._wrong_rate(count[-1] / spent if spent else float("inf"))
+        checked = spent - TAIL_S
         if checked < 1:
             return (self._lost if self.driver_tells else None), tuple(self._gaps)
         at -= at[0]
@@ -148,6 +154,9 @@ class Pace:
         marks = count[np.searchsorted(at, np.arange(whole + 1), "right") - 1]
         usual = float(np.median(np.diff(marks)))  # one stall does not change it
         if abs(usual / self.rate_hz - 1) > RATE_ERROR:
-            raise SourceError(
-                f"the radio gives {usual / 1e6:.2f} million samples a second, not {self.rate_hz / 1e6:.2f}; it cannot do this rate, or the computer cannot keep up"
-            )
+            self._wrong_rate(usual)
+
+    def _wrong_rate(self, real: float) -> None:
+        raise SourceError(
+            f"the radio gives {real / 1e6:.2f} million samples a second, not {self.rate_hz / 1e6:.2f}; it cannot do this rate, or the computer cannot keep up"
+        )

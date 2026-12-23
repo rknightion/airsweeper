@@ -13,7 +13,7 @@ reader: operator
 | RTL-SDR | `rtlsdr` | 2.4 MS/s, 2 MHz used | against a stand-in for `rtl_sdr`; not yet with a radio |
 | None | `synthetic` | 2.4 MS/s | in CI, on every change |
 
-The rate is what each radio lists as its best. Set `rate_hz` to use another. It need not be a listed one: an Airspy Mini lists 6 and 3 MS/s, and has been seen to give 10 MS/s when asked. airsweeper measures the rate that arrives in recordings of 5 seconds or more, and stops with an error if it is more than 10% off.
+The rate is what each radio lists as its best. Set `rate_hz` to use another. It need not be a listed one: an Airspy Mini lists 6 and 3 MS/s, and has been seen to give 10 MS/s when asked. airsweeper measures the rate that arrives and stops with an error if it is more than 10% off. It needs recordings of about 10 seconds for that. In shorter ones it only finds larger errors.
 
 Both real drivers cover 24 MHz to 1,766 MHz. Other radios are not supported directly. You can still [import](operations.md#import-recordings) what other programs record as SigMF.
 

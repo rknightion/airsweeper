@@ -71,6 +71,14 @@ def test_a_short_capture_is_not_called_whole() -> None:
     assert _paced(1.5).finish() == (None, ())
 
 
+def test_a_radio_that_is_too_fast_is_found_in_a_short_recording() -> None:
+    pace = Pace(6 * RATE)
+    for n in range(1, 151):  # asked for 5 seconds at 6 million, and got them in 3 at 10 million
+        pace.add(RATE // 5, at=n / 50)
+    with pytest.raises(SourceError, match=r"gives 10\.\d+ million samples a second, not 6\.00"):
+        pace.finish()
+
+
 @pytest.mark.parametrize("share", [0.6, 1.7])
 def test_another_rate_than_asked_for_is_an_error(share: float) -> None:
     with pytest.raises(SourceError, match=f"gives {share:.2f} million samples a second, not 1.00"):
