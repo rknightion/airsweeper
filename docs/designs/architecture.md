@@ -46,6 +46,16 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     slots is no hopper: several devices of one model share an interval too. The channels of a hopper are listed as one
     signal. Each result must be one that scattered bursts would give in fewer than 1 recording in 100. A type marked
     `timing` gives way to any other.
+*   **Quiet slices.** `quiet.py` averages the power over the floor of all recordings of a slice, weighted by their length,
+    and looks for lines of 1 to 16 bins that stand 7 sigma out. It also works out the least level at which a steady
+    carrier, a steady 12.5 kHz signal and one 10 ms burst would have been found. In trials with generated signals, 80 of
+    80 steady signals and 20 of 20 bursts at that level were found, and noise gave no line in 440 slices. The burst level
+    does not fall with more recordings, so a slice is never called empty.
+*   **Made in the receiver.** `receiver.py` compares the slices of one radio. It marks unknown or only likely signals that
+    keep one offset from the tuned centre in at least four slices, and steady lines on multiples of one clock from 5 to
+    100 MHz. Chance must give such a result in fewer than 1 catalogue in 1,000. Offsets a multiple of 200 kHz away are
+    the comparison, because channels on a raster repeat there too. `analyse` does this when it is idle, and at most
+    every ten minutes while it works. The mark is a doubt beside the name, not a type.
 *   **Rare signals.** A signal that is on air for less than 5% of the time, but is clear when it is, sets the level from its
     strongest moments. Before, noise around it counted as many short bursts.
 *   **Two tones.** A signal that is much wider than a stronger neighbour, but within 10 dB of it, is not a piece of it. The
@@ -596,7 +606,7 @@ licence notice, date and attribution, and is not covered by MIT.
 
 Python serves it with Starlette and uvicorn. The front end is plain JavaScript modules and canvas, with no build step
 and nothing loaded from other sites. The JSON interface is read-only: `/api/status`, `/api/signals`,
-`/api/signals/{id}`, `/api/groups`, `/api/recordings`, `/api/bands`, `/api/slices`, `/api/spectrum`,
+`/api/signals/{id}`, `/api/groups`, `/api/recordings`, `/api/bands`, `/api/slices`, `/api/quiet/{recording}`, `/api/spectrum`,
 `/api/waterfall/{recording}`, `/api/detectors` and `/api/cut`. Views: progress and disk, the whole spectrum with signals
 marked, a sortable and filterable signal list, every recording with its gain, gaps and waterfall even when nothing was
 found in it, one signal with every measurement, all its evidence and its history, what the country pack says about its
@@ -960,7 +970,7 @@ the survey version.
 ### Catalogue schema
 
 ```sql
-PRAGMA user_version = 2;      -- raised by the numbered statements in CHANGES in catalogue.py
+PRAGMA user_version = 3;      -- raised by the numbered statements in CHANGES in catalogue.py
 CREATE TABLE radio(id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, driver TEXT NOT NULL);
 CREATE TABLE pass(id INTEGER PRIMARY KEY, name TEXT NOT NULL, settings TEXT NOT NULL, started TEXT NOT NULL, finished TEXT);
 CREATE TABLE recording(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, radio INTEGER NOT NULL REFERENCES radio, pass INTEGER REFERENCES pass,
@@ -971,7 +981,8 @@ CREATE TABLE recording(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, radio 
 CREATE TABLE analysis(recording INTEGER PRIMARY KEY REFERENCES recording ON DELETE CASCADE, code_version TEXT NOT NULL, survey_version INTEGER NOT NULL,
   finished TEXT NOT NULL, took_s REAL NOT NULL, floor_db REAL NOT NULL, clip REAL NOT NULL, not_examined INTEGER NOT NULL, turned_off TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE signal(id INTEGER PRIMARY KEY AUTOINCREMENT, centre_hz INTEGER NOT NULL, width_hz INTEGER NOT NULL, type TEXT, certainty INTEGER NOT NULL,
-  first TEXT NOT NULL, last TEXT NOT NULL, visits INTEGER NOT NULL, best_snr_db REAL NOT NULL, disputed INTEGER NOT NULL, unknown_group INTEGER REFERENCES unknown_group);
+  first TEXT NOT NULL, last TEXT NOT NULL, visits INTEGER NOT NULL, best_snr_db REAL NOT NULL, disputed INTEGER NOT NULL, unknown_group INTEGER REFERENCES unknown_group,
+  suspect TEXT);      -- new in 3: why it was perhaps made in the receiver, as in receiver.py
 CREATE TABLE signal_type(signal INTEGER NOT NULL REFERENCES signal ON DELETE CASCADE, type TEXT NOT NULL, certainty INTEGER NOT NULL,
   visits INTEGER NOT NULL, last TEXT NOT NULL, PRIMARY KEY(signal, type));
 CREATE TABLE observation(id INTEGER PRIMARY KEY AUTOINCREMENT, recording INTEGER NOT NULL REFERENCES recording ON DELETE CASCADE, signal INTEGER REFERENCES signal ON DELETE SET NULL,
@@ -1004,6 +1015,7 @@ unknown id and 409 while another cut runs.
 | `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | every recording: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
 | `/api/bands` | `low`, `high` | the pack's bands, allocations and channel names |
 | `/api/slices` | | per centre and radio: visits, seconds, floor, gain, clipping, not examined, detectors turned off |
+| `/api/quiet/{recording}` | | the slice of that recording: how many recordings were averaged, what was found, and the levels above which nothing else was |
 | `/api/spectrum` | `low`, `high`, `points` (2,000) | frequency, highest and mean level over the floor, by radio |
 | `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64, and the gaps in seconds |
 | `/api/detectors` | | per type: label, detector, available, experimental, tested, benchmark numbers |

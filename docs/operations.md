@@ -41,6 +41,16 @@ airsweeper cut --low 433.8 --high 434.0 --out /out
 
 This writes that piece of spectrum from every recording that covers it, as SigMF, for use in programs such as inspectrum or GNU Radio. The page of a signal has a button for the same thing. The file also lists the signals found there, with how each was found and named.
 
+## Is a slice really quiet?
+
+```sh
+airsweeper quiet --low 430 --high 440
+```
+
+This averages all recordings of each slice and says what they hold. Where nothing was found, it gives the levels above which it would have been: "nothing found above these levels". It never says "empty", and you should not use it to choose recordings to delete. Averaging helps with steady signals only. A short burst under the level given, or one that came while nobody was recording, leaves no trace. The page of a recording says the same about its slice. The levels are in dB over the noise in the width given, and hold for places without a stronger signal.
+
+The command also lists signals that were perhaps made in the receiver or by electronics close to it. They lie at the same distance from the tuned centre in several slices, or at multiples of one frequency. The list on the page marks them, and "Show: Perhaps made in or near the receiver" lists only them. This needs at least four slices from one radio and is a strong hint, not proof: a signal that happens to lie at such a place is marked too. A signal whose type was measured or decoded is never marked, unless that type is itself interference, such as a bare carrier.
+
 ## Import recordings
 
 ```sh

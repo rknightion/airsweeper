@@ -16,6 +16,8 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.model import FOUND_BY, NAMED_BY
+from airsweeper.quiet import slices
+from airsweeper.receiver import Suspect
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
@@ -131,6 +133,7 @@ class Queries:
             "hint": _type(row.get("hint")),
             "found_by": _methods(row["found"], FOUND_BY),
             "named_by": _methods(row["basis"], NAMED_BY),
+            "suspect": Suspect(**json.loads(row["suspect"])).reason() if row["suspect"] else None,
             "also": [
                 {
                     "type": _type(h["type"]),
@@ -182,7 +185,9 @@ class Queries:
         if certainty:
             where.append("s.certainty >= ?")
             values.append(LEVELS.index(certainty))
-        if kind:
+        if kind == "suspect":
+            where.append("s.suspect IS NOT NULL")
+        elif kind:
             ids = [t for t in known if known[t].kind == kind]
             unknown = " OR s.type IS NULL" if kind == "signal" else ""
             where.append(f"(s.type IN ({','.join('?' * len(ids))}){unknown})")
@@ -388,6 +393,16 @@ class Queries:
         for row in rows:
             row["turned_off"] = json.loads(row["turned_off"] or "[]")
         return {"slices": rows}
+
+    def quiet(self, recording: int) -> dict[str, Any]:
+        """What the slice of a recording holds, and what could be missed there."""
+        for one in slices(self.folder, self.catalogue, recording=recording):
+            return {
+                "verdict": one.verdict(),
+                "recordings": one.recordings,
+                "faint": [asdict(x) for x in one.faint],
+            }
+        raise NotFound("this recording has not been analysed")
 
     def spectrum(self, low: int, high: int, points: int) -> dict[str, Any]:
         """Highest and mean level over the floor. Newest recording of each radio and centre."""

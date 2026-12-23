@@ -140,7 +140,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             high=int(_number(r, "high")),
             type_id=_word(r, "type"),
             certainty=_word(r, "certainty", LEVELS),
-            kind=_word(r, "kind", ("signal", "interference", "artefact")),
+            kind=_word(r, "kind", ("signal", "interference", "artefact", "suspect")),
             group=int(_number(r, "group")),
             found=_word(r, "found", tuple(FOUND_BY)),
             basis=_word(r, "basis", tuple(NAMED_BY)),
@@ -247,6 +247,9 @@ def create_app(folder: Folder, config: Config) -> Starlette:
                     max(10, int(_number(r, "points", 2000, 8000))),
                 )
             ),
+        ),
+        Route(
+            "/api/quiet/{recording:int}", answer(lambda q, r: q.quiet(r.path_params["recording"]))
         ),
         Route("/api/waterfall/{recording:int}", answer(waterfall)),
         Route("/api/detectors", answer(lambda q, _: q.detectors())),

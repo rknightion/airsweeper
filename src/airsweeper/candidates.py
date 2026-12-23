@@ -398,6 +398,16 @@ def _freedom(transforms: float, bins: int) -> float:
     return transforms * bins**2 / alike
 
 
+def burst_limit_db(survey: Survey, seconds: float, width_hz: float) -> float:
+    """How far over the noise in its own width one burst must be for the scan to see it, if a box fits it well."""
+    rows = max(n for n in SCAN_ROWS if n == 1 or n * survey.burst_row_s <= seconds)
+    cells = max(n for n in SCAN_CELLS if n == 1 or n * GROUP * survey.bin_hz <= width_hz)
+    values = _freedom(survey.averages * rows, cells * GROUP)
+    return 10 * float(
+        np.log10(special.gammainccinv(values, stats.norm.sf(SCAN_SIGMA)) / values - 1)
+    )
+
+
 def _boxes(
     power: NDArray[np.float32],
     raised_bar: NDArray[np.bool_],

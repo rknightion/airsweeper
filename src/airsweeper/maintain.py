@@ -29,6 +29,7 @@ from airsweeper.model import (
     Span,
 )
 from airsweeper.naming import from_findings
+from airsweeper.receiver import mark
 from airsweeper.sigmf import Meta, Reader, RecordingError, meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
@@ -287,4 +288,5 @@ def rename(catalogue: Catalogue, country: str) -> int:
             )
             count += 1
         merge.recompute(catalogue.db)
+    mark(catalogue)
     return count
