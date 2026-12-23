@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,11 +69,25 @@ class Slice:
         return f"{' and '.join(parts)}; nothing else above these levels: {levels}"
 
 
-def _average(surveys: Sequence[Survey]) -> NDArray[np.float64]:
-    """Mean power over the floor. Each recording has its own floor, so a change of gain does no harm."""
-    weights = np.array([s.seconds for s in surveys])
-    over = [10 ** ((s.mean_db.astype(np.float64) - s.floor_db) / 10) for s in surveys]
-    return np.average(over, axis=0, weights=weights)
+class Average:
+    """Mean power over the floor of the recordings of a slice, which are added one by one and not kept.
+
+    Each recording has its own floor, so a change of gain does no harm.
+    """
+
+    def __init__(self, first: Survey) -> None:
+        self.shape = replace(first, waterfall_db=np.empty((0, 0), np.float16), bursts=None)
+        self.total = np.zeros(first.freqs.size)
+        self.seconds = 0.0
+        self.burst_db = -np.inf  # the limit for one burst, in the worst of the recordings
+        self.add(first)
+
+    def add(self, survey: Survey) -> None:
+        over = 10 ** ((survey.mean_db.astype(np.float64) - survey.floor_db) / 10)
+        self.total += survey.seconds * over
+        self.seconds += survey.seconds
+        limit = burst_limit_db(survey, BURST_S, CHANNEL_HZ) + BURST_LOSS_DB
+        self.burst_db = max(self.burst_db, limit)
 
 
 def _spread(values: NDArray[np.float64]) -> float:
@@ -81,11 +95,11 @@ def _spread(values: NDArray[np.float64]) -> float:
 
 
 def measure(
-    surveys: Sequence[Survey], taken: Sequence[tuple[int, int]]
-) -> tuple[tuple[Line, ...], float, float, float]:
-    """Lines that only the average shows, and the limits for a carrier, a steady signal and a burst."""
-    first = surveys[0]
-    over = _average(surveys)
+    average: Average, taken: Sequence[tuple[int, int]]
+) -> tuple[tuple[Line, ...], float, float]:
+    """Lines that only the average shows, and the limits for a carrier and a steady signal."""
+    first = average.shape
+    over = average.total / average.seconds
     over = over / ndimage.median_filter(over, AROUND, mode="nearest") - 1.0
     free = np.zeros(over.size, bool)
     free[first.usable] = True
@@ -122,13 +136,8 @@ def measure(
             return float("inf")
         return 10 * float(np.log10((SIGMA + SURE) * spreads[wide])) + loss_db
 
-    burst = max(burst_limit_db(s, BURST_S, CHANNEL_HZ) for s in surveys) + BURST_LOSS_DB
-    return (
-        tuple(sorted(lines, key=lambda x: x.low_hz)),
-        limit(1, LINE_LOSS_DB),
-        limit(8, LOSS_DB),
-        burst,
-    )
+    found = tuple(sorted(lines, key=lambda x: x.low_hz))
+    return found, limit(1, LINE_LOSS_DB), limit(8, LOSS_DB)
 
 
 def slices(
@@ -147,17 +156,20 @@ def slices(
     key = lambda row: tuple(row[k] for k in ("centre_hz", "radio", "rate_hz", "usable_hz"))
     for _, group in itertools.groupby(rows, key):
         members = list(group)
-        surveys, ids = [], []
+        average, ids = None, []
         for row in members:
             try:
                 made = Survey.load(survey_path(folder.root, row["name"]))
             except OSError, ValueError, KeyError:
                 continue
-            if surveys and made.freqs.size != surveys[0].freqs.size:
+            if average is None:
+                average = Average(made)
+            elif made.freqs.size == average.total.size:
+                average.add(made)
+            else:
                 continue
-            surveys.append(made)
             ids.append(row["id"])
-        if not surveys:
+        if average is None:
             continue
         marks = ",".join("?" * len(ids))
         seen = catalogue.rows(
@@ -165,19 +177,17 @@ def slices(
             f" AND recording IN ({marks})",
             ids,
         )
-        faint, carrier, steady, burst = measure(
-            surveys, [(o["low_hz"], o["high_hz"]) for o in seen]
-        )
+        faint, carrier, steady = measure(average, [(o["low_hz"], o["high_hz"]) for o in seen])
         half = members[0]["usable_hz"] // 2
         yield Slice(
             radio=members[0]["label"],
             low_hz=members[0]["centre_hz"] - half,
             high_hz=members[0]["centre_hz"] + half,
             recordings=len(ids),
-            seconds=sum(s.seconds for s in surveys),
+            seconds=average.seconds,
             heard=len({o["signal"] for o in seen}),
             faint=faint,
             carrier_db=carrier,
             steady_db=steady,
-            burst_db=burst,
+            burst_db=average.burst_db,
         )

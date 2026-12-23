@@ -80,7 +80,7 @@ def _crowd(slices: Sequence[Tuned], widest_hz: int) -> NDArray[np.float64]:
     """For each slice, the chance that one of its signals is at a given place."""
     out = []
     for one in slices:
-        room = {}  # a signal heard in several recordings counts once
+        room = {}  # two signals on one channel take no more room than one
         for s in one.seen:
             if s.width_hz <= widest_hz:
                 room[round(s.centre_hz / RASTER_HZ)] = max(RASTER_HZ, 1.25 * s.width_hz)
@@ -89,9 +89,14 @@ def _crowd(slices: Sequence[Tuned], widest_hz: int) -> NDArray[np.float64]:
 
 
 def _apart(slices: Sequence[Tuned]) -> list[Tuned]:
-    """Slices tuned to nearly the same place are joined: a real signal is at nearly one offset in both."""
+    """Slices tuned to nearly the same place are joined: a real signal is at nearly one offset in both.
+
+    A signal heard in many recordings of a slice counts once, as it was at its strongest.
+    """
     out: list[Tuned] = []
-    for one in sorted(slices, key=lambda t: t.centre_hz):
+    for tuned in sorted(slices, key=lambda t: t.centre_hz):
+        once = {s.signal: s for s in sorted(tuned.seen, key=lambda s: s.snr_db)}
+        one = Tuned(tuned.centre_hz, tuned.usable_hz, tuple(once.values()))
         if out and one.centre_hz - out[-1].centre_hz < APART_HZ:
             if len(one.seen) > len(out[-1].seen):
                 out[-1] = one
@@ -223,18 +228,24 @@ def suspects(catalogue: Catalogue) -> dict[int, Suspect]:
     taxonomy = load()
     known = {t for t in taxonomy if taxonomy[t].kind == "interference"}
     own = {t for t in taxonomy if taxonomy[t].kind == "artefact"}
+    # what was measured to be a real signal is one, wherever it lies and however weak it was at other times
+    confirmed = {
+        row["signal"]
+        for row in catalogue.rows(
+            "SELECT signal, type FROM signal_type WHERE certainty >= ?", (int(Certainty.MEASURED),)
+        )
+        if row["type"] not in known | own
+    }
     slices: dict[int, dict[tuple[int, int], list[Seen]]] = {}
     for row in catalogue.rows("SELECT DISTINCT radio, centre_hz, usable_hz FROM recording"):
         slices.setdefault(row["radio"], {})[row["centre_hz"], row["usable_hz"]] = []
     for row in catalogue.rows(
         "SELECT r.radio, r.centre_hz AS tuned, r.usable_hz, o.signal, o.centre_hz, o.low_hz,"
-        " o.high_hz, o.duty, o.snr_db, o.type, o.certainty FROM observation o"
+        " o.high_hz, o.duty, o.snr_db, o.type FROM observation o"
         " JOIN recording r ON r.id = o.recording"
         " WHERE o.inside = 0 AND o.teeth IS NULL AND o.signal IS NOT NULL"
     ):
-        # what was measured to be a real signal is one, wherever it lies
-        doubtful = row["certainty"] <= Certainty.LIKELY or row["type"] in known
-        if doubtful and row["type"] not in own:
+        if row["signal"] not in confirmed and row["type"] not in own:
             slices[row["radio"]][row["tuned"], row["usable_hz"]].append(
                 Seen(
                     row["signal"],
