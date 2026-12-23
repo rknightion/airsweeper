@@ -448,6 +448,7 @@ def visits(folded: Folded, burst_s: float, width: int) -> list[Channel]:
 
 def grid(values: Sequence[float], sizes: Floats) -> float | None:
     """The largest of sizes whose multiples, from some start, hold all the values. None if none does so clearly."""
+    sizes = np.sort(sizes)
     line = np.exp(2j * np.pi * np.outer(1 / sizes, np.array(values)))
     fit = np.abs(line.mean(axis=1))
     best = float(fit.max())

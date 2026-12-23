@@ -58,6 +58,17 @@ def test_a_hopper_with_weak_channels_is_measured_whole() -> None:
     assert whole.candidate.high_hz > CENTRE + 575_000
 
 
+def test_short_bursts_in_long_slots_do_not_shorten_the_slot() -> None:
+    made = Generator("hopper", 2_000_000, 25_000, (0, 0), partial(hopper, share=0.4))
+    found = analyse([Placement(made, CENTRE, 20.0)], CENTRE, 10.0, 1, detectors=["timing"])
+    (whole,) = [o for o in found if o.named.type == "hopping"]
+    evidence = whole.findings[0].evidence
+    assert evidence is not None
+    assert evidence.facts["hop"] == pytest.approx(0.04, abs=0.0001)
+    assert evidence.facts["slots"] == 24
+    assert "-" not in str(evidence.facts["order"]).split()
+
+
 def test_a_hopper_with_no_cycle_in_the_recording_is_still_one_signal() -> None:
     rng = np.random.default_rng(1)
     placed = [
