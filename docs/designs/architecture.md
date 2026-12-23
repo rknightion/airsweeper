@@ -52,7 +52,9 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     experimental. Finding fewer than 90% at 15 dB is a separate mark, "misses some", and does not lower the certainty of
     the names that are given. CI compares wrong names with their limit by a binomial test, since its runs are short.
 *   **Several radios.** `run` tells its recorders what each radio can do, because one that is in use cannot be asked.
-*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side.
+*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
+    search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
+    found, not on its name. Scenes with nothing in them count false findings.
 *   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
     image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
@@ -313,7 +315,8 @@ it stopped. When all slices are done the pass is marked finished and `record` en
 2.  **Archive.** Samples are packed and compressed, read back and compared, and only then replace the raw file.
 3.  **Candidates.** Three searches feed one list. The steady search looks at averages against the floor. The burst search
     looks for connected patches in the burst map that are above a threshold set for one false patch or fewer per
-    recording in pure noise. The scan looks for weak bursts by averaging over many lengths and widths. Each candidate has edges in frequency, a list of times on air, and a signal-to-noise ratio.
+    recording in pure noise. The scan looks for weak bursts by averaging over many lengths and widths. Each candidate has
+    edges in frequency, a list of times on air, and a signal-to-noise ratio.
 4.  **Slice detectors** see the whole survey and all candidates. Interference combs and wide signals (television, DAB,
     mobile networks) can only be recognised here. They attach evidence to candidates or add candidates of their own. Two
     rules follow: candidates that lie inside a wide signal are kept and marked "inside" it, and are examined only if
