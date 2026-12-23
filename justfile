@@ -46,6 +46,15 @@ check: fmt-check lint typecheck test leak
 bench *ARGS:
     uv run --locked airsweeper bench {{ ARGS }}
 
+# Measure a family of detectors in the image, which has rtl_433 as CI does, and write its quality file
+[group('check')]
+quality family: image
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data=/opt/airsweeper/lib/python3.15/site-packages/airsweeper/data/quality
+    docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
+        bench --family {{ family }} --profile full --update-quality
+
 # Build the container image for this machine
 [group('build')]
 image:
