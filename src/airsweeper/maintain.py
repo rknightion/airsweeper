@@ -56,7 +56,7 @@ def bring_in(folder: Folder, catalogue: Catalogue, path: Path, move: bool = Fals
     write_meta(folder.recordings, kept)
     if move:
         source.unlink()
-    catalogue.add_recording(kept, target.stat().st_size)
+    catalogue.add_recording(kept, target.stat().st_size, surveyed=False)
     return name
 
 

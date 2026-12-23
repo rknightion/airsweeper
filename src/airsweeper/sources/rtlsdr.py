@@ -7,6 +7,7 @@ lost, so only the time that a capture took can hint at it. Written from its docu
 from __future__ import annotations
 
 import re
+import select
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from shutil import which
 from airsweeper.sources.base import SETTLE_S, Capture, RadioInfo, SourceError
 
 PROGRAM = "rtl_sdr"
+PATIENCE_S = 15.0
 # the steps of the R820T and R860 tuners, which nearly all sticks use
 GAINS = (
     0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7,
@@ -64,15 +66,22 @@ class RtlSdr:
         argv = [PROGRAM, "-f", str(centre_hz), "-s", str(rate_hz), "-g", f"{gain:.1f}"]
         argv += ["-n", str(count), *(("-d", self.serial) if self.serial else ()), "-"]
         process = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
         )
         assert process.stdout is not None
-        limit = time.monotonic() + 1.5 * seconds + 15
+        limit = time.monotonic() + 1.5 * seconds + PATIENCE_S
         left = 2 * wanted
         first = None
         try:
             with path.open("wb") as out:
-                while left > 0 and time.monotonic() < limit:
+                while left > 0 and (patience := limit - time.monotonic()) > 0:
+                    # the program can live on without giving samples, and a plain read would then wait for ever
+                    if not select.select([process.stdout], [], [], patience)[0]:
+                        break
                     data = process.stdout.read(262_144)
                     if not data:
                         break

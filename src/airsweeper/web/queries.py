@@ -15,8 +15,7 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
-from airsweeper.examine import survey_path
-from airsweeper.storage import Folder
+from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
 from airsweeper.taxonomy import Quality, load
 

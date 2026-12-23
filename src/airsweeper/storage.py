@@ -44,6 +44,10 @@ class Folder:
         return sum(entry.stat().st_size for entry in self.recordings.iterdir() if entry.is_file())
 
 
+def survey_path(root: Path, name: str) -> Path:
+    return root / "spectra" / f"{name}.npz"
+
+
 def lacks_room(
     folder: Folder, config: Config, wanted: float = 0, paused: bool = False
 ) -> str | None:
@@ -109,5 +113,6 @@ def adopt(folder: Folder, catalogue: Catalogue) -> list[str]:
             other = folder.recordings / f"{meta.name}{ending}"
             if other.name != meta.file:
                 other.unlink(missing_ok=True)
-        catalogue.add_recording(meta, data.stat().st_size)
+        surveyed = survey_path(folder.root, meta.name).exists()
+        catalogue.add_recording(meta, data.stat().st_size, surveyed=surveyed)
     return damaged

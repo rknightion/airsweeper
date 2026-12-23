@@ -62,7 +62,8 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
         with output.open("wb") as out:
             try:
                 done = subprocess.run(
-                    [str(source) if part == "{input}" else part for part in argv],
+                    # Without the folder: rtl_433 also reads a rate or a format out of its random name.
+                    [source.name if part == "{input}" else part for part in argv],
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=subprocess.DEVNULL,

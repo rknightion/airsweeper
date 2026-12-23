@@ -15,14 +15,11 @@ from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span
 from airsweeper.naming import check, from_findings
 from airsweeper.sigmf import Meta, Reader, archive
+from airsweeper.storage import survey_path
 from airsweeper.survey import Survey, make_survey
 from airsweeper.taxonomy import Taxonomy, load
 
 type Step = Callable[[str], None]
-
-
-def survey_path(folder: Path, name: str) -> Path:
-    return folder / "spectra" / f"{name}.npz"
 
 
 def prepare(folder: Path, meta: Meta, lossless: bool) -> Meta:

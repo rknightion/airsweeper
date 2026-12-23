@@ -9,7 +9,7 @@ from typing import Literal
 import pytest
 
 from airsweeper import examine
-from airsweeper.detectors.base import Context, SliceSubject, ToolError
+from airsweeper.detectors.base import Context, SliceSubject, ToolError, run_tool
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 from airsweeper.synth.scene import Placement
 from tests.helpers import CENTRE, record, tone
@@ -51,6 +51,14 @@ def test_a_crash_is_reported_without_its_text(
     analysis = _run(tmp_path, monkeypatch, Slice(ValueError("a decoded message")))
     assert analysis.errors == ("fake: ValueError",)
     assert len(analysis.observations) == 2
+
+
+def test_a_program_is_told_only_the_name_of_its_input() -> None:
+    # rtl_433 takes "250k" or "am" anywhere in the path for a setting, and a random folder has those now and then
+    assert (
+        run_tool(["echo", "{input}"], b"", "_433.920M_250k.cs16", 5)
+        == b"input_433.920M_250k.cs16\n"
+    )
 
 
 def test_a_failed_program_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

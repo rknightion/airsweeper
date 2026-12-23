@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -104,21 +105,29 @@ def test_airspy_that_refuses_is_an_error(tmp_path: Path) -> None:
 
 
 PROGRAM = """#!/usr/bin/env python3
-import sys
+import sys, time
 arguments = sys.argv[1:]
 if "99" in arguments:
     sys.stderr.write("Found 2 device(s):\\n  0:  Realtek, RTL2838UHIDIR, SN: 00000001\\n")
     sys.stderr.write("  1:  Realtek, RTL2838UHIDIR, SN: made-up-2\\n\\nNo supported devices.\\n")
     sys.exit(1)
 open(WHERE, "w").write(" ".join(arguments))
+if STUCK:
+    time.sleep(30)
 count = 2 * int(arguments[arguments.index("-n") + 1])
 sys.stdout.buffer.write((bytes(range(250)) * (count // 250 + 1))[: count if GOOD else 0])
 """
 
 
-def _program(folder: Path, monkeypatch: pytest.MonkeyPatch, good: bool = True) -> Path:
+def _program(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, good: bool = True, stuck: bool = False
+) -> Path:
     path = folder / "rtl_sdr"
-    text = PROGRAM.replace("WHERE", repr(str(folder / "arguments"))).replace("GOOD", str(good))
+    text = (
+        PROGRAM.replace("WHERE", repr(str(folder / "arguments")))
+        .replace("GOOD", str(good))
+        .replace("STUCK", str(stuck))
+    )
     path.write_text(text)
     path.chmod(0o755)
     monkeypatch.setenv("PATH", str(folder), prepend=":")
@@ -141,6 +150,15 @@ def test_rtlsdr_keeps_every_sample_after_settling(
     assert np.array_equal(data, (np.arange(first, first + data.size) % 250).astype(np.uint8))
     assert "-f 433000000 -s 2048000 -g 28.0" in arguments.read_text()
     assert "-d made-up-2" in arguments.read_text()
+
+
+def test_rtlsdr_that_hangs_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _program(tmp_path, monkeypatch, stuck=True)
+    monkeypatch.setattr("airsweeper.sources.rtlsdr.PATIENCE_S", 0.5)
+    began = time.monotonic()
+    with pytest.raises(SourceError, match="no samples"):
+        RtlSdr().capture(433_000_000, 2_048_000, 0.1, 28.0, tmp_path / "iq")
+    assert time.monotonic() - began < 10
 
 
 def test_rtlsdr_with_no_samples_is_an_error(

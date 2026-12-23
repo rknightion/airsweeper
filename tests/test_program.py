@@ -21,7 +21,7 @@ from airsweeper.plan import needs, parts, slices
 from airsweeper.record import Recorder
 from airsweeper.sigmf import Reader, export_pair, meta_path, read_meta
 from airsweeper.sources.base import Capture, RadioInfo, SourceError
-from airsweeper.storage import Folder, lacks_room
+from airsweeper.storage import Folder, lacks_room, survey_path
 from airsweeper.supervise import Supervisor
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
@@ -309,6 +309,16 @@ def test_export_then_import(data: Folder, tmp_path: Path) -> None:
         maintain.bring_in(data, catalogue, tmp_path / "out" / "my copy.sigmf-data") == "my-copy-2"
     )
     assert catalogue.count("ready") == 2
+
+
+def test_an_archived_import_gets_a_survey_of_its_own(data: Folder, tmp_path: Path) -> None:
+    finish(data)
+    other = Folder(tmp_path / "other")
+    other.make()
+    maintain.bring_in(other, Catalogue(other.catalogue), meta_path(data.recordings, "scene"))
+    finish(other)  # which first makes the catalogue match the folder, as after a restart
+    assert state(other) == [("done", 0, None)]
+    assert survey_path(other.root, "scene").exists()
 
 
 def test_a_cut_holds_the_signal_in_the_middle(data: Folder, tmp_path: Path) -> None:

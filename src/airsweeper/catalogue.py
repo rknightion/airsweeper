@@ -133,10 +133,19 @@ class Catalogue:
         return {tuple(row) for row in rows}
 
     def add_recording(
-        self, meta: Meta, size: int, driver: str = "file", pass_id: int | None = None
+        self,
+        meta: Meta,
+        size: int,
+        driver: str = "file",
+        pass_id: int | None = None,
+        surveyed: bool = True,
     ) -> int:
-        """Add or correct the row of a recording, to match its metadata file."""
-        state = "removed" if meta.removed else "prepared" if meta.frames else "ready"
+        """Add or correct the row of a recording, to match its metadata file.
+
+        An archived recording has been prepared, unless it came from another data folder without its survey.
+        """
+        prepared = bool(meta.frames) and surveyed
+        state = "removed" if meta.removed else "prepared" if prepared else "ready"
         radio = self.radio(meta.radio, driver)
         with self.transaction():
             row = self.db.execute(
