@@ -10,8 +10,10 @@ import pytest
 from airsweeper import candidates as finding
 from airsweeper.channel import Channeliser
 from airsweeper.model import Candidate, Span
+from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey, make_survey
-from airsweeper.synth.scene import Placement
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement, mix, slope, write_scene
 from tests.helpers import CENTRE, RATE, record, tone
 
 
@@ -61,6 +63,22 @@ def test_wide_signal_does_not_raise_its_own_floor(tmp_path: Path) -> None:
     _, reader = record(tmp_path, [Placement(noise, CENTRE, 15.0)])
     found = finding.find(make_survey(reader))
     assert max(c.width_hz for c in found) == pytest.approx(1_000_000, rel=0.1)
+
+
+def _found(folder: Path, iq: np.ndarray) -> list[Candidate]:
+    meta = write_scene(folder, "scene", iq, CENTRE, RATE)
+    with Reader(folder, meta) as reader:
+        return finding.find(make_survey(reader))
+
+
+def test_narrow_signals_on_a_sloping_floor_stay_apart(tmp_path: Path) -> None:
+    voice = generators()["nfm-voice"]
+    places = [CENTRE - 808_000 + n * 147_000 for n in range(12)]
+    placed = [Placement(voice, hz, 12.0) for hz in places]
+    iq = mix(placed, CENTRE, RATE, 3.0, np.random.default_rng(1), tilt_db=0)
+    found = _found(tmp_path, slope(iq, 12.0))
+    assert [min(places, key=lambda hz: abs(hz - c.centre_hz)) for c in found] == places
+    assert all(c.width_hz < 25_000 for c in found)
 
 
 def _candidate(low: int, high: int, seconds: float) -> Candidate:
