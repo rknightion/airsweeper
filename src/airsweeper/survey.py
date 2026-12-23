@@ -18,6 +18,9 @@ ROW_S = 0.1
 GROUP = 4  # bins in a cell of the burst map
 HANN_ENBW = 1.5  # noise bandwidth of the window, in bins
 LOWEST_DB = -125.0  # the burst map holds half-dB steps from here
+EDGE = 80  # bins on each side of a possible edge of a wide signal, about 100 kHz
+EDGE_REACH = 450  # bins from the end of a raised stretch in which its edge may lie
+EDGE_DB = 1.0
 
 
 @dataclass(slots=True)
@@ -126,6 +129,22 @@ def transform_size(rate_hz: int) -> int:
     return 2 ** max(8, round(np.log2(rate_hz / BIN_HZ)))
 
 
+def _steep(part: NDArray[np.float32], raised: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """The raised stretches that begin or end with a step, as a signal does. A sloping floor has none."""
+    level = np.pad(ndimage.median_filter(part, 31, mode="nearest").astype(float), EDGE, "edge")
+    total = np.concatenate([[0.0], np.cumsum(level)])
+    means = (total[EDGE:] - total[:-EDGE]) / EDGE
+    step = np.abs(means[EDGE:] - means[:-EDGE])  # between the means on the two sides of a bin
+    out = np.zeros_like(raised)
+    labels, _ = ndimage.label(raised)
+    for (where,) in ndimage.find_objects(labels):
+        ends = [
+            step[max(0, end - EDGE_REACH) : end + EDGE_REACH] for end in (where.start, where.stop)
+        ]
+        out[where] = max(float(end.max()) for end in ends) > EDGE_DB
+    return out
+
+
 def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDArray[np.float32]:
     """The noise level per bin, from the quieter of its neighbours.
 
@@ -136,7 +155,7 @@ def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDAr
     near = near + 4.34 * 0.674 * spread
     far = ndimage.percentile_filter(part, 10, size=min(4001, 2 * part.size - 1), mode="nearest")
     far = far + 4.34 * 1.282 * spread
-    floor = np.where(near > far + 3.0, far, near)
+    floor = np.where(_steep(part, near > far + 3.0), far, near)
     out = np.empty_like(median_db)
     out[usable] = ndimage.uniform_filter1d(floor, 101, mode="nearest")
     out[: usable.start] = out[usable.start]

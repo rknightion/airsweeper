@@ -27,6 +27,8 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     `trial.py` is shared by the tests and the benchmark, `demo.py` runs the demo, and `reference.py` handles the register.
 *   **Burst search.** The threshold is set for 0.03 false patches in a recording, not one, with a saddle-point formula in
     place of the chi-squared distribution: neighbouring bins behind a Hann window are not independent.
+*   **Floor.** The wide neighbourhood decides only where the raised part begins or ends with a step. Without that rule, a
+    floor that slopes counted as a wide signal and swallowed the narrow ones on it.
 *   **Weak lines.** A bin that stands 0.8 dB over its neighbours in the mean of the whole recording is a hit as well. It
     finds Morse code, PSK31 and FT8 at 12 dB, which are far narrower than a bin.
 *   **Overload.** When a whole slice rises for a moment, the narrow signal that caused it is taken out as a candidate.
@@ -827,7 +829,7 @@ local profile, and every change goes with a benchmark run.
 | Step | Method |
 | --- | --- |
 | Transform | Hann window, no overlap, size = the power of two nearest rate / 1,220 Hz. A full-scale tone reads 0 dB. The first 50 ms after tuning are skipped. A burst row is the whole number of transforms nearest 2 ms and a waterfall row the whole number of burst rows nearest 100 ms; the survey stores the true lengths, and all times use them |
-| Floor | per bin, the median over the 100 ms rows; then the 25th percentile over 401 neighbouring bins; corrected so that pure noise reads within 0.3 dB of its true level |
+| Floor | per bin, the median over the 100 ms rows; then the 25th percentile over 401 neighbouring bins; corrected so that pure noise reads within 0.3 dB of its true level. Where that is 3 dB over the 10th percentile of 4,001 bins, and a step of 1 dB* in 100 kHz bounds the raised part, the lower value counts |
 | Steady search | a bin is hit when its mean is 3 dB* over the floor, or the mean of its strongest 1% of rows (at least 3) is 5 dB*. Hits less than 5 bins apart join. A join wider than 20 kHz is split where the profile dips 8 dB* between peaks |
 | Burst search | a cell is hit above the level that pure noise passes once per recording, taken from the chi-squared distribution for the number of averages. It grows into neighbours above 4 dB*. Patches whose centres are within a quarter of their width or 5 kHz join as one candidate with several spans |
 | One list | a burst patch that overlaps a steady candidate by half its width adds its spans to it; otherwise it is a new candidate |
