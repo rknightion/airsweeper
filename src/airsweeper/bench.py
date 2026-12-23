@@ -380,8 +380,8 @@ def run(
     else:
         print(text)
     print(f"{len(summary.results)} trials in {time.monotonic() - began:.0f} s. {_speed(summary)}")
-    if update:
-        return 0
+    if update or profile != "ci":
+        return 0  # the floors and limits were set for the short profile
     problems = judge(summary)
     for problem in problems:
         print(f"FAIL {problem}", file=sys.stderr)

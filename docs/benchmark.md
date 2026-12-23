@@ -155,7 +155,7 @@ types in which this name appeared. A dash means that nothing was measured.
 | Utility meter | 0% (80%) | 0% (100%) | 0% (100%) | 30% (100%) | 80% (100%) | 80% (100%) | decoded | 0.0% |
 | Other sensor | 0% (100%) | 0% (100%) | 0% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 | Remote control | 0% (100%) | 0% (100%) | 0% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | likely | 0.3% |
-| Tyre pressure sensor | 0% (0%) | 0% (0%) | 90% (100%) | 90% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
+| Tyre pressure sensor | 0% (0%) | 0% (0%) | 90% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | measured | 0.0% |
 | Weather sensor | 0% (0%) | 0% (0%) | 10% (20%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 
 ## sondes

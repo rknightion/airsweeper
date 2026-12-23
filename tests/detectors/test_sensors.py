@@ -89,11 +89,13 @@ def test_table_has_every_group() -> None:
 @pytest.mark.parametrize(
     ("events", "certainty"),
     [
-        ([_event("ERT-SCM", "01")], Certainty.DECODED),
+        ([_event("ERT-SCM", "01")], Certainty.MEASURED),
+        ([_event("ERT-SCM", "01"), _event("ERT-SCM", "02")], Certainty.DECODED),
         ([_event("Renault", "01")], Certainty.LIKELY),
         # the same packet again proves nothing new, whatever its strength
         ([_event("Renault", "01", rssi=-3), _event("Renault", "01", rssi=-4)], Certainty.LIKELY),
-        ([_event("Renault", "01"), _event("Renault", "02")], Certainty.DECODED),
+        ([_event("Renault", "01"), _event("Renault", "02")], Certainty.MEASURED),
+        ([_event("Renault", str(n)) for n in range(4)], Certainty.DECODED),
         ([_event("Generic-Remote", str(n)) for n in range(9)], Certainty.LIKELY),
     ],
 )
@@ -130,9 +132,9 @@ def test_failure_of_the_program_is_an_error(stand_in: Any) -> None:
     ("group", "certainty", "protocol"),
     [
         ("weather", Certainty.DECODED, "AmbientWeather-WH31E"),
-        ("tyre", Certainty.DECODED, "Renault"),
+        ("tyre", Certainty.MEASURED, "Renault"),
         ("remote", Certainty.LIKELY, "Generic-Remote"),
-        ("meter", Certainty.DECODED, "ERT-SCM"),
+        ("meter", Certainty.MEASURED, "ERT-SCM"),
         ("alarm", Certainty.DECODED, "Honeywell-Security"),
         ("other", Certainty.DECODED, "RadioHead-ASK"),
     ],

@@ -69,7 +69,9 @@ class Meta:
 
 
 def recording_name(start: datetime, centre_hz: int, radio: str) -> str:
-    return f"{start.astimezone(UTC):%Y%m%dT%H%M%SZ}_{round(centre_hz / 1000)}_{radio}"
+    """The time goes down to a millisecond, because short captures of one frequency can follow within a second."""
+    at = start.astimezone(UTC)
+    return f"{at:%Y%m%dT%H%M%S}{at.microsecond // 1000:03d}Z_{round(centre_hz / 1000)}_{radio}"
 
 
 def meta_path(folder: Path, name: str) -> Path:

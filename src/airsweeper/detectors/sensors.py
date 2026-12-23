@@ -40,7 +40,9 @@ BANDS_HZ = (
     (902_000_000, 928_000_000),
 )
 OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN"}  # the srd and lora families name these more exactly
-ENOUGH_BITS = 16
+# Bits of checksum that have to come right. Each stray burst is one try at passing by chance, and a busy band has
+# hundreds, so 16 bits alone fall short of the one in a million that "decoded" stands for.
+MEASURED_BITS, DECODED_BITS = 16, 32
 WINDOWS = 8
 WINDOW_S = 6.0
 STRETCH_S = 1.5
@@ -277,14 +279,15 @@ def _evidence(candidate: Candidate, model: str, events: Sequence[Event]) -> Evid
             if e.get("mic") not in (None, "PARITY")
         }
     )
-    # One 8-bit checksum lets one stray packet in 256 through, so two different packets have to pass.
-    decoded = bits >= 8 and bits * checked >= ENOUGH_BITS
+    level = Certainty.LIKELY
+    if bits >= 8 and bits * checked >= MEASURED_BITS:
+        level = Certainty.DECODED if bits * checked >= DECODED_BITS else Certainty.MEASURED
     facts: dict[str, FactValue] = {"events": len(events), "group": group, "carries": "data"}
     if model in table():
         facts["protocol"] = model
     return Evidence(
         f"sensor-{group}",
-        Certainty.DECODED if decoded else Certainty.LIKELY,
+        level,
         score_count(len(events), 1),
         facts,
         candidate=candidate,

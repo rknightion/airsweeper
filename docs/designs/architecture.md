@@ -909,7 +909,7 @@ offset_hz = 0
 source = "Ofcom IR 2009"
 ```
 
-A recording is named `<UTC start as YYYYMMDDTHHMMSSZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
+A recording is named `<UTC start as YYYYMMDDTHHMMSSmmmZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
 SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
 `airsweeper:dropped`, `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
 `airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte

@@ -8,6 +8,7 @@ import re
 import shutil
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -110,11 +111,14 @@ def cut(
     centre = (low_hz + high_hz) // 2
     out.mkdir(parents=True, exist_ok=True)
     name = f"{meta.name}_cut_{round(low_hz / 1000)}-{round(high_hz / 1000)}"
+    first, last = round(start * meta.rate_hz), round((start + length) * meta.rate_hz)
+    began = datetime.fromisoformat(meta.start) + timedelta(seconds=first / meta.rate_hz)
     with Reader(folder.recordings, meta) as reader:
         mixer = _MixDown(meta.rate_hz, centre - meta.centre_hz, high_hz - low_hz)
         made = replace(
             meta,
             name=name,
+            start=began.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             format="cf32_le",
             rate_hz=mixer.rate_hz,
             centre_hz=centre,
@@ -125,7 +129,6 @@ def cut(
             scale_reason="",
             full_scale=1.0,
         )
-        first, last = round(start * meta.rate_hz), round((start + length) * meta.rate_hz)
         block = mixer.block(BLOCK_S)
         written = 0
         with (out / made.file).open("wb") as handle:

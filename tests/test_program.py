@@ -324,6 +324,30 @@ def test_a_cut_holds_the_signal_in_the_middle(data: Folder, tmp_path: Path) -> N
     assert np.sort(spectrum)[-200:].sum() > 0.8 * spectrum.sum()
 
 
+def test_a_later_cut_says_when_it_starts(data: Folder, tmp_path: Path) -> None:
+    meta = next(maintain.covering(data, 433_190_000, 433_210_000))
+    made = maintain.cut(data, meta, 433_190_000, 433_210_000, tmp_path / "out", 0.75, 0.5)
+    moved = datetime.fromisoformat(made.start) - datetime.fromisoformat(meta.start)
+    assert moved.total_seconds() == pytest.approx(0.75, abs=0.001)
+    assert read_meta(meta_path(tmp_path / "out", made.name)).start == made.start
+
+
+def test_short_captures_within_a_second_are_all_kept(tmp_path: Path) -> None:
+    class Quick(Fake):
+        def capture(
+            self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        ) -> Capture:
+            got = super().capture(centre_hz, rate_hz, seconds, gain, path)
+            start = datetime(2026, 1, 1, microsecond=200_000 * self.captures, tzinfo=UTC)
+            return replace(got, start=start)
+
+    folder = Folder(tmp_path)
+    plan = replace(PLAN, ranges_mhz=((433.0, 434.0),), seconds=0.1, visits=3)
+    recorder(folder, Quick()).run([plan])
+    assert len(state(folder)) == 3
+    assert len(list(folder.recordings.glob("*.sigmf-data"))) == 3
+
+
 def test_naming_again_changes_nothing_by_itself(data: Folder) -> None:
     finish(data)
     catalogue = Catalogue(data.catalogue)
