@@ -1,9 +1,11 @@
-"""LoRa and Meshtastic packets.
+"""LoRa packets, also with the settings of Meshtastic, MeshCore and LoRaWAN.
 
 The chirps follow Semtech AN1200.22 and US patent 7,791,415. The header, checksum, whitening, Hamming code,
 interleaver and Gray mapping are those worked out in "From Demodulation to Decoding: Toward Complete LoRa PHY
 Understanding and Implementation" (Xu et al., 2022) and its MIT-licensed program LoRaPHY. The Meshtastic sync word,
-preamble length and presets are those of the Meshtastic firmware (RadioLibInterface.h, RadioInterface.h, MeshRadio.h).
+preamble length and presets are those of the Meshtastic firmware (RadioLibInterface.h, RadioInterface.h, MeshRadio.h),
+the settings of MeshCore those of its firmware (platformio.ini, CustomSX1262.h). LoRaWAN is as in RP002-1.0.3 of the
+LoRa Alliance. How factors 5 and 6 code their data is not in these papers; here they are coded as the others are.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from airsweeper.synth.base import IQ, Generator, crc
 
 LORAWAN_SYNC = 0x34
 MESHTASTIC_SYNC = 0x2B
+PRIVATE_SYNC = 0x12
 OVERSAMPLE = 2  # samples for each chip
 # Each row lists which of the 12 header bits go into one bit of the header checksum.
 HEADER_CHECK = ("111100000000", "100011100001", "010010011010", "001001010111", "000100101111")
@@ -165,6 +168,8 @@ def make(
 
 
 GENERATORS = (
-    make("lora", 125_000, (7, 8, 9, 10), LORAWAN_SYNC, 8, (867_100_000, 868_500_000)),
+    make("lora", 125_000, (5, 6, 7, 8, 9, 10), PRIVATE_SYNC, 12, (867_100_000, 868_500_000)),
     make("meshtastic", 250_000, (11,), MESHTASTIC_SYNC, 16, (869_525_000, 869_525_000)),
+    make("meshcore", 62_500, (8,), PRIVATE_SYNC, 16, (869_618_000, 869_618_000)),
+    make("lorawan", 125_000, (7, 8, 9, 10), LORAWAN_SYNC, 8, (868_300_000, 868_300_000)),
 )

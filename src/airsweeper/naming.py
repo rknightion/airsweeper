@@ -98,6 +98,15 @@ def _better(
     return best[exact][0] >= best[general][0]
 
 
+def shown_as(winner: str, ranked: Iterable[str], taxonomy: Taxonomy) -> str:
+    """The name to show for the type that won: the best of its own types told by settings, if any was heard.
+
+    Used for one observation and for merged visits, so that such a name replaces only a parent that has won.
+    """
+    mine = (key for key in ranked if taxonomy[key].settings and taxonomy[key].parent == winner)
+    return next(mine, winner)
+
+
 def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
     """Pick the name: highest certainty, then interference, then child over parent, then score."""
     best: dict[str, tuple[Certainty, float, bool]] = {}
@@ -128,7 +137,9 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
     }
     winner = max(running, key=lambda key: (pool[key][1], key))
     disputed = any(not taxonomy.related(key, winner) for key in pool)
-    return Named(winner, top, disputed, None, pool[winner][2])
+    ranked = sorted(best, key=lambda key: (best[key][:2], key), reverse=True)
+    winner = shown_as(winner, ranked, taxonomy)
+    return Named(winner, best[winner][0], disputed, None, best[winner][2])
 
 
 def from_findings(

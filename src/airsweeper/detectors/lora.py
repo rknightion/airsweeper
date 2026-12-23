@@ -1,9 +1,13 @@
-"""LoRa chirp spread spectrum, and Meshtastic, which runs on it.
+"""LoRa chirp spread spectrum, and the networks that run on it: Meshtastic, MeshCore and LoRaWAN.
 
 A packet starts with equal up-chirps that each sweep the whole bandwidth in 2^factor / bandwidth seconds, then two
 up-chirps shifted by eight times each half of the sync word, then two and a quarter down-chirps (Semtech SX1276 data
 sheet and AN1200.22; the shifts are described by Xu et al., 2022, "From Demodulation to Decoding"). The Meshtastic sync
 word and its pairs of bandwidth and factor are those of the Meshtastic firmware (RadioLibInterface.h, MeshRadio.h).
+
+MeshCore uses the sync word of any private network, so only its settings tell it apart: those that its firmware
+is built with (platformio.ini, CustomSX1262.h), which are also its preset for Europe and the UK. LoRaWAN: sync word, bandwidth
+and European channels from the LoRa Alliance's RP002-1.0.3, and the five more channels that The Things Network adds.
 """
 
 from __future__ import annotations
@@ -18,10 +22,10 @@ from scipy import fft
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_db
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, FactValue, score_db
 
 BANDWIDTHS = (500_000, 250_000, 125_000, 62_500)  # widest first
-FACTORS = range(7, 13)
+FACTORS = range(5, 13)
 CHIRPS = 6
 SHARE = 0.3  # of the power of a window that must land on one line once the chirp is taken out
 BURSTS = 6
@@ -38,6 +42,13 @@ MESHTASTIC_PRESETS = {
     (125_000, 11),
     (125_000, 12),
 }
+MESHCORE = (869_618_000, 62_500, 8, 0x12)  # channel, bandwidth, factor, sync word
+LORAWAN_SYNC = 0x34
+LORAWAN_HZ = (
+    *(868_100_000, 868_300_000, 868_500_000, 869_525_000),
+    *(867_100_000, 867_300_000, 867_500_000, 867_700_000, 867_900_000),
+)
+OFF_HZ = 15_000  # what two cheap crystals and a rough centre may add up to
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,20 +116,33 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     halves = _apart(ups[turn - 2 : turn], rest, 2 * size) % (2 * size) / 16
     nearest = np.rint(halves)
     word = None
-    if np.all(np.abs(halves - nearest) <= 0.15) and np.all(nearest < 16):
+    # the shifts of a short chirp go round the circle, so that several words look the same
+    if factor >= 7 and np.all(np.abs(halves - nearest) <= 0.15) and np.all(nearest < 16):
         word = int(nearest[0]) << 4 | int(nearest[1])
     return _Preamble(bandwidth_hz, factor, strength, word)
+
+
+def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | None:
+    """The network that these settings belong to. Other people may use them too, so this proves nothing."""
+    channel, *settings, sync = MESHCORE
+    if abs(hz - channel) <= OFF_HZ and [bandwidth_hz, factor] == settings and syncs == {sync}:
+        return "meshcore"
+    on_channel = any(abs(hz - channel) <= OFF_HZ for channel in LORAWAN_HZ)
+    if on_channel and bandwidth_hz == 125_000 and factor >= 7 and syncs == {LORAWAN_SYNC}:
+        return "lorawan"
+    return None
 
 
 class LoRa:
     name = "lora"
     version = 1
     scope: Literal["channel"] = "channel"
-    types = ("lora", "meshtastic")
+    types = ("lora", "meshtastic", "meshcore", "lorawan")
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
         "bandwidth": Fact("Hz", 62_500, 500_000),
-        "factor": Fact("", 7, 12),
+        "factor": Fact("", 5, 12),
+        "sync": Fact(words=frozenset(f"0x{word:02X}" for word in range(256))),
     }
 
     def wants(self, candidate: Candidate) -> bool:
@@ -133,17 +157,27 @@ class LoRa:
         # narrower one. The widest that explains the signal about as well as any is the right one.
         enough = 0.8 * max(f.share for f in found)
         best = max((f for f in found if f.share >= enough), key=lambda f: (f.bandwidth_hz, f.share))
-        mesh = (
-            any(f.sync == MESHTASTIC_SYNC and f.factor == best.factor for f in found)
-            and (best.bandwidth_hz, best.factor) in MESHTASTIC_PRESETS
-        )
+        alike = [f for f in found if (f.bandwidth_hz, f.factor) == (best.bandwidth_hz, best.factor)]
+        words = [f.sync for f in alike if f.sync is not None]
+        mesh = MESHTASTIC_SYNC in words and (best.bandwidth_hz, best.factor) in MESHTASTIC_PRESETS
+        facts: dict[str, FactValue] = {
+            "bandwidth": best.bandwidth_hz,
+            "factor": best.factor,
+            "carries": "data",
+        }
+        if words:
+            facts["sync"] = f"0x{max(words, key=words.count):02X}"
         margin = best.share / (1 - min(best.share, 0.99)) / (SHARE / (1 - SHARE))
         yield Evidence(
             "meshtastic" if mesh else "lora",
             Certainty.MEASURED,
             score_db(10 * float(np.log10(margin))),
-            {"bandwidth": best.bandwidth_hz, "factor": best.factor, "carries": "data"},
+            facts,
         )
+        hz = subject.candidate.centre_hz
+        network = _network(hz, best.bandwidth_hz, best.factor, set(words))
+        if network and not mesh:
+            yield Evidence(network, Certainty.LIKELY, 0.0, facts)
 
     def _search(self, subject: Channel) -> list[_Preamble]:
         width = subject.candidate.width_hz

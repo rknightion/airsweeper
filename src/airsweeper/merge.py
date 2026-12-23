@@ -15,6 +15,7 @@ from statistics import median
 from typing import Any
 
 from airsweeper.model import Certainty
+from airsweeper.naming import shown_as
 from airsweeper.taxonomy import Taxonomy, load
 
 NEAR_HZ = 1500
@@ -110,21 +111,52 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     return narrow + [g for groups in wide.values() for g in groups] + [g for _, _, g in combs]
 
 
-def _types(group: _Group) -> list[tuple[str, int, int, str]]:
-    """(type, certainty, visits, last heard), best first. Likely names count only when nothing better was heard."""
+def _parents(db: sqlite3.Connection, taxonomy: Taxonomy) -> dict[int, int]:
+    """How sure an observation named by settings was of its parent, by observation."""
+    found: dict[int, int] = {}
+    for kind in (key for key in taxonomy if taxonomy[key].settings):
+        parent = taxonomy[kind].parent
+        rows = db.execute(
+            "SELECT o.id, max(e.certainty) FROM observation o JOIN evidence e ON e.observation = o.id"
+            " WHERE o.type = ? AND e.type = ? GROUP BY o.id",
+            (kind, parent),
+        )
+        most = Certainty.LIKELY if parent and taxonomy.experimental(parent) else Certainty.DECODED
+        found.update((row[0], min(row[1], most)) for row in rows)
+    return found
+
+
+def _types(
+    group: _Group, taxonomy: Taxonomy, parents: dict[int, int]
+) -> list[tuple[str, int, int, str]]:
+    """(type, certainty, visits, last heard), best first.
+
+    Likely names count only when nothing better was heard. A visit named by its settings is a visit of the parent too,
+    so the parent competes with all that is known of it, and gives its place to that name if it wins.
+    """
     seen: dict[str, tuple[int, set[int], str]] = {}
     for row in group.observations:
         if row["type"] is None:
             continue
-        certainty, visits, last = seen.get(row["type"], (0, set(), ""))
-        visits.add(row["recording"])
-        seen[row["type"]] = (max(certainty, row["certainty"]), visits, max(last, row["start"]))
-    better = {k: v for k, v in seen.items() if v[0] >= Certainty.MEASURED}
-    chosen = better or seen
-    return sorted(
-        ((k, c, len(v), last) for k, (c, v, last) in chosen.items()),
-        key=lambda item: (-item[1], -item[2], item[0]),
+        heard = [(row["type"], row["certainty"])]
+        parent = taxonomy[row["type"]].parent
+        if parent and taxonomy[row["type"]].settings:
+            heard.append((parent, max(row["certainty"], parents.get(row["id"], 0))))
+        for kind, sure in heard:
+            certainty, visits, last = seen.get(kind, (0, set(), ""))
+            visits.add(row["recording"])
+            seen[kind] = (max(certainty, sure), visits, max(last, row["start"]))
+    better = {k for k, v in seen.items() if v[0] >= Certainty.MEASURED}
+    exact = {k for k in seen if taxonomy[k].settings and taxonomy[k].parent in better}
+    ranked = sorted(
+        ((k, *seen[k]) for k in better | exact or seen),
+        key=lambda item: (-item[1], -len(item[2]), item[0]),
     )
+    if not ranked:
+        return []
+    main = shown_as(ranked[0][0], [item[0] for item in ranked], taxonomy)
+    ranked.sort(key=lambda item: item[0] != main)
+    return [(kind, certainty, len(visits), last) for kind, certainty, visits, last in ranked]
 
 
 def recompute(db: sqlite3.Connection) -> None:
@@ -139,11 +171,12 @@ def recompute(db: sqlite3.Connection) -> None:
         for row in db.execute("SELECT id, centre_hz, width_hz FROM signal").fetchall()
     }
     free = set(old)
+    parents = _parents(db, taxonomy)
     db.execute("UPDATE signal SET unknown_group = NULL")
     db.execute("DELETE FROM unknown_group")
     by_place = sorted(old.values(), key=lambda row: row["centre_hz"])
     for group in cluster(rows, taxonomy):
-        types = _types(group)
+        types = _types(group, taxonomy, parents)
         before = Counter(
             row["signal"] for row in group.observations if row["signal"] in free
         ).most_common(1)
@@ -151,6 +184,9 @@ def recompute(db: sqlite3.Connection) -> None:
         first = min(row["start"] for row in group.observations)
         last = max(row["start"] for row in group.observations)
         main = types[0] if types else (None, 0, 0, "")
+        names = {main[0]}
+        if main[0] and taxonomy[main[0]].settings:  # it stands for its parent, disputes included
+            names.add(taxonomy[main[0]].parent)
         values = (
             round(group.centre) if not _is_wide(group, taxonomy) else (group.low + group.high) // 2,
             round(group.width) if not _is_wide(group, taxonomy) else group.high - group.low,
@@ -160,7 +196,7 @@ def recompute(db: sqlite3.Connection) -> None:
             last,
             len({row["recording"] for row in group.observations}),
             max(row["snr_db"] for row in group.observations),
-            int(any(r["disputed"] for r in group.observations if r["type"] == main[0])),
+            int(any(r["disputed"] for r in group.observations if r["type"] in names)),
         )
         if signal is None:
             signal = db.execute(

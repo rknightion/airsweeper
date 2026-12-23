@@ -68,6 +68,63 @@ def test_bandwidth_and_factor_are_right(bandwidth: int, factor: int, inverted: b
     assert [(f["bandwidth"], f["factor"]) for f in facts] == [(bandwidth, factor)]
 
 
+@pytest.mark.parametrize("inverted", [False, True])
+@pytest.mark.parametrize("bandwidth", [62_500, 125_000, 250_000])
+@pytest.mark.parametrize("factor", [5, 6])
+def test_short_chirps(bandwidth: int, factor: int, inverted: bool) -> None:
+    wave = make("lora", bandwidth, (factor,), 0x12, 12, (0, 0), inverted)
+    seen = harness.analyse(
+        [Placement(wave, 868_150_000, 20.0)], 868_400_000, 1.0, rate_hz=RATE, detectors=MINE
+    )
+    found = [f.evidence for o in seen for f in o.findings if f.evidence]
+    assert [(e.type, e.facts["bandwidth"], e.facts["factor"]) for e in found] == [
+        ("lora", bandwidth, factor)
+    ]
+    assert "sync" not in found[0].facts  # it cannot be told from others
+
+
+def _names(wave: Generator, hz: int, seed: int = 0) -> list[tuple[str | None, Certainty]]:
+    seen = harness.analyse(
+        [Placement(wave, hz, 20.0)], hz + 200_000, 1.5, seed, rate_hz=RATE, detectors=MINE
+    )
+    levels = {e.type: e.certainty for o in seen for f in o.findings if (e := f.evidence)}
+    assert levels["lora"] == Certainty.MEASURED  # always, whatever the network
+    return [(o.named.type, o.named.certainty) for o in seen if o.named.type]
+
+
+@pytest.mark.parametrize(
+    ("network", "hz", "bandwidth", "factor", "sync"),
+    [
+        ("meshcore", 869_618_000, 62_500, 8, 0x12),
+        ("lorawan", 868_100_000, 125_000, 7, 0x34),
+        ("lorawan", 868_500_000, 125_000, 10, 0x34),
+        ("lorawan", 867_900_000, 125_000, 9, 0x34),
+        ("lorawan", 869_525_000, 125_000, 9, 0x34),
+    ],
+)
+def test_networks_need_their_exact_settings(
+    network: str, hz: int, bandwidth: int, factor: int, sync: int
+) -> None:
+    def named(
+        hz: int = hz, bandwidth: int = bandwidth, factor: int = factor, sync: int = sync
+    ) -> list[tuple[str | None, Certainty]]:
+        return _names(make("lora", bandwidth, (factor,), sync, 12, (0, 0)), hz)
+
+    lora = [("lora", Certainty.MEASURED)]
+    assert named() == [(network, Certainty.LIKELY)]
+    assert named(hz=hz + 6_000) == [(network, Certainty.LIKELY)]  # a cheap crystal
+    assert named(hz=hz + 50_000) == lora
+    assert named(bandwidth=2 * bandwidth) == lora
+    assert named(sync=0x35) == lora
+    if network == "meshcore":  # LoRaWAN may use any factor from 7
+        assert named(factor=9) == lora
+
+
+def test_a_downlink_is_lorawan_as_well() -> None:
+    wave = make("lora", 125_000, (9,), 0x34, 8, (0, 0), inverted=True)
+    assert _names(wave, 868_300_000) == [("lorawan", Certainty.LIKELY)]
+
+
 def test_the_private_sync_word_is_not_meshtastic() -> None:
     """The same modem settings as Meshtastic, with the sync word of any other private network."""
     wave = make("lora", 250_000, (11,), 0x12, 16, (0, 0))

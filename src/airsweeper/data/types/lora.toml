@@ -13,3 +13,21 @@ parent = "lora"
 description = "Text messages and positions passed between small hobby radios that relay for each other over LoRa."
 widths_hz = [80000, 650000]
 waveform = ["constant_envelope"]
+
+[meshcore]
+label = "MeshCore"
+kind = "signal"
+parent = "lora"
+settings = true
+description = "Text messages passed between small hobby radios over LoRa. Named from its channel and settings, which others may use too."
+widths_hz = [40000, 110000]
+waveform = ["constant_envelope"]
+
+[lorawan]
+label = "LoRaWAN"
+kind = "signal"
+parent = "lora"
+settings = true
+description = "Sensors, meters and trackers that report to gateways over LoRa. Named from its channel, settings and sync word."
+widths_hz = [80000, 220000]
+waveform = ["constant_envelope"]

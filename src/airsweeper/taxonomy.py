@@ -25,6 +25,7 @@ class SignalType:
     wide: bool = False
     general: bool = False  # only says what kind of signal it is; any exact type is a better name
     timing: bool = False  # only says when it is on air; any other type of signal is a better name
+    settings: bool = False  # told from its parent only by its settings, and named in its place
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +104,7 @@ def _parse(type_id: str, family: str, raw: dict[str, Any]) -> SignalType:
         wide=raw.get("wide", False),
         general=raw.get("general", False),
         timing=raw.get("timing", False),
+        settings=raw.get("settings", False),
     )
 
 
