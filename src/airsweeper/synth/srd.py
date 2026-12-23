@@ -1,9 +1,11 @@
-"""Low-power devices: Sigfox, Z-Wave, wireless M-Bus, Delta Dore X3D, plain on-off and FSK devices, and an unnamed data link.
+"""Low-power devices: Sigfox, Z-Wave, wireless M-Bus, Delta Dore X3D, smart meter Zigbee, plain on-off and FSK devices,
+and an unnamed data link.
 
 Z-Wave follows ITU-T G.9959 (01/2015). Wireless M-Bus follows EN 13757-4 as set out in the Texas Instruments notes
 SWRA234 (modes S and T) and SWRA522 (mode C). The Sigfox uplink follows draft-zuniga-lpwan-sigfox-system-description and
 the frame types and replica codes that the renard project published. X3D follows the notes in rtl_433's
-deltadore_x3d.c; its maker publishes nothing. The on-off device uses the timing of the PT2262 and
+deltadore_x3d.c; its maker publishes nothing. Smart meter Zigbee follows annex D.12 of the Zigbee specification
+(05-3474-23). The on-off device uses the timing of the PT2262 and
 EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modules (preamble AA, sync word 2D D4).
 """
 
@@ -214,6 +216,28 @@ def x3d(messages: tuple[int, ...] = (0, 1, 2, 3)) -> Generator:
     )
 
 
+# Smart meter Zigbee
+
+
+def zigbee_burst(rng: np.random.Generator, deviation_hz: float, marker: int) -> IQ:
+    """A frame. Its contents are encrypted and whitened, so random bits stand for them."""
+    length = int(rng.integers(50, 102))
+    head = [0x55] * 8 + [marker >> 8, marker & 0xFF, 0x18, length]
+    bits = np.concatenate([_bits(head), random_bits(rng, 8 * length)])
+    return gfsk(bits, 8, 800_000, deviation_hz, 0.5)
+
+
+def zigbee(hz: int = 867_250_000, index: float = 0.7, marker: int = 0x904E) -> Generator:
+    return _generator(
+        "zigbee-subghz",
+        800_000,
+        150_000,
+        (hz, hz),
+        partial(zigbee_burst, deviation_hz=index * 50_000, marker=marker),
+        (0.1, 0.4),
+    )
+
+
 # Sigfox
 
 FRAME_TYPES = (
@@ -336,6 +360,7 @@ GENERATORS = (
     zwave("R3"),
     wmbus(("T", "C")),
     x3d(),
+    zigbee(),
     Generator("ook-device", 100_000, 11_000, (433_100_000, 434_700_000), ook_wave),
     _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),
     Generator("data", 96_000, 21_000, (450_000_000, 460_000_000), data_wave),

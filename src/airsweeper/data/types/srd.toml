@@ -29,6 +29,14 @@ description = "Heating and home control: thermostats, window contacts and switch
 widths_hz = [120000, 330000]
 waveform = ["constant_envelope"]
 
+[zigbee-subghz]
+label = "Smart meter Zigbee"
+kind = "signal"
+parent = "short-range-device"
+description = "The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted."
+widths_hz = [90000, 260000]
+waveform = ["constant_envelope"]
+
 [ook-device]
 label = "On-off keyed device"
 kind = "signal"

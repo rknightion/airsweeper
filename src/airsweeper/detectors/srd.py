@@ -5,8 +5,9 @@ sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and f
 decoder in rtl_433. Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
 draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. Delta Dore X3D: the maker publishes
 nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, and the whitening is the CCITT one of NXP
-AN5070, clause 5.2. The last two types, and "data", have
-no standard: they are told by symbol rate, levels, and packets that come again unchanged.
+AN5070, clause 5.2. Smart meter Zigbee: Zigbee specification 05-3474-23, annex D.12 (channels, rate, start of a frame).
+Its contents are encrypted and are not looked at. The last two types, and "data", have no standard: they are told by
+symbol rate, levels, and packets that come again unchanged.
 """
 
 from __future__ import annotations
@@ -199,6 +200,7 @@ class _Frame:
     checked: bool  # the checksum is right
     encrypted: bool | None = None
     message: str | None = None
+    plain: bool = False  # its start is so long that one frame is enough to be measured
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +219,7 @@ MODES = (
     _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000)),
     _Mode("R1", "zwave", 19_200, 0.01, (35_000, 150_000)),
     _Mode("X3D", "x3d", 40_000, 0.01, (120_000, 400_000)),
+    _Mode("Zigbee", "zigbee-subghz", 100_000, 0.01, (70_000, 300_000)),
 )
 
 NIBBLES = np.full(64, 255, np.uint8)
@@ -229,6 +232,14 @@ SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
 SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
 X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
 X3D_LONGEST = 64
+# the end of the preamble, the start marker, then a header that always says: one rate, short checksum, whitened,
+# and a length below 128
+SYNC_ZIGBEE = _bits("01" * 12 + f"{0x904E:016b}" + "000110000")
+ZIGBEE_CHANNELS = (
+    (863_250_000, 63),
+    (915_350_000, 27),
+)  # first channel and how many, 200 kHz apart
+ZIGBEE_OFF_HZ = 25_000  # the other plan with this frame lies 50 kHz beside this one
 
 
 def _mbus_good(data: bytes) -> bool:
@@ -322,7 +333,20 @@ def _x3d(bits: Bits) -> Iterator[_Frame]:
         yield _Frame("x3d", "X3D", good, message=message if good else None)
 
 
+def _zigbee(values: Floats, bits: Bits) -> Iterator[_Frame]:
+    """Only the start of a frame, on a channel of the smart meter plan. Nothing after the header is read."""
+    for at in _find(bits, SYNC_ZIGBEE, 1):
+        start = at - SYNC_ZIGBEE.size
+        carrier = float(values[start : start + 24].mean())  # as many ones as zeros
+        for first, count in ZIGBEE_CHANNELS:
+            channel = round((carrier - first) / 200_000)
+            away = abs(carrier - first - 200_000 * channel)
+            if 0 <= channel < count and away <= ZIGBEE_OFF_HZ:
+                yield _Frame("zigbee-subghz", "", False, plain=True)
+
+
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
+    """Frames in symbols given as frequencies in Hz."""
     upper = (values > _middle(values)).astype(np.uint8)
     for bits in (upper, 1 - upper):
         if mode.name == "T/C":
@@ -331,6 +355,8 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _mbus_s(bits)
         elif mode.name == "X3D":
             yield from _x3d(bits)
+        elif mode.name == "Zigbee":
+            yield from _zigbee(values, bits)
         elif mode.name == "R1":
             for half in (bits[: bits.size // 2 * 2], bits[1 : (bits.size + 1) // 2 * 2 - 1]):
                 yield from _zwave(half[: half.size // 2 * 2 : 2], "R1")
@@ -553,7 +579,7 @@ class ShortRange:
     name = "srd"
     version = 1
     scope: Literal["channel"] = "channel"
-    types = ("wmbus", "zwave", "x3d", "ook-device", "fsk-device", "data")
+    types = ("wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -584,11 +610,12 @@ class ShortRange:
                 rate = _rate(track, rate_hz, low, high)
                 if rate.line_db < 8:
                     continue
-                values = _symbols(burst.track, rate_hz, rate.baud)
+                values = _symbols(burst.track, rate_hz, rate.baud) + subject.candidate.centre_hz
                 frames += [(mode, frame, rate.baud) for frame in _frames(values, mode)]
         good = [item for item in frames if item[1].checked]
         # A sync word with a sensible length, twice, is the waveform of the standard even if the checksum fails.
-        kept = good or (frames if len(frames) > 1 else [])
+        plain = [item for item in frames if item[1].plain]
+        kept = good or plain or (frames if len(frames) > 1 else [])
         if not kept:
             return None
         first = kept[0][1]
@@ -602,7 +629,7 @@ class ShortRange:
             "frames": len(kept),
             "carries": "data",
         }
-        if first.type != "x3d":  # it has only one
+        if first.type in ("wmbus", "zwave"):  # the others have only one
             facts["mode"] = first.mode
         if messages := Counter(item[1].message for item in kept if item[1].message):
             facts["message"] = messages.most_common(1)[0][0]
@@ -658,7 +685,7 @@ class ShortRange:
 
 
 class SplitShortRange:
-    """Finds wireless M-Bus, Z-Wave and X3D again when the candidate search cut them in two.
+    """Finds wireless M-Bus, Z-Wave, X3D and Zigbee again when the candidate search cut them in two.
 
     The two tones of these signals stand so far apart that a strong one shows two humps with a deep dip between them.
     """
@@ -666,7 +693,7 @@ class SplitShortRange:
     name = "srd-split"
     version = 1
     scope: Literal["slice"] = "slice"
-    types = ("wmbus", "zwave", "x3d")
+    types = ("wmbus", "zwave", "x3d", "zigbee-subghz")
     needs: tuple[str, ...] = ()
     facts = FACTS
 

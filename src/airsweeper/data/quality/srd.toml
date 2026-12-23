@@ -40,6 +40,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[zigbee-subghz]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [zwave]
 experimental = false
 weak = false

@@ -309,7 +309,7 @@ label = "Zigbee and Thread"
 kind = "signal"
 parent = "short-range-device"
 recognition = "none"
-description = "Smart home networks at 2.4 GHz and sometimes 868 MHz."
+description = "Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own."
 reason = "No detector has been written."
 
 [homematic]
