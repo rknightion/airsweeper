@@ -14,6 +14,7 @@ LABEL org.opencontainers.image.source=https://github.com/rknightion/airsweeper \
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libairspy0 rtl-433 rtl-sdr tini && \
     rm -rf /var/lib/apt/lists/* && \
+    python -m pip uninstall -y --root-user-action=ignore pip && \
     install -d -o 10001 -g 10001 /data
 COPY --from=build /opt/airsweeper /opt/airsweeper
 COPY LICENSE THIRD_PARTY.md /usr/share/doc/airsweeper/

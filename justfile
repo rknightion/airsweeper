@@ -64,7 +64,7 @@ image-test tag="airsweeper:dev":
     #!/usr/bin/env bash
     set -euo pipefail
     docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -c \
-        '/usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0 && PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider tests/detectors/test_sensors.py'
+        '/usr/local/bin/python -m ensurepip >/dev/null && /usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0 && PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider tests/detectors/test_sensors.py'
 
 # Fetch the Debian source packages of the programs in an image, for a release
 [group('release')]
