@@ -14,7 +14,11 @@ L, M, D = Certainty.LIKELY, Certainty.MEASURED, Certainty.DECODED
 
 def _types() -> Taxonomy:
     def one(
-        name: str, kind: str = "signal", parent: str | None = None, general: bool = False
+        name: str,
+        kind: str = "signal",
+        parent: str | None = None,
+        general: bool = False,
+        timing: bool = False,
     ) -> SignalType:
         return SignalType(
             name,
@@ -26,6 +30,7 @@ def _types() -> Taxonomy:
             widths_hz=(5000, 12_000),
             waveform=frozenset({"carrier"}),
             general=general,
+            timing=timing,
         )
 
     items = [
@@ -39,6 +44,7 @@ def _types() -> Taxonomy:
         one("device"),
         one("fsk", parent="device", general=True),
         one("alarm", parent="device"),
+        one("regular", timing=True),
     ]
     good = {item.id: Quality(experimental=item.id == "new") for item in items}
     return Taxonomy({item.id: item for item in items}, good)
@@ -58,6 +64,8 @@ def _types() -> Taxonomy:
         ([("carrier", M, 0.9), ("dmr", L, 0.1)], ("carrier", M, False)),
         ([("new", D, 0.9)], ("new", L, False)),
         ([("fsk", M, 0.9), ("dmr", M, 0.1)], ("dmr", M, False)),  # exact beats general
+        ([("regular", M, 0.9)], ("regular", M, False)),
+        ([("regular", M, 0.9), ("fsk", L, 0.1)], ("fsk", L, False)),  # any name beats a rhythm
         ([("fsk", M, 0.9), ("dmr", L, 0.1)], ("fsk", M, False)),
         ([("fsk", M, 0.9), ("alarm", L, 0.1)], ("alarm", L, False)),  # the same kind of thing
         ([("fsk", M, 0.9), ("comb", L, 0.1)], ("fsk", M, False)),
@@ -112,3 +120,23 @@ def test_the_band_plan_needs_the_waveform_to_agree() -> None:
     assert (found, hint) == (None, "dmr")
     off_raster = Candidate(0, 100_501_000, 100_509_000, 100_505_000, 20, 20, 1, spans)
     assert bandplan_evidence(off_raster, fits, plan, _types()) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "fits"),
+    [
+        ("3 0 - 1", True),
+        ("12", True),
+        ("", False),
+        ("3  0", False),
+        ("3 0 x", False),
+        ("1234", False),
+        ("3 0\n", False),
+        (3, False),
+        (" ".join(["7"] * 1000), True),
+        (" ".join(["7"] * 1001), False),
+    ],
+)
+def test_a_row_of_numbers_holds_nothing_else(value: object, fits: bool) -> None:
+    # a decoded message must not get into the catalogue by way of this fact
+    assert Fact(numbers=True).allows(value) is fits

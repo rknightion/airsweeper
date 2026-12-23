@@ -197,6 +197,13 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | TETRA base station | good | real and synthetic recordings | - | The base station side of a TETRA radio network, used by emergency services, transport and industry. |
 | TETRA radio | good | synthetic recordings | - | A handheld or vehicle radio that sends short bursts to a TETRA base station. |
 
+## timing
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Frequency hopper | good | synthetic recordings | - | One transmitter, or a network of them, that jumps from channel to channel on a shared clock. Every channel it was heard on is listed here as one signal. |
+| Regularly repeating bursts | good | synthetic recordings | - | Short bursts at a fixed interval, as meters, sensors and beacons send them. The timing is certain, but the kind of device was not recognised. |
+
 ## tones
 
 | Type | Status | Tested against | Also checked with | What it is |

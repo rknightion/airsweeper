@@ -214,6 +214,8 @@ class Examiner:
             named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
             if named.type and not c.teeth and self._is_tooth(c, named.type, combs):
                 continue
+            if not c.teeth and named.certainty < Certainty.DECODED and self._is_hop(own):
+                continue
             done = c.id in examined or bool(c.teeth)
             observations.append(
                 Observed(c, named, measured.get(c.id), own, done, inside=c.id in inside)
@@ -234,6 +236,10 @@ class Examiner:
         if self.taxonomy[type_id].kind != "interference":
             return False
         return any(any(c.low_hz <= tooth <= c.high_hz for tooth in comb.teeth) for comb in combs)
+
+    def _is_hop(self, own: Sequence[Finding]) -> bool:
+        """Whether this is one channel of a hopping signal, which is listed as a whole."""
+        return any(f.evidence and f.evidence.type == "hopping" for f in own)
 
     def _measure_wide(self, made: Survey, c: Candidate) -> Measurements:
         """A wide candidate gets a simpler description, from half a second of full-rate samples."""

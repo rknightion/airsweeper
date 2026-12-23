@@ -6,10 +6,13 @@ relative to full scale. A signal-to-noise ratio is signal power over noise power
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Literal
+
+_NUMBERS = re.compile(r"(\d{1,3}|-)( (\d{1,3}|-)){0,999}")
 
 type FactValue = float | int | bool | str
 
@@ -76,15 +79,18 @@ def shared_time(first: Sequence[Span], second: Sequence[Span]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Fact:
-    """What a declared fact may hold: a number in a range, a flag, or one of a list of words."""
+    """What a declared fact may hold: a number in a range, a flag, one of a list of words, or a row of small numbers."""
 
     unit: str = ""
     low: float | None = None
     high: float | None = None
     flag: bool = False
     words: frozenset[str] = frozenset()
+    numbers: bool = False  # such as "3 0 - 1", at most 1,000 of up to 3 digits; a dash is not known
 
     def allows(self, value: object) -> bool:
+        if self.numbers:
+            return isinstance(value, str) and bool(_NUMBERS.fullmatch(value))
         if self.words:
             return isinstance(value, str) and value in self.words
         if self.flag:
