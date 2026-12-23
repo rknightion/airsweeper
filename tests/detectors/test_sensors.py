@@ -18,6 +18,7 @@ from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.scene import Placement
+from airsweeper.trial import one
 from tests import harness
 from tests.helpers import CENTRE, RATE, record
 
@@ -165,3 +166,12 @@ def test_nothing_on_other_signals() -> None:
 def test_nothing_on_noise() -> None:
     seen = harness.analyse([], CENTRE, 2.0, detectors=MINE)
     assert not [f for o in seen for f in o.findings]
+
+
+@real
+def test_noise_between_the_pulses_does_not_hide_a_meter() -> None:
+    """Its pulses last 30 us. When the level for a pulse sits in the noise, noise joins or splits them."""
+    named = [
+        one("sensor-meter", 20.0, seed=seed, detectors=MINE)[0] for seed in range(20_001, 20_013)
+    ]
+    assert [n is not None and n.named.type == "sensor-meter" for n in named] == [True] * 12
