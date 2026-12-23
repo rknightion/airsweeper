@@ -386,15 +386,20 @@ def p1_symbols(piece: Piece, centre_hz: float, channel_hz: float) -> list[float]
     spectrum = fft.fft(x)
     freqs = np.fft.fftfreq(x.size, 1 / P1_RATE)
     turn = np.exp(2j * np.pi * (np.arange(x.size) / (P1_RATE * 1024 * unit) % 1.0))
-    total = np.zeros(x.size)
+    parts = []
     for span, start, shift in ((542, 0, turn), (482, 1084, np.conj(turn))):
         later = fft.ifft(spectrum * np.exp(2j * np.pi * freqs * span * unit))
         run = np.cumsum(np.conj(x) * later * shift)
         width = round(span * unit * P1_RATE)
-        total += np.abs(np.roll(run, -width - round(start * unit * P1_RATE))
-                        - np.roll(run, -round(start * unit * P1_RATE)))  # fmt: skip
-    size = round(1024 * unit * P1_RATE)
-    total /= size * float(np.mean(np.abs(x) ** 2))
+        parts.append(np.abs(np.roll(run, -width - round(start * unit * P1_RATE))
+                            - np.roll(run, -round(start * unit * P1_RATE))) / width)  # fmt: skip
+    # a radar pulse is far above the mean, and its sweep agrees with itself in one of the two parts only
+    whole = round(2048 * unit * P1_RATE)
+    around = np.concatenate([[0], np.cumsum(np.abs(x) ** 2, dtype=np.float64)])
+    around = np.append(around[whole:] - around[:-whole], np.zeros(whole))[: x.size] / whole
+    level = np.maximum(around, float(np.mean(np.abs(x) ** 2)))
+    total = (542 * parts[0] + 482 * parts[1]) / 1024 / level
+    total[np.minimum(*parts) < 0.5 * P1_LEAST * level] = 0
     total[-round(2048 * unit * P1_RATE) :] = 0
     out: list[float] = []
     high = np.flatnonzero(total > P1_LEAST)
@@ -436,6 +441,19 @@ def unknown_prefix(x: Samples) -> tuple[Prefix, float, float] | None:
             if found.clear and not _same_again(x, lag / BAND_HZ, found):
                 return found, lag / BAND_HZ, float(period / lag - 1)
     return None
+
+
+def _without_pulses(x: Samples) -> Samples:
+    """Blank rare moments far above the rest. Radar pulses agree with each other at some delays, like a prefix."""
+    step = round(0.0002 * BAND_HZ)
+    rows = x[: x.size // step * step].reshape(-1, step)
+    power = (np.abs(rows) ** 2).mean(axis=1)
+    loud = power > 3 * np.median(power)
+    if not 0 < loud.mean() < 0.1:
+        return x
+    out = rows.copy()
+    out[loud] = 0
+    return np.append(out.ravel(), x[out.size :])
 
 
 class _Look:
@@ -488,6 +506,7 @@ class Ofdm:
                 yield found
 
     def _band(self, look: _Look, x: Samples, centre: float) -> Evidence | None:
+        x = _without_pulses(x)
         prefix, guard = _ordinary(x, DAB_USEFUL_US, (DAB_GUARD_US / DAB_USEFUL_US,))
         if prefix.clear:
             x, prefix, place = self._settle(look, centre, DAB_USEFUL_US, guard, DAB_HZ, prefix)
@@ -533,7 +552,7 @@ class Ofdm:
         """Measure again in the middle of the signal, since the band that found it may lie half
         outside."""
         place = extent(look.survey, centre, BAND_HZ, most_hz, prefix)
-        x = look.short.cut(place.centre_hz, BAND_HZ)
+        x = _without_pulses(look.short.cut(place.centre_hz, BAND_HZ))
         again, _ = _ordinary(x, useful_us, (guard,))
         if not again.clear:
             return look.short.cut(centre, BAND_HZ), prefix, place

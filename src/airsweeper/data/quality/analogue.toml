@@ -1,0 +1,22 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[am-voice]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[nfm-voice]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[ssb-voice]
+experimental = true
+floor = 0.32
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

@@ -23,6 +23,7 @@ GROW_DB = 4.0
 CORE_DB = 20.0
 COMPANION_HZ, TOUCH_HZ = 60_000, 3000
 TONES_HZ = 10_000  # largest gap between the tones of one signal
+HUMPS_DB = 3.0
 CLICK_HZ, CLICK_S = 15_000, 0.008
 EDGE_HZ = 5_000
 MAX_SPANS = 2000
@@ -121,6 +122,24 @@ def _split(level_db: NDArray[np.floating], start: int, stop: int) -> list[tuple[
     return sorted(piece for piece in out if piece[1] > piece[0])
 
 
+def _humps(
+    level_db: NDArray[np.floating], pieces: list[tuple[int, int]], near: float
+) -> list[tuple[int, int]]:
+    """Put back together the two equal humps of one frequency-shift signal, which a strong one shows."""
+    out: list[tuple[int, int]] = []
+    tops = [a + int(np.argmax(level_db[a:b])) for a, b in pieces]
+    for index, (start, stop) in enumerate(pieces):
+        if (
+            out
+            and tops[index] - tops[index - 1] < near
+            and abs(level_db[tops[index]] - level_db[tops[index - 1]]) < HUMPS_DB
+        ):
+            out[-1] = (out[-1][0], stop)
+        else:
+            out.append((start, stop))
+    return out
+
+
 def _edges(power: NDArray[np.floating], share: float = 0.005) -> tuple[int, int]:
     """First and last index that hold all but a small share of the power at each end."""
     total = np.cumsum(np.maximum(power, 0))
@@ -210,7 +229,8 @@ def _steady(survey: Survey, moments: list[_Patch]) -> list[Candidate]:
     for start, stop in _runs(hits, JOIN_BINS):
         pieces = [(start, stop)]
         if stop - start > split_bins:
-            pieces = _split(ndimage.uniform_filter1d(profile, 3), start, stop)
+            smooth = ndimage.uniform_filter1d(profile, 3)
+            pieces = _humps(smooth, _split(smooth, start, stop), TONES_HZ / survey.bin_hz)
         for a, b in pieces:
             # judge the edges on whichever of the mean and the strongest rows shows the signal better
             use_peak = peak_over[a:b].max() > mean_over[a:b].max() + 3.0

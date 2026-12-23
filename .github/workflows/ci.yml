@@ -37,6 +37,7 @@ jobs:
         with: {persist-credentials: false}
       - run: docker build --tag airsweeper:ci .
       - env: {SHARD: "${{ matrix.shard }}"}
+        shell: bash   # turns on pipefail, so that tee cannot hide a failure
         run: docker run --rm airsweeper:ci bench --shard "$SHARD/4" --trials 4 | tee -a "$GITHUB_STEP_SUMMARY"
   image:
     name: image (${{ matrix.arch }})

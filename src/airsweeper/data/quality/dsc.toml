@@ -1,0 +1,15 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[dsc-mf]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[dsc-vhf]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

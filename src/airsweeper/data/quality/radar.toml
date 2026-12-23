@@ -1,0 +1,15 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[radar-l]
+experimental = false
+floor = 0.57
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[radio-mic]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

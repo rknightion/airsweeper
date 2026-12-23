@@ -1,0 +1,43 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[sensor-alarm]
+experimental = false
+floor = 0.73
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[sensor-meter]
+experimental = true
+floor = 0.32
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[sensor-other]
+experimental = false
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[sensor-remote]
+experimental = false
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[sensor-tyre]
+experimental = false
+floor = 0.82
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[sensor-weather]
+experimental = false
+floor = 0.48
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

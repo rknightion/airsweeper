@@ -1,0 +1,50 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[dfm]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[imet]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[lms6]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[m10]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[m20]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[meisei]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[rs41]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

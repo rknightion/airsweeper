@@ -450,6 +450,23 @@ def _keyed(track: Floats, rate_hz: float, least: int) -> _Keyed | None:
     return None
 
 
+def _only_lines(subject: Channel) -> bool:
+    """Whether nearly all the power sits in a few bare lines: carriers side by side, whose beat looks like symbols."""
+    iq = subject.iq[: round(BURST_S * subject.rate_hz)]
+    if subject.candidate.duty < 0.9 or iq.size < 0.2 * subject.rate_hz:
+        return False
+    power = np.abs(fft.fft(iq * np.hanning(iq.size))) ** 2
+    noise = float(np.median(power))
+    total = max(float(power.sum()) - noise * power.size, 1e-30)
+    held = 0.0
+    for _ in range(4):
+        top = int(np.argmax(power))
+        near = np.arange(top - 3, top + 4) % power.size
+        held += float(power[near].sum())
+        power[near] = 0
+    return held > 0.9 * total
+
+
 def _again(first: Bits, second: Bits) -> bool:
     """Whether two packets carry the same bits, whatever is lost at the ends."""
     short = min(first.size, second.size)
@@ -513,6 +530,8 @@ class ShortRange:
         bursts = _bursts(subject)
         if named := self.named(subject, bursts):
             return [named]
+        if _only_lines(subject):
+            return []
         found = _ook(subject) or self._plain(subject, bursts)
         return [found] if found else []
 
@@ -559,6 +578,7 @@ class ShortRange:
         return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
 
     def _plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
+
         if not bursts:
             shifted = _phase_keyed(subject) if subject.candidate.longest_s >= BURST_S else None
             return self._phase(*shifted) if shifted else None

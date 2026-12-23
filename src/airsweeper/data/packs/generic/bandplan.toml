@@ -1,2 +1,218 @@
-# For anywhere without a pack of its own. Only services that use the same frequencies almost everywhere.
-country = "generic"
+# For anywhere without a pack of its own. Only services that use the same frequencies almost everywhere, so it has gaps.
+# A band plan only ever suggests a name. Check your own country's plan: some places differ.
+
+[[band]]
+low_hz = 28000000
+high_hz = 29700000
+name = "Amateur 10 m"
+types = ["ssb-voice", "cw", "ft8", "psk31", "rtty", "nfm-voice", "sstv"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 50000000
+high_hz = 54000000
+name = "Amateur 6 m, in most countries"
+types = ["ssb-voice", "cw", "ft8", "nfm-voice"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 74800000
+high_hz = 75200000
+name = "Aeronautical marker beacons"
+types = []
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 87500000
+high_hz = 108000000
+name = "FM radio, in most countries"
+types = ["wfm"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 108000000
+high_hz = 117975000
+name = "Aeronautical navigation: VOR and ILS"
+types = ["vor", "ils"]
+raster_hz = 50000
+source = "ICAO Annex 10, volume V"
+
+[[band]]
+low_hz = 117975000
+high_hz = 137000000
+name = "Airband"
+types = ["am-voice", "acars", "vdl2"]
+raster_hz = 25000
+source = "ICAO Annex 10, volume V"
+
+[[band]]
+low_hz = 137000000
+high_hz = 138000000
+name = "Weather and other satellites, downlink"
+types = ["lrpt", "noaa-apt"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 144000000
+high_hz = 146000000
+name = "Amateur 2 m"
+types = ["nfm-voice", "ssb-voice", "cw", "ft8", "aprs", "ax25-1200"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 156000000
+high_hz = 156487500
+name = "Marine VHF"
+types = ["nfm-voice"]
+raster_hz = 25000
+source = "ITU Radio Regulations, appendix 18"
+
+[[band]]
+low_hz = 156487500
+high_hz = 156562500
+name = "Marine VHF channel 70, digital calling"
+types = ["dsc-vhf"]
+raster_hz = 25000
+source = "ITU Radio Regulations, appendix 18"
+
+[[band]]
+low_hz = 156562500
+high_hz = 161962500
+name = "Marine VHF, and land mobile in the gap"
+types = ["nfm-voice"]
+raster_hz = 0
+source = "ITU Radio Regulations, appendix 18"
+
+[[band]]
+low_hz = 161962500
+high_hz = 162037500
+name = "Ship positions (AIS)"
+types = ["ais"]
+raster_hz = 25000
+source = "ITU Radio Regulations, appendix 18, and ITU-R M.1371"
+
+[[band]]
+low_hz = 328600000
+high_hz = 335400000
+name = "Aeronautical navigation: ILS glide path"
+types = ["ils"]
+raster_hz = 50000
+source = "ICAO Annex 10, volume V"
+
+[[band]]
+low_hz = 400150000
+high_hz = 406000000
+name = "Weather balloons"
+types = ["rs41", "dfm", "m10", "m20", "imet", "lms6", "meisei"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 406000000
+high_hz = 406100000
+name = "Emergency beacons"
+types = ["beacon-406"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5 and appendix 15"
+
+[[band]]
+low_hz = 430000000
+high_hz = 440000000
+name = "Amateur 70 cm, shared with small devices"
+types = ["nfm-voice", "ssb-voice", "ook-device", "fsk-device"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 960000000
+high_hz = 1087000000
+name = "Aeronautical distance measuring"
+types = ["dme"]
+raster_hz = 0
+source = "ICAO Annex 10, volume V"
+
+[[band]]
+low_hz = 1087000000
+high_hz = 1093000000
+name = "Aircraft replies and positions"
+types = ["ads-b", "mode-s"]
+raster_hz = 0
+source = "ICAO Annex 10, volume IV"
+
+[[band]]
+low_hz = 1093000000
+high_hz = 1164000000
+name = "Aeronautical distance measuring"
+types = ["dme"]
+raster_hz = 0
+source = "ICAO Annex 10, volume V"
+
+[[band]]
+low_hz = 1164000000
+high_hz = 1300000000
+name = "Satellite navigation, and radar"
+types = ["radar-l"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1300000000
+high_hz = 1350000000
+name = "Aeronautical radar"
+types = ["radar-l"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1420000000
+high_hz = 1427000000
+name = "Radio astronomy: nobody may transmit"
+types = []
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1525000000
+high_hz = 1559000000
+name = "Mobile satellites, downlink"
+types = ["inmarsat-c"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1559000000
+high_hz = 1610000000
+name = "Satellite navigation"
+types = []
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1613800000
+high_hz = 1626500000
+name = "Iridium and other satellite telephones"
+types = ["iridium"]
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 1670000000
+high_hz = 1710000000
+name = "Weather satellites, downlink"
+types = []
+raster_hz = 0
+source = "ITU Radio Regulations, article 5"
+
+[[band]]
+low_hz = 2400000000
+high_hz = 2483500000
+name = "Wi-Fi, Bluetooth, microwave ovens"
+types = []
+raster_hz = 0
+source = "ITU Radio Regulations, 5.150"

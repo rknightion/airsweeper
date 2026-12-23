@@ -112,7 +112,8 @@ class Cw:
     MARKS = 18
 
     def wants(self, candidate: Candidate) -> bool:
-        return _is_narrow(candidate) and _extent(candidate) >= 2.0
+        # the clicks of a strong one spread wider than its line
+        return candidate.width_hz <= 12_000 and _extent(candidate) >= 2.0
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         spectrum = _transform(subject.iq, subject.rate_hz, 20.0, subject.pieces)

@@ -1,0 +1,15 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[data]
+experimental = false
+floor = 0.73
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[ofdm]
+experimental = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
