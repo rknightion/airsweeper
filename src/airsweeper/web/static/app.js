@@ -240,6 +240,8 @@ async function unknown(mine, only) {
 
 // Recordings --------------------------------------------------------------------------------------------------------
 
+const lasting = (s) => s < 1 ? `${(1000 * s).toFixed(1)} ms` : `${s.toFixed(2)} s`;
+
 async function recordings(mine, id) {
   const r = await get("recordings", { limit: 5000 });
   if (mine !== turn) return;
@@ -251,10 +253,14 @@ async function recordings(mine, id) {
     const picture = el("div", { class: "chart" });
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
-      facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "the radio cannot tell" : String(one.dropped)], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
+      facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "not checked" : one.dropped ? `${one.dropped} (${lasting(one.dropped / one.rate_hz)})` : "none"], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
         ["State", one.state], ["Problem", one.error], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Detectors turned off", one.turned_off.join(", ")], ["Detectors that failed", one.errors.join("; ")], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
       el("section", { class: "panel" }, picture), el("section", { class: "panel" }, el("h2", {}, "Heard in this range"), table(HEAD, found.signals.map(row))));
-    try { repaint = waterfall(picture, await get(`waterfall/${id}`, { columns: 1400 })); } catch (error) { picture.replaceChildren(el("p", { class: "quiet" }, error.message)); }
+    try {
+      const data = await get(`waterfall/${id}`, { columns: 1400 });
+      repaint = waterfall(picture, data);
+      if (data.gaps.length) picture.after(el("p", { class: "quiet" }, `Lines across mark where samples are missing: ${data.gaps.slice(0, 50).map(([at, lost]) => `${lasting(lost)} at ${at.toFixed(2)} s`).join(", ")}${data.gaps.length > 50 ? `, and ${data.gaps.length - 50} more` : ""}. Times after a gap are too early by its length.`));
+    } catch (error) { picture.replaceChildren(el("p", { class: "quiet" }, error.message)); }
     return;
   }
   view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Recordings"), el("p", { class: "quiet" }, "Every recording is listed, also when nothing was found in it."),

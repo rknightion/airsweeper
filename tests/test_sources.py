@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,75 @@ import numpy as np
 import pytest
 
 from airsweeper.sources.airspy import Airspy, _Transfer
-from airsweeper.sources.base import SETTLE_S, SourceError
+from airsweeper.sources.base import SETTLE_S, Pace, SourceError, Writer
 from airsweeper.sources.rtlsdr import RtlSdr, serials
 
 RATE = 1_000_000
 BLOCK = 65_536
+
+
+def _paced(
+    seconds: float, late: Callable[[float], float] = lambda t: 0.0, rate: float = RATE
+) -> Pace:
+    """What the clock makes of blocks of 20 ms that arrive late(t) seconds after they were sampled."""
+    pace = Pace(RATE)
+    for n in range(1, round(seconds * 50) + 1):
+        pace.add(round(rate / 50), at=n / 50 + late(n / 50))
+    return pace
+
+
+def test_clock_finds_each_gap_and_its_place() -> None:
+    lost, gaps = _paced(10, lambda t: 0.25 * (t > 3) + 0.1 * (t > 7)).finish()
+    assert lost == pytest.approx(0.35 * RATE, abs=10)
+    assert [at for at, _ in gaps] == [3 * RATE, 7 * RATE]
+    assert [count for _, count in gaps] == pytest.approx([0.25 * RATE, 0.1 * RATE], abs=10)
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        lambda t: 0.8 * (3 < t < 4),  # a stall, after which everything still comes
+        lambda t: 0.015 * (round(50 * t) % 7) / 7,  # blocks that are never quite on time
+        lambda t: 1e-4 * t,  # a radio whose clock is out by 100 parts in a million
+        lambda t: 0.95 * (t > 9.9),  # the last samples are handed over late
+    ],
+    ids=["stall", "jitter", "crystal", "end"],
+)
+def test_clock_does_not_take_a_delay_for_loss(late: Callable[[float], float]) -> None:
+    assert _paced(10, late).finish() == (0, ())
+
+
+def test_clock_counts_many_gaps_that_are_each_too_short_to_place() -> None:
+    lost, gaps = _paced(10, lambda t: 0.01 * int(4 * t)).finish()
+    assert lost == pytest.approx(0.36 * RATE, rel=0.05)
+    assert gaps == ()
+
+
+def test_clock_adds_what_the_driver_reports_only_once() -> None:
+    pace = Pace(RATE, driver_tells=True)
+    for n in range(1, 501):
+        if n == 200:
+            pace.lose(RATE // 10)
+        pace.add(RATE // 50, at=n / 50 + 0.1 * (n >= 200))
+    assert pace.finish() == (RATE // 10, ((199 * RATE // 50, RATE // 10),))
+
+
+def test_a_short_capture_is_not_called_whole() -> None:
+    assert _paced(1.5).finish() == (None, ())
+
+
+def test_a_radio_that_is_too_fast_is_found_in_a_short_recording() -> None:
+    pace = Pace(6 * RATE)
+    for n in range(1, 151):  # asked for 5 seconds at 6 million, and got them in 3 at 10 million
+        pace.add(RATE // 5, at=n / 50)
+    with pytest.raises(SourceError, match=r"gives 10\.\d+ million samples a second, not 6\.00"):
+        pace.finish()
+
+
+@pytest.mark.parametrize("share", [0.6, 1.7])
+def test_another_rate_than_asked_for_is_an_error(share: float) -> None:
+    with pytest.raises(SourceError, match=f"gives {share:.2f} million samples a second, not 1.00"):
+        _paced(10, rate=share * RATE).finish()
 
 
 class Library:
@@ -90,6 +156,27 @@ def test_airspy_reports_what_the_driver_dropped(tmp_path: Path) -> None:
         100_000_000, RATE, 0.5, 14.0, tmp_path / "iq"
     )
     assert captured.dropped == 1234
+    assert captured.gaps == ((3 * BLOCK - round(SETTLE_S * RATE), 1234),)
+
+
+def test_airspy_counts_a_whole_block_that_finds_no_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Full(Writer):
+        """Has no room once, for the block of which only a part is still wanted."""
+
+        refused = False
+
+        def full(self) -> bool:
+            refuse = not self.refused and RATE // 2 - self._given // 4 < BLOCK
+            self.refused = self.refused or refuse
+            return refuse
+
+    monkeypatch.setattr("airsweeper.sources.airspy.Writer", Full)
+    captured = Airspy(library=Library()).capture(100_000_000, RATE, 0.5, 14.0, tmp_path / "iq")
+    numbers = np.fromfile(tmp_path / "iq", np.uint32)
+    assert captured.dropped == numbers[-1] - numbers[0] + 1 - numbers.size == BLOCK
+    assert captured.gaps[0][1] == BLOCK
 
 
 def test_airspy_offers_its_best_rate_first() -> None:
@@ -174,3 +261,97 @@ def test_rtlsdr_with_no_samples_is_an_error(
     _program(tmp_path, monkeypatch, good=False)
     with pytest.raises(SourceError, match="no samples"):
         RtlSdr().capture(433_000_000, 2_048_000, 0.1, 28.0, tmp_path / "iq")
+
+
+RADIO = """#!/usr/bin/env python3
+# A radio that samples by the clock and holds QUEUE_S of samples. When it cannot hand them over it loses the rest.
+# Each sample holds its own number, in steps of 50.
+import array, sys, time
+arguments = sys.argv[1:]
+rate = int(arguments[arguments.index("-s") + 1])
+count = int(arguments[arguments.index("-n") + 1])
+sent = at = 0
+began = time.monotonic()
+pauses = PAUSES
+while sent < count:
+    if pauses and sent >= pauses[0][0] * rate:
+        time.sleep(pauses.pop(0)[1])
+    made = int((time.monotonic() - began) * rate)
+    at = max(at, made - int(QUEUE_S * rate))
+    size = min(rate // 50, count - sent)
+    if made - at < size:
+        time.sleep(0.005)
+        continue
+    numbers = array.array("H", ((n // 50) % 65536 for n in range(at, at + size)))
+    sys.stdout.buffer.write(numbers.tobytes())
+    sys.stdout.buffer.flush()
+    at += size
+    sent += size
+"""
+SLOW = 250_000
+
+
+def _radio(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_s: float,
+    pauses: list[tuple[float, float]],
+) -> None:
+    path = folder / "rtl_sdr"
+    path.write_text(RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses)))
+    path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder), prepend=":")
+
+
+def _jumps(data: bytes) -> list[tuple[int, int]]:
+    """Where samples are missing from a file, and how many, both to within 50."""
+    steps = np.diff(np.frombuffer(data, "<u2").astype(np.int32)) % 65_536
+    return [(int(at) + 1, 50 * int(steps[at] - 1)) for at in np.flatnonzero(steps > 1)]
+
+
+def test_rtlsdr_reports_samples_that_never_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=0.1, pauses=[(1.0, 0.5)])
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    lost = sum(count for _, count in _jumps((tmp_path / "iq").read_bytes()))
+    assert captured.samples == 3 * SLOW  # the file looks whole
+    assert lost > 0.3 * SLOW
+    assert captured.dropped is not None
+    assert abs(captured.dropped - lost) < 0.05 * SLOW
+    ((place, _),) = _jumps((tmp_path / "iq").read_bytes())
+    assert any(abs(at - place) < 0.15 * SLOW for at, _ in captured.gaps)
+
+
+@pytest.mark.parametrize(
+    "pauses", [[(1.0, 0.5)], [(2.7, 0.9)]], ids=["in the middle", "before the last samples"]
+)
+def test_rtlsdr_samples_that_come_late_are_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pauses: list[tuple[float, float]]
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=60.0, pauses=pauses)
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    assert not _jumps((tmp_path / "iq").read_bytes())
+    assert captured.dropped == 0
+
+
+def test_rtlsdr_loses_nothing_while_the_disk_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=0.5, pauses=[])
+    os.mkfifo(tmp_path / "iq")
+    kept = bytearray()
+
+    def disk() -> None:
+        with (tmp_path / "iq").open("rb") as pipe:
+            kept.extend(pipe.read(SLOW))
+            time.sleep(1.5)
+            kept.extend(pipe.read())
+
+    reader = threading.Thread(target=disk)
+    reader.start()
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    reader.join()
+    assert len(kept) == 2 * 3 * SLOW
+    assert not _jumps(bytes(kept))
+    assert captured.dropped == 0

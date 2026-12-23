@@ -142,6 +142,8 @@ def _check(config: Config) -> None:
     for radio in config.radios:
         if not radio.label.replace("-", "").isalnum():
             raise ConfigError(f"radio label {radio.label!r}: use letters, digits and hyphens")
+        if radio.rate_hz < 0:
+            raise ConfigError(f"radio {radio.label}: rate_hz cannot be less than 0")
         _check_gain(radio.gain, {"auto"})
     for plan in config.passes:
         if plan.seconds <= 0 or plan.visits < 1:

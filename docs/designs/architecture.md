@@ -22,6 +22,10 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
     tuning.
+*   **Lost samples.** A steady clock checks every driver, and Airspy's own count is used as well. Only a delay that never
+    goes away again counts as loss, so nothing is said about the last second. The metadata holds the total and each known
+    place, and the page shows them. A rate that is more than 10% off is an error. A radio may be asked for a rate that it
+    does not list. Samples wait in memory for a slow disk, which does not help against losses inside the driver.
 *   **More modules.** `examine.py` runs the detectors over one recording, `storage.py` watches the disk, `maintain.py` holds
     import, cut, export and reanalyse, `merge.py` joins observations into signals, `report.py` lists the detectors,
     `trial.py` is shared by the tests and the benchmark, `demo.py` runs the demo, and `reference.py` handles the register.
@@ -264,7 +268,7 @@ having gaps.
 | Source | How it reads the radio | Why | Proof planned for version 1 |
 | --- | --- | --- | --- |
 | Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | a real R2 |
-| RTL-SDR | `rtl_sdr` as a subprocess; drops are "unknown", only the timing check applies | librtlsdr is GPL, so it stays outside our process | none on hardware: marked experimental |
+| RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | none on hardware: marked experimental |
 | File | any SigMF recording | import, and re-running old data | tests in CI |
 | Synthetic | the generators in this repository | demo, tests, benchmark | tests in CI |
 
@@ -677,8 +681,8 @@ Dependencies that Debian does not package are left out of version 1.
 
 ## Non-Functional Requirements
 
-*   **Memory**: a record process stays under 200 MB because samples go straight to disk. The prepare child is limited to
-    1 GB and each examine child to 2 GB by default (`analysis.memory_mb`), and they size their blocks and channel
+*   **Memory**: a record process stays under 200 MB while the disk keeps up, and holds up to 512 MB more when it does not. The
+    prepare child is limited to 1 GB and each examine child to 2 GB by default (`analysis.memory_mb`), and they size their blocks and channel
     batches to fit. With one of each, the whole program needs about 4 GB.
 *   **Speed**: a trial of the survey transform in numpy, on one core of an arm64 cloud server, took about 0.4 seconds
     per second of 10 MS/s samples and 0.04 at 2.4 MS/s. zstd took under 0.04. Targets on one core, per second recorded:
@@ -818,7 +822,7 @@ class Generator(Protocol):
 @dataclass(frozen=True)
 class RadioInfo: driver: str; low_hz: int; high_hz: int; rates: tuple[int, ...]; usable: float; gains: tuple[float, ...]; format: str
 @dataclass(frozen=True)
-class Capture: samples: int; dropped: int | None; start: datetime; elapsed: float
+class Capture: samples: int; dropped: int | None; start: datetime; elapsed: float; gaps: tuple[tuple[int, int], ...]   # place in the file, samples missing there
 class Source(Protocol):
     def describe(self) -> RadioInfo: ...
     def capture(self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path) -> Capture: ...
@@ -925,7 +929,7 @@ source = "Ofcom IR 2009"
 
 A recording is named `<UTC start as YYYYMMDDTHHMMSSmmmZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
 SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
-`airsweeper:dropped`, `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
+`airsweeper:dropped`, `airsweeper:gaps` (place in the file and samples missing there), `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
 `airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte
 offsets. `spectra/<name>.npz` holds `freqs`, `mean_db`, `floor_db`, `max_db` and `waterfall_db` as half-dB `uint8`, and
 the survey version.
@@ -977,7 +981,7 @@ unknown id and 409 while another cut runs.
 | `/api/bands` | `low`, `high` | the pack's bands, allocations and channel names |
 | `/api/slices` | | per centre and radio: visits, seconds, floor, gain, clipping, not examined, detectors turned off |
 | `/api/spectrum` | `low`, `high`, `points` (2,000) | frequency, highest and mean level over the floor, by radio |
-| `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64 |
+| `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64, and the gaps in seconds |
 | `/api/detectors` | | per type: label, detector, available, experimental, tested, benchmark numbers |
 | `/api/cut` | `recording`, `low`, `high`, `start`, `seconds` | a tar with a SigMF pair, 100 MB at most |
 

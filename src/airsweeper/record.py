@@ -175,7 +175,8 @@ class Recorder:
                 best = (got, path)
             else:
                 path.unlink(missing_ok=True)
-            slow = got.elapsed > 1.02 * seconds + 0.5
+            # time alone proves nothing: the last samples can come late without any loss
+            slow = got.dropped is None and got.elapsed > 1.02 * seconds + 0.5
             if got.samples >= 0.99 * wanted and not got.dropped and not slow:
                 break
         assert best is not None
@@ -197,6 +198,7 @@ class Recorder:
             usable_hz=item.usable_hz,
             gain=gain,
             dropped=got.dropped,
+            gaps=got.gaps,
             pass_name=plan.name,
             visit=visit,
             part=part,

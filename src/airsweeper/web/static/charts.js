@@ -237,6 +237,8 @@ export function waterfall(host, data, marks = []) {
     const w = across - left - 4;
     pen.imageSmoothingEnabled = false;
     pen.drawImage(small, left, top, w, high);
+    pen.fillStyle = css("--warn");
+    for (const [at] of data.gaps) pen.fillRect(left, top + Math.min(high - 1, (at / data.seconds) * high), w, 1);
     pen.fillStyle = css("--ink-2");
     pen.textBaseline = "top"; pen.textAlign = "center";
     const [ticks, step] = steps(data.low / 1e6, data.high / 1e6, w / 100);

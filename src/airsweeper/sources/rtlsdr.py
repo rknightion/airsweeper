@@ -1,7 +1,7 @@
 """RTL-SDR, through the rtl_sdr program.
 
 librtlsdr is under the GPL, so it stays in a process of its own. rtl_sdr does not say how many samples the USB link
-lost, so only the time that a capture took can hint at it. Written from its documentation; not yet tried on a radio.
+lost, so they are counted by the clock. Written from its documentation; not yet tried on a radio.
 """
 
 from __future__ import annotations
@@ -10,11 +10,12 @@ import re
 import select
 import subprocess
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from shutil import which
 
-from airsweeper.sources.base import SETTLE_S, Capture, RadioInfo, SourceError
+from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 
 PROGRAM = "rtl_sdr"
 PATIENCE_S = 15.0
@@ -76,9 +77,15 @@ class RtlSdr:
         limit = time.monotonic() + 1.5 * seconds + PATIENCE_S
         left = 2 * wanted
         first = None
+        pace = Pace(rate_hz)
         try:
-            with path.open("wb") as out:
+            with path.open("wb") as out, closing(Writer(out)) as writer:
                 while left > 0 and (patience := limit - time.monotonic()) > 0:
+                    if writer.problem:
+                        break
+                    if writer.full():
+                        time.sleep(0.01)  # the radio then loses samples, which the clock shows
+                        continue
                     # the program can live on without giving samples, and a plain read would then wait for ever
                     if not select.select([process.stdout], [], [], patience)[0]:
                         break
@@ -92,16 +99,22 @@ class RtlSdr:
                     if not data:
                         continue
                     first = first or time.time()
-                    left -= out.write(data[:left])
+                    data = data[:left]
+                    writer.put(data)
+                    left -= len(data)
+                    pace.add(len(data) // 2)
             elapsed = time.time() - first if first else 0.0
         finally:
             process.kill()
             process.stdout.close()
             process.wait()
+        if writer.problem:
+            raise writer.problem
         if first is None:
             raise SourceError("rtl_sdr gave no samples; is another program using the radio?")
         start = datetime.fromtimestamp(first, UTC)
-        return Capture((2 * wanted - left) // 2, None, start, elapsed)
+        dropped, gaps = pace.finish()
+        return Capture((2 * wanted - left) // 2, dropped, start, elapsed, gaps)
 
     def close(self) -> None:
         pass
