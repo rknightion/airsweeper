@@ -101,6 +101,19 @@ def test_a_network_named_by_its_settings_stands_in_for_its_parent(catalogue: Cat
     assert [r["type"] for r in types] == ["lora", "meshcore"]
 
 
+def test_a_name_by_settings_replaces_only_the_measured_type_that_won(catalogue: Catalogue) -> None:
+    kinds = [("meshtastic", M)] * 10 + [("lora", M), ("lorawan", Certainty.LIKELY)]
+    for number, (kind, certainty) in enumerate(kinds):
+        item = heard(868_100_000, kind, 125_000, certainty)
+        catalogue.store(recording(catalogue, number), analysed(item))
+    main = "SELECT type, certainty FROM signal"
+    assert [tuple(r) for r in catalogue.rows(main)] == [("meshtastic", M)]
+    # once plain LoRa has been heard most often, its own network takes its place
+    for number in range(20, 31):
+        catalogue.store(recording(catalogue, number), analysed(heard(868_100_000, "lora", 125_000)))
+    assert [tuple(r) for r in catalogue.rows(main)] == [("lorawan", Certainty.LIKELY)]
+
+
 def test_order_does_not_matter(tmp_path: Path) -> None:
     items = {
         1: heard(446_000_000, "nfm-voice"),

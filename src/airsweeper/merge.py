@@ -126,12 +126,13 @@ def _types(group: _Group, taxonomy: Taxonomy) -> list[tuple[str, int, int, str]]
     exact = {k: v for k, v in seen.items() if taxonomy[k].settings and taxonomy[k].parent in better}
     chosen = better | exact or seen
 
-    def order(item: tuple[str, int, int, str]) -> tuple[int, bool, int, str]:
-        parent = taxonomy[item[0]].parent if item[0] in exact else None
-        rank = better[parent][0] if parent else item[1]
-        return (-rank, parent is None, -item[2], item[0])
-
-    return sorted(((k, c, len(v), last) for k, (c, v, last) in chosen.items()), key=order)
+    ranked = sorted(
+        ((k, c, len(v), last) for k, (c, v, last) in chosen.items()),
+        key=lambda item: (-item[1], -item[2], item[0]),
+    )
+    # only the type that won gives its place to its own more exact name
+    winner = ranked[0][0] if ranked else None
+    return sorted(ranked, key=lambda x: x[0] not in exact or taxonomy[x[0]].parent != winner)
 
 
 def recompute(db: sqlite3.Connection) -> None:
