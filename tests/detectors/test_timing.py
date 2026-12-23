@@ -56,6 +56,7 @@ def test_a_hopper_with_weak_channels_is_measured_whole() -> None:
     assert heard[turn:] + heard[:turn] == order
     assert whole.candidate.low_hz < CENTRE - 575_000
     assert whole.candidate.high_hz > CENTRE + 575_000
+    assert whole.candidate.origin == "fold"
 
 
 def test_short_bursts_in_long_slots_do_not_shorten_the_slot() -> None:

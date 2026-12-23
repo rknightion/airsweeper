@@ -99,7 +99,11 @@ class Examiner:
                     continue
                 if target.id < 0:
                     if target not in numbered:
-                        numbered[target] = replace(target, id=len(found), origin="detector")
+                        numbered[target] = replace(
+                            target,
+                            id=len(found),
+                            origin="fold" if target.origin == "fold" else "detector",
+                        )
                         found.append(numbered[target])
                     target = numbered[target]
                 findings.setdefault(target.id, []).append(finding)

@@ -47,6 +47,7 @@ class Example:
 - **Never look at the band plan.** A detector must find a signal where nobody expects it.
 - **Facts are measurements.** Only those declared in `facts` are kept. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
 - **A type that only says when a signal is on air** gets `timing = true` in its types file. Any other type is then a better name.
+- **Say what a name rests on.** Each type has `told_by` in its types file, one of the words in `NAMED_BY` in `model.py`, such as `marker` or `rate`. The page shows it. When a checksum passes, the page says that instead.
 - **A type told from its parent only by its settings**, such as a network on LoRa, gets `settings = true` and is **likely**. Report the parent as well. The page then shows the network, as likely.
 - **Never log.**
 - **A program that fails is an error**, never "nothing heard". `context.run_tool` sees to that.

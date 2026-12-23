@@ -1,19 +1,23 @@
 [centre-spike]
 label = "Receiver artefact: centre spike"
 kind = "artefact"
+told_by = "place"
 description = "A line at the exact centre of the recording, made by the receiver itself."
 
 [image]
 label = "Receiver artefact: mirror image"
 kind = "artefact"
+told_by = "place"
 description = "A weak copy of a strong signal on the other side of the centre, made by the receiver itself."
 
 [overload]
 label = "Receiver artefact: overload"
 kind = "artefact"
+told_by = "place"
 description = "The receiver was driven too hard, so parts of this slice may not be real."
 
 [spill]
 label = "Edge of a strong neighbour"
 kind = "artefact"
+told_by = "place"
 description = "Weak power beside a signal at least 30 dB stronger that is on air at the same time. It comes from that transmitter or from the receiver, and is not a signal of its own."

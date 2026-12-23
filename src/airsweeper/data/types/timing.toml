@@ -1,6 +1,7 @@
 [hopping]
 label = "Frequency hopper"
 kind = "signal"
+told_by = "timing"
 general = true
 parent = "data"
 description = "One transmitter, or a network of them, that jumps from channel to channel on a shared clock. Every channel it was heard on is listed here as one signal."
@@ -8,6 +9,7 @@ description = "One transmitter, or a network of them, that jumps from channel to
 [repeating]
 label = "Regularly repeating bursts"
 kind = "signal"
+told_by = "timing"
 general = true
 timing = true
 description = "Short bursts at a fixed interval, as meters, sensors and beacons send them. The timing is certain, but the kind of device was not recognised."

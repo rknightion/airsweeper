@@ -16,7 +16,13 @@ from airsweeper.model import Candidate, Finding, Measurements
 from airsweeper.naming import Named
 from airsweeper.sigmf import Meta
 
-SCHEMA = 1
+SCHEMA = 2
+CHANGES = {  # what brings a catalogue to each version from the one before
+    2: (
+        "ALTER TABLE observation ADD COLUMN found TEXT",
+        "ALTER TABLE observation ADD COLUMN basis TEXT",
+    ),
+}
 ATTEMPTS = 3
 
 
@@ -84,6 +90,13 @@ class Catalogue:
                         if statement.strip():
                             self.db.execute(statement)
                     self.db.execute(f"PRAGMA user_version={SCHEMA}")
+        elif version < SCHEMA:
+            with self.transaction():  # another process may have done it by now
+                version = self.db.execute("PRAGMA user_version").fetchone()[0]
+                for number in range(version + 1, SCHEMA + 1):
+                    for statement in CHANGES[number]:
+                        self.db.execute(statement)
+                self.db.execute(f"PRAGMA user_version={SCHEMA}")
 
     @contextmanager
     def transaction(self) -> Generator[None]:
@@ -266,7 +279,7 @@ class Catalogue:
         done = self.db.execute(
             "INSERT INTO observation(recording, low_hz, high_hz, centre_hz, snr_db, peak_db, duty,"
             " bursts, type, certainty, disputed, hint, examined, inside, capped, measurements,"
-            " teeth, spans) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " teeth, spans, found, basis) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 recording,
                 c.low_hz,
@@ -286,6 +299,8 @@ class Catalogue:
                 to_json(item.measurements) if item.measurements else None,
                 json.dumps(c.teeth) if c.teeth else None,
                 json.dumps(spans),
+                c.origin,
+                named.basis,
             ),
         )
         for finding in item.findings:

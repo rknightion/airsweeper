@@ -1,6 +1,7 @@
 [sensor-weather]
 label = "Weather sensor"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A thermometer, rain gauge or wind sensor that reports to a display in a house nearby."
 widths_hz = [1000, 300000]
@@ -9,6 +10,7 @@ waveform = ["on_off", "constant_envelope"]
 [sensor-tyre]
 label = "Tyre pressure sensor"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A sensor inside a car tyre that reports pressure and temperature to the car."
 widths_hz = [3000, 300000]
@@ -17,6 +19,7 @@ waveform = ["on_off", "constant_envelope"]
 [sensor-remote]
 label = "Remote control"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A key fob, doorbell, light switch or gate opener, heard while somebody presses it."
 widths_hz = [1000, 300000]
@@ -25,6 +28,7 @@ waveform = ["on_off", "constant_envelope"]
 [sensor-meter]
 label = "Utility meter"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A meter or monitor for electricity, gas, water or heating oil that reports its reading."
 widths_hz = [3000, 400000]
@@ -33,6 +37,7 @@ waveform = ["on_off", "constant_envelope"]
 [sensor-alarm]
 label = "Alarm sensor"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A door contact, motion detector, smoke alarm or leak detector of a security system."
 widths_hz = [1000, 300000]
@@ -41,6 +46,7 @@ waveform = ["on_off", "constant_envelope"]
 [sensor-other]
 label = "Other sensor"
 kind = "signal"
+told_by = "decoder"
 parent = "short-range-device"
 description = "A known low-power device that is none of the other kinds, such as a kitchen thermometer or a thermostat."
 widths_hz = [1000, 300000]

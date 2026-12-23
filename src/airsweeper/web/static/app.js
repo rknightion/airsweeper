@@ -56,6 +56,10 @@ function table(head, rows, sort) {
   return el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, cells)), el("tbody", {}, body)));
 }
 
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+const methods = (labels) => Object.entries(labels).map(([id, text]) => [id, capital(text.replace(/^(a|an|the|its) /, ""))]);
+const joined = (items) => capital(items.map((m) => m.label).join("; ") || " ").trim();
+
 const facts = (pairs) => el("dl", { class: "facts" }, pairs.filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v))));
 
 const HEAD = [
@@ -73,7 +77,7 @@ const row = (s) => ({
 
 // Spectrum and list ------------------------------------------------------------------------------------------------
 
-const shown = { low: 0, high: 0, type: "", kind: "", certainty: "", sort: "frequency", limit: 200, radio: "", gaps: false };
+const shown = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", sort: "frequency", limit: 200, radio: "", gaps: false };
 
 async function overview(mine) {
   const [status, slices, types] = await Promise.all([get("status"), get("slices"), get("detectors")]);
@@ -102,8 +106,10 @@ async function overview(mine) {
     el("label", {}, "Type", choice("type", [["", "All types"], ["unknown", "Unknown"], ["weak", "Too weak to name"], ...heard.map((t) => [t.id, t.label])])),
     el("label", {}, "Show", choice("kind", [["", "Everything"], ["signal", "Signals"], ["interference", "Interference"], ["artefact", "Receiver artefacts"]])),
     el("label", {}, "At least", choice("certainty", [["", "Any certainty"], ["likely", "Likely"], ["measured", "Measured"], ["decoded", "Decoded"]])),
+    el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
+    el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
     radios.length > 1 ? el("label", {}, "Radio", choice("radio", radios.map((r) => [r, r]))) : null,
-    el("button", { onclick: () => { Object.assign(shown, { low: 0, high: 0, type: "", kind: "", certainty: "", limit: 200 }); route(); } }, "Show everything"));
+    el("button", { onclick: () => { Object.assign(shown, { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200 }); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, chart,
@@ -194,7 +200,7 @@ async function signal(mine, id) {
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
     o.examined ? null : el("p", { class: "warning" }, "There was not enough time to examine this one."),
-    facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ...measured(o.measurements)]),
+    facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ["Found by", o.found_by && capital(o.found_by)], ["Named by", o.named_by && capital(o.named_by)], ...measured(o.measurements)]),
     o.evidence.length ? table([["Detector"], ["Says"], ["Certainty"], ["Score", { num: true }], ["Facts"]], o.evidence.map((e) => ({ cells: [
       e.detector, e.error ? `problem: ${e.error}` : e.type?.label || "", e.certainty ? level(e.certainty) : "", e.score === null ? "" : e.score.toFixed(2),
       Object.entries(e.facts).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", ")] }))) : el("p", { class: "quiet" }, "No detector recognised anything here."),
@@ -203,7 +209,7 @@ async function signal(mine, id) {
   const users = s.possible_users || [];
   view.replaceChildren(...[
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
-      facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
+      facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
         ["Also heard as", s.also.map((a) => `${a.type.label} (${a.certainty}, ${a.visits}x)`).join(", ")], ["Group", s.group && el("a", { href: `#/unknown/${s.group}` }, "Signals like this one")]])),
     el("section", { class: "panel" }, el("h2", {}, "Waterfall"), picture),
     users.length ? el("section", { class: "panel" }, el("h2", {}, "Who might this be?"), el("p", { class: "quiet" }, `From the public licence register for this frequency, as of ${s.register_date}. A match by frequency proves nothing: many users share a channel.`),

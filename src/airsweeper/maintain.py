@@ -16,9 +16,18 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import signal
 
-from airsweeper import packs
+from airsweeper import __version__, packs
 from airsweeper.catalogue import Catalogue
-from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
+from airsweeper.model import (
+    FOUND_BY,
+    NAMED_BY,
+    Candidate,
+    Certainty,
+    Evidence,
+    Finding,
+    Measurements,
+    Span,
+)
 from airsweeper.naming import from_findings
 from airsweeper.sigmf import Meta, Reader, RecordingError, meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
@@ -90,6 +99,35 @@ class _MixDown:
         return iq[at - begin : at - begin + count : self.step]
 
 
+def annotations(catalogue: Catalogue, recording: str, made: Meta) -> list[dict[str, Any]]:
+    """What was found in the part of a recording that a file holds, as SigMF annotations, one for each signal."""
+    taxonomy, half = load(), made.rate_hz // 2
+    out = []
+    for row in catalogue.rows(
+        "SELECT o.* FROM observation o JOIN recording r ON r.id = o.recording WHERE r.name = ?"
+        " AND o.inside = 0 AND o.high_hz > ? AND o.low_hz < ? ORDER BY o.centre_hz",
+        (recording, made.centre_hz - half, made.centre_hz + half),
+    ):
+        known = row["type"] in taxonomy
+        parts = [Certainty(row["certainty"]).name.lower()]
+        if row["found"] in FOUND_BY:
+            parts.append(f"found by {FOUND_BY[row['found']]}")
+        if row["basis"] in NAMED_BY:
+            parts.append(f"named by {NAMED_BY[row['basis']]}")
+        out.append(
+            {
+                "core:sample_start": 0,
+                "core:sample_count": made.samples,
+                "core:freq_lower_edge": row["low_hz"],
+                "core:freq_upper_edge": row["high_hz"],
+                "core:label": taxonomy[row["type"]].label if known else row["type"] or "Unknown",
+                "core:comment": "; ".join(parts),
+                "core:generator": f"airsweeper {__version__}",
+            }
+        )
+    return out
+
+
 def cut(
     folder: Folder,
     meta: Meta,
@@ -98,8 +136,9 @@ def cut(
     out: Path,
     start: float = 0.0,
     seconds: float | None = None,
+    catalogue: Catalogue | None = None,
 ) -> Meta:
-    """Write part of a recording's spectrum as a small SigMF pair in 32-bit floats."""
+    """Write part of a recording's spectrum as a small SigMF pair in 32-bit floats, with what was found there."""
     if low_hz >= high_hz:
         raise ValueError("the range must run from low to high")
     # only what was sampled: anything beyond would show a signal from the other edge
@@ -145,7 +184,7 @@ def cut(
                 handle.write(piece.astype(np.complex64).tobytes())
                 written += piece.size
     made = replace(made, samples=written)
-    write_meta(out, made)
+    write_meta(out, made, annotations(catalogue, meta.name, made) if catalogue else ())
     return made
 
 
@@ -221,14 +260,15 @@ def rename(catalogue: Catalogue, country: str) -> int:
             measured = Measurements(**raw) if raw else None
             named = from_findings(candidate, measured, findings, plan, taxonomy)
             catalogue.db.execute(
-                "UPDATE observation SET type = ?, certainty = ?, disputed = ?, hint = ?, capped = ?"
-                " WHERE id = ?",
+                "UPDATE observation SET type = ?, certainty = ?, disputed = ?, hint = ?, capped = ?,"
+                " basis = ? WHERE id = ?",
                 (
                     named.type,
                     int(named.certainty),
                     int(named.disputed),
                     named.hint,
                     int(named.capped),
+                    named.basis,
                     row["id"],
                 ),
             )

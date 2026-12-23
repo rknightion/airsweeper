@@ -1,6 +1,7 @@
 [am-voice]
 label = "AM voice"
 kind = "signal"
+told_by = "shape"
 parent = "analogue-voice"
 description = "Speech on an amplitude-modulated carrier, as aircraft use."
 widths_hz = [3000, 10000]
@@ -9,6 +10,7 @@ waveform = ["carrier", "sidebands"]
 [nfm-voice]
 label = "Narrow FM voice"
 kind = "signal"
+told_by = "shape"
 parent = "analogue-voice"
 description = "Speech on narrow FM, as used by walkie-talkies, business radio, boats and radio amateurs."
 widths_hz = [4000, 22000]
@@ -17,6 +19,7 @@ waveform = ["constant_envelope"]
 [ssb-voice]
 label = "Single-sideband voice"
 kind = "signal"
+told_by = "shape"
 parent = "analogue-voice"
 description = "Speech with the carrier and one sideband removed, used by radio amateurs and on short wave."
 widths_hz = [1500, 3500]

@@ -22,8 +22,10 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.maintain import cut
+from airsweeper.model import FOUND_BY, NAMED_BY
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.web.queries import LEVELS, SORTS, NotFound, Queries, meta_row
@@ -140,6 +142,8 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             certainty=_word(r, "certainty", LEVELS),
             kind=_word(r, "kind", ("signal", "interference", "artefact")),
             group=int(_number(r, "group")),
+            found=_word(r, "found", tuple(FOUND_BY)),
+            basis=_word(r, "basis", tuple(NAMED_BY)),
             sort=_word(r, "sort", tuple(SORTS)) or "frequency",
             limit=int(_number(r, "limit", 500, 5000)),
             offset=int(_number(r, "offset")),
@@ -194,7 +198,11 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             return JSONResponse({"error": "another cut is being made; try again soon"}, 409)
         work = Path(tempfile.mkdtemp(prefix="airsweeper-cut-"))
         try:
-            made = cut(folder, meta, low, high, work, start, seconds)
+            catalogue = Catalogue(folder.catalogue, readonly=True)
+            try:
+                made = cut(folder, meta, low, high, work, start, seconds, catalogue)
+            finally:
+                catalogue.close()
             packed = work / f"{made.name}.tar"
             with tarfile.open(packed, "w") as tar:
                 for path in (work / made.file, meta_path(work, made.name)):

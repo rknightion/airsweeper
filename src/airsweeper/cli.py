@@ -343,31 +343,45 @@ class App:
 
         args = self.args
         count = 0
+        catalogue = self.catalogue()
         for meta in covering(self.folder, args.low, args.high):
             try:
                 made = cut(
-                    self.folder, meta, args.low, args.high, args.out, args.start, args.seconds
+                    self.folder,
+                    meta,
+                    args.low,
+                    args.high,
+                    args.out,
+                    args.start,
+                    args.seconds,
+                    catalogue,
                 )
             except ValueError as error:
                 print(f"{meta.name}: {error}", file=sys.stderr)
                 continue
             print(f"wrote {made.file}: {made.seconds:.1f} s at {made.rate_hz} samples a second")
             count += 1
+        catalogue.close()
         if not count:
             raise Failure(UNRECORDED)
         return OK
 
     def export(self) -> int:
+        from airsweeper.maintain import annotations
         from airsweeper.sigmf import Reader, RecordingError, export_pair, meta_path, read_meta
 
         path = meta_path(self.folder.recordings, self.args.recording)
         if path.parent != self.folder.recordings or not path.exists():
             raise Failure(UNRECORDED)
+        catalogue = self.catalogue()
         with Reader(self.folder.recordings, read_meta(path)) as reader:
             try:
-                made = export_pair(reader, self.args.out, self.args.recording)
+                heard = annotations(catalogue, self.args.recording, reader.meta)
+                made = export_pair(reader, self.args.out, self.args.recording, heard)
             except RecordingError as error:
                 raise Failure(str(error)) from error
+            finally:
+                catalogue.close()
         print(f"wrote {made.file}")
         return OK
 

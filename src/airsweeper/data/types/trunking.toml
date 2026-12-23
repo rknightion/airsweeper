@@ -3,6 +3,7 @@
 [dmr-tier3]
 label = "DMR tier III control channel"
 kind = "signal"
+told_by = "marker"
 parent = "trunking"
 description = "The channel that hands out calls in a large DMR radio system."
 widths_hz = [5000, 13000]
@@ -11,6 +12,7 @@ waveform = ["constant_envelope"]
 [p25-control]
 label = "P25 control channel"
 kind = "signal"
+told_by = "marker"
 parent = "trunking"
 description = "The channel that hands out calls in a P25 public safety radio system."
 widths_hz = [5500, 13500]
@@ -19,6 +21,7 @@ waveform = ["constant_envelope"]
 [mpt1327]
 label = "MPT 1327 control channel"
 kind = "signal"
+told_by = "marker"
 parent = "trunking"
 description = "The channel that hands out calls in an older analogue radio system, heard as a steady warble."
 widths_hz = [3500, 13000]
@@ -27,6 +30,7 @@ waveform = ["constant_envelope"]
 [edacs]
 label = "EDACS control channel"
 kind = "signal"
+told_by = "marker"
 parent = "trunking"
 description = "The channel that hands out calls in an EDACS radio system, used mostly in North America."
 widths_hz = [6000, 17000]
@@ -35,6 +39,7 @@ waveform = ["constant_envelope"]
 [smartnet]
 label = "SmartNet control channel"
 kind = "signal"
+told_by = "marker"
 parent = "trunking"
 description = "The channel that hands out calls in an older Motorola radio system."
 widths_hz = [4000, 13000]
