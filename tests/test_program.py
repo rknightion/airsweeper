@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import signal
 from dataclasses import replace
@@ -19,7 +20,7 @@ from airsweeper.cli import main
 from airsweeper.config import Config, PassPlan, Radio, Storage
 from airsweeper.plan import needs, parts, slices
 from airsweeper.record import Recorder
-from airsweeper.sigmf import Reader, export_pair, meta_path, read_meta
+from airsweeper.sigmf import Meta, Reader, export_pair, meta_path, read_meta
 from airsweeper.sources.base import Capture, RadioInfo, SourceError
 from airsweeper.storage import Folder, lacks_room, survey_path
 from airsweeper.supervise import Supervisor
@@ -458,6 +459,46 @@ def test_a_later_cut_says_when_it_starts(data: Folder, tmp_path: Path) -> None:
     moved = datetime.fromisoformat(made.start) - datetime.fromisoformat(meta.start)
     assert moved.total_seconds() == pytest.approx(0.75, abs=0.001)
     assert read_meta(meta_path(tmp_path / "out", made.name)).start == made.start
+
+
+def _notes(path: Path) -> list[tuple[int, int]]:
+    held = json.loads(path.read_text("utf-8"))["annotations"]
+    return [(n["core:sample_start"], n["core:sample_count"]) for n in held]
+
+
+def test_a_cut_notes_only_the_times_on_air_that_it_holds(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "data")
+    folder.make()
+    burst = generators()["nfm-voice"]
+    placed = [Placement(burst, 433_200_000, 25.0, at, 0.5) for at in (0.5, 2.0)]
+    make(folder.recordings, placed, 3.0)[1].close()
+    finish(folder)
+    meta = read_meta(meta_path(folder.recordings, "scene"))
+    catalogue = Catalogue(folder.catalogue, readonly=True)
+
+    def cut(start: float, seconds: float) -> tuple[Meta, list[tuple[int, int]]]:
+        out = tmp_path / f"out{start}"
+        made = maintain.cut(folder, meta, 433_190_000, 433_210_000, out, start, seconds, catalogue)
+        return made, _notes(meta_path(out, made.name))
+
+    # nothing was sent between the two bursts
+    assert cut(1.2, 0.6)[1] == []
+    # from the middle of the first burst to the middle of the second
+    made, notes = cut(0.75, 1.5)
+    slack = 0.11 * made.rate_hz  # a row of the waterfall
+    assert np.ravel(notes) == pytest.approx(
+        np.array([0, 0.25, 1.25, 0.25]) * made.rate_hz, abs=slack
+    )
+    assert all(first + count <= made.samples for first, count in notes)
+    # the whole recording has both at their own places
+    with Reader(folder.recordings, meta) as reader:
+        heard = maintain.annotations(catalogue, "scene", meta)
+        export_pair(reader, tmp_path / "whole", "scene", heard)
+    catalogue.close()
+    notes = _notes(meta_path(tmp_path / "whole", "scene"))
+    assert np.ravel(notes) == pytest.approx(
+        np.array([0.5, 0.5, 2.0, 0.5]) * meta.rate_hz, abs=0.11 * meta.rate_hz
+    )
 
 
 def test_short_captures_within_a_second_are_all_kept(tmp_path: Path) -> None:

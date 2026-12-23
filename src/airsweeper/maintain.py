@@ -99,8 +99,10 @@ class _MixDown:
         return iq[at - begin : at - begin + count : self.step]
 
 
-def annotations(catalogue: Catalogue, recording: str, made: Meta) -> list[dict[str, Any]]:
-    """What was found in the part of a recording that a file holds, as SigMF annotations, one for each signal."""
+def annotations(
+    catalogue: Catalogue, recording: str, made: Meta, start: float = 0.0
+) -> list[dict[str, Any]]:
+    """What was found in a file made from a recording, from start seconds on: a SigMF annotation for each time on air."""
     taxonomy, half = load(), made.rate_hz // 2
     out = []
     for row in catalogue.rows(
@@ -114,18 +116,21 @@ def annotations(catalogue: Catalogue, recording: str, made: Meta) -> list[dict[s
             parts.append(f"found by {FOUND_BY[row['found']]}")
         if row["basis"] in NAMED_BY:
             parts.append(f"named by {NAMED_BY[row['basis']]}")
-        out.append(
-            {
-                "core:sample_start": 0,
-                "core:sample_count": made.samples,
-                "core:freq_lower_edge": row["low_hz"],
-                "core:freq_upper_edge": row["high_hz"],
-                "core:label": taxonomy[row["type"]].label if known else row["type"] or "Unknown",
-                "core:comment": "; ".join(parts),
-                "core:generator": f"airsweeper {__version__}",
-            }
-        )
-    return out
+        what = {
+            "core:freq_lower_edge": row["low_hz"],
+            "core:freq_upper_edge": row["high_hz"],
+            "core:label": taxonomy[row["type"]].label if known else row["type"] or "Unknown",
+            "core:comment": "; ".join(parts),
+            "core:generator": f"airsweeper {__version__}",
+        }
+        # a signal so weak that only the average shows it has no times, and is taken as steady
+        for begin, stop in json.loads(row["spans"]) or [(start, start + made.seconds)]:
+            first = max(0, round((begin - start) * made.rate_hz))
+            last = min(made.samples, round((stop - start) * made.rate_hz))
+            if last > first:
+                place = {"core:sample_start": first, "core:sample_count": last - first}
+                out.append(place | what)
+    return sorted(out, key=lambda note: note["core:sample_start"])
 
 
 def cut(
@@ -184,7 +189,8 @@ def cut(
                 handle.write(piece.astype(np.complex64).tobytes())
                 written += piece.size
     made = replace(made, samples=written)
-    write_meta(out, made, annotations(catalogue, meta.name, made) if catalogue else ())
+    begun = first / meta.rate_hz
+    write_meta(out, made, annotations(catalogue, meta.name, made, begun) if catalogue else ())
     return made
 
 

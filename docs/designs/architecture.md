@@ -499,8 +499,8 @@ lists groups by size. A signal too wide for a channel gets a simpler signature f
 samples. Grouping only sorts; it never gives a name.
 
 The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file. It holds an
-annotation for each signal found there: its edges, name and certainty, how it was found and what its name rests on.
-`airsweeper export` does the same for a whole recording.
+annotation for each time on air of each signal found there: its edges, name and certainty, how it was found and what its
+name rests on. `airsweeper export` does the same for a whole recording.
 
 ### Storing samples
 
