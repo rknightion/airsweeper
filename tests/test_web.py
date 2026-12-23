@@ -20,6 +20,7 @@ from airsweeper.web import create_app
 from tests.helpers import record
 
 CONFIG = Config(storage=Storage(reserve_gb=0.001), web=Web(hosts=("radio.example",)))
+HERE = ("127.0.0.1", 50_000)
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +40,7 @@ def folder(tmp_path_factory: pytest.TempPathFactory) -> Folder:
 
 @pytest.fixture
 def client(folder: Folder) -> Iterator[TestClient]:
-    with TestClient(create_app(folder, CONFIG), base_url="http://localhost") as made:
+    with TestClient(create_app(folder, CONFIG), base_url="http://localhost", client=HERE) as made:
         yield made
 
 
@@ -123,6 +124,11 @@ def test_a_cut_is_a_sigmf_pair(client: TestClient) -> None:
 
 def test_a_cut_needs_the_same_machine_or_a_setting(folder: Folder, client: TestClient) -> None:
     assert client.get("/api/cut", params=CUT, headers={"host": "203.0.113.5"}).status_code == 403
+    # another computer that says it is this one
+    app, away = create_app(folder, CONFIG), ("203.0.113.9", 50_000)
+    with TestClient(app, base_url="http://localhost", client=away) as other:
+        assert other.get("/api/cut", params=CUT).status_code == 403
+        assert other.get("/api/status").status_code == 200
     shared = replace(CONFIG, web=Web(share_samples=True))
     with TestClient(create_app(folder, shared), base_url="http://203.0.113.5") as other:
         assert other.get("/api/cut", params=CUT).status_code == 200

@@ -18,7 +18,7 @@ from airsweeper.config import Config, PassPlan, Radio
 from airsweeper.plan import BACKLOG, BYTES, Slice, parts, slices
 from airsweeper.sigmf import DTYPES, FULL_SCALE, Meta, recording_name, sync_folder, write_meta
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
-from airsweeper.storage import Folder, lacks_room
+from airsweeper.storage import Folder, lacks_room, remove_oldest
 
 TRIES = 3
 GAIN_TEST_S = 0.4
@@ -132,6 +132,8 @@ class Recorder:
         paused = False
         while True:
             why = lacks_room(self.folder, self.config, wanted, paused)
+            if why and remove_oldest(self.folder, self.config, self.catalogue, wanted):
+                why = lacks_room(self.folder, self.config, wanted, paused)
             waiting = self.catalogue.count("ready", self.radio.label)
             if why is None and waiting >= BACKLOG and running(self.folder):
                 why = "waiting for earlier recordings to be compressed"

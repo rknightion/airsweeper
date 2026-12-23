@@ -25,7 +25,7 @@ time_factor = 10.0         # a recording may take this many times its own length
 listen = "127.0.0.1"       # the container sets this to every address
 port = 8080
 hosts = []                 # host names, besides IP addresses, that the page answers to
-share_samples = false      # true lets other computers download pieces of recordings
+share_samples = false      # true lets the page hand out pieces of recordings
 
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first
@@ -52,6 +52,8 @@ gain = "auto"              # leave out to use the setting of the radio
 ```
 
 When the disk reaches its limit, recording pauses. Nothing is deleted unless `delete_oldest` is on.
+
+**Downloads from the page.** By default only a browser on the same computer can download a piece of a recording. In a container, airsweeper cannot tell your browser from another computer, so it refuses every download there. Set `share_samples = true` if only you can reach the port, as with the `compose.yml` that comes with airsweeper, or use `airsweeper cut`.
 
 **8-bit samples.** Where the noise is high enough that 8 bits lose nothing that matters, a recording is stored in 8 bits, at less than half the size. The scale is stored with it. Set `lossless = true` to keep all 16 bits.
 

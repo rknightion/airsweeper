@@ -564,10 +564,10 @@ band and channel, groups of unknowns, and the detector list with test status.
 
 It has no login. The documentation publishes the port on 127.0.0.1 and explains how to open it to a home network. The
 `Host` header must be `localhost`, an IP address or a name listed in the configuration; this stops a hostile web site
-from reaching the page through the user's browser. Raw samples hold whatever was on air, so `/api/cut` answers only when
-the `Host` header is `localhost` or `127.0.0.1`, unless `[web] share_samples = true`. The client's address is not
-checked, because in Docker it is always the bridge. This is a guard against accidents, not a lock: someone on the
-network can forge the header, so the documentation says not to open the port to a network that is not trusted. A cut is
+from reaching the page through the user's browser. Raw samples hold whatever was on air, so `/api/cut` answers only a
+connection from the same machine, unless `[web] share_samples = true`. The address of the connection decides, because
+anyone can write any `Host` header. In Docker that address can be the bridge for everybody, so there a cut always needs
+the setting. The documentation says not to open the port to a network that is not trusted. A cut is
 limited to 100 MB, one at a time. The page does not show the configured location.
 
 ### Benchmark

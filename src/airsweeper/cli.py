@@ -151,9 +151,10 @@ class App:
 
     def everyone(self):
         """Every radio with what it can do."""
-        from airsweeper.sources import SourceError, open_source, radios
+        from airsweeper.sources import SourceError, open_source, radios, shared
 
-        found = []
+        if found := shared():
+            return found
         for radio in radios(self.config):
             try:
                 source = open_source(radio)
@@ -215,9 +216,11 @@ class App:
                 )
 
     def run(self) -> int:
+        from airsweeper.sources import share
         from airsweeper.supervise import Supervisor
 
         everyone = self.everyone()
+        share(everyone)
         self._say_plan(everyone)
         self.folder.make()
         keeper = Supervisor()

@@ -26,6 +26,9 @@ label = "synthetic"
 driver = "synthetic"
 gain = 0
 
+[web]
+share_samples = true  # nothing in them is real
+
 [[pass]]
 name = "demo"
 seconds = {seconds}

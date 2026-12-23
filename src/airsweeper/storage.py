@@ -72,10 +72,10 @@ def remove(folder: Folder, catalogue: Catalogue, recording: int) -> int:
     return row["bytes"]
 
 
-def remove_oldest(folder: Folder, config: Config, catalogue: Catalogue) -> int:
-    """Only when the user asked for it: make room by deleting the oldest analysed samples."""
+def remove_oldest(folder: Folder, config: Config, catalogue: Catalogue, wanted: float = 0) -> int:
+    """Only when the user asked for it: make room for wanted bytes by deleting the oldest analysed samples."""
     count = 0
-    while config.storage.delete_oldest and lacks_room(folder, config, paused=True):
+    while config.storage.delete_oldest and lacks_room(folder, config, wanted, paused=True):
         rows = catalogue.rows(
             "SELECT id FROM recording WHERE state = 'done' ORDER BY start LIMIT 1"
         )

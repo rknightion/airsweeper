@@ -32,7 +32,7 @@ Other countries draw the line elsewhere. In some, owning a receiver for certain 
 Recordings contain whatever was on air, messages included. Anyone who has the file can decode it with other programs. So:
 
 - Do not publish recordings, or attach them to an issue.
-- Other computers cannot download samples from the page unless you set `share_samples`.
+- The page gives samples to a browser on the same computer only, and in a container to nobody, unless you set `share_samples`. With it on, anyone who can open the page can download them.
 - Deleting is simple: see [free the disk](operations.md#free-the-disk).
 
 A sweep also says something about you: what is on air at your home, how strongly, and which devices you own. Think before you share a screenshot.

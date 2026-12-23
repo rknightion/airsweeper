@@ -59,6 +59,14 @@ def _is_address(name: str) -> bool:
     return True
 
 
+def _same_machine(request: Request) -> bool:
+    """Whether the connection itself is local. The Host header proves nothing: the other side writes it."""
+    peer = request.client.host if request.client else ""
+    if not _is_address(peer) or not ipaddress.ip_address(peer).is_loopback:
+        return False
+    return host_name(request.headers.get("host", "")) in LOCAL
+
+
 class Guard:
     """Refuses names that were not configured, which stops other web sites from reading the page."""
 
@@ -155,10 +163,10 @@ def create_app(folder: Folder, config: Config) -> Starlette:
         )
 
     def make_cut(request: Request) -> Response:
-        name = host_name(request.headers.get("host", ""))
-        if name not in LOCAL and not config.web.share_samples:
+        if not (config.web.share_samples or _same_machine(request)):
             refused = (
-                "samples are only given to a browser on the same machine; see [web] share_samples"
+                "samples are only given to a browser on the same machine, and a container cannot"
+                " tell which one that is; see share_samples under [web] in config.toml"
             )
             return JSONResponse({"error": refused}, 403)
         queries = Queries(folder, config)

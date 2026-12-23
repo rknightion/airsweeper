@@ -12,15 +12,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airsweeper import analyse, maintain, record, storage
+from airsweeper import analyse, maintain, record, sources, storage
 from airsweeper.analyse import Analyser, Busy
 from airsweeper.catalogue import Catalogue
+from airsweeper.cli import main
 from airsweeper.config import Config, PassPlan, Radio, Storage
 from airsweeper.plan import needs, parts, slices
 from airsweeper.record import Recorder
 from airsweeper.sigmf import Reader, export_pair, meta_path, read_meta
-from airsweeper.sources.base import Capture, RadioInfo
+from airsweeper.sources.base import Capture, RadioInfo, SourceError
 from airsweeper.storage import Folder, lacks_room
+from airsweeper.supervise import Supervisor
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
 from tests.helpers import record as make
@@ -146,6 +148,38 @@ def test_recording_pauses_at_the_reserve(tmp_path: Path) -> None:
     assert "limit" in (lacks_room(folder, limited, paused=True) or "")  # 5% more is needed to go on
 
 
+def test_run_asks_each_radio_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    held: list[str] = []
+
+    class Exclusive(Fake):
+        """Like an Airspy: only one process at a time can open it."""
+
+        def __init__(self, radio: Radio) -> None:
+            super().__init__()
+            if radio.label in held:
+                raise SourceError("the radio is busy")
+            self.label = radio.label
+            held.append(self.label)
+
+        def close(self) -> None:
+            held.remove(self.label)
+
+    monkeypatch.setenv("AIRSWEEPER_FOUND", "[]")  # put back afterwards
+    monkeypatch.setattr(sources, "open_source", Exclusive)
+    monkeypatch.setattr(Supervisor, "run", lambda _: 0)
+    (tmp_path / "config.toml").write_text(
+        "[storage]\nreserve_gb = 0.001\n"
+        '[[radio]]\nlabel = "one"\ndriver = "airspy"\nhigh_hz = 434000000\n'
+        '[[radio]]\nlabel = "two"\ndriver = "airspy"\nlow_hz = 434000000\n'
+        '[[pass]]\nname = "p"\nranges_mhz = [[433, 435.5]]\nseconds = 0.1\n'
+    )
+    assert main(["run", "--data", str(tmp_path)]) == 0
+    held.append("one")  # its recorder is at work
+    assert main(["record", "--radio", "two", "--data", str(tmp_path)]) == 0
+    names = [p.name for p in (tmp_path / "recordings").glob("*_two.sigmf-meta")]
+    assert names
+
+
 @pytest.fixture
 def data(tmp_path: Path) -> Folder:
     """A data folder with one plain recording of a carrier."""
@@ -166,6 +200,19 @@ def finish(folder: Folder) -> None:
     analyser = Analyser(folder, CONFIG)
     analyser.run(once=True)
     analyser.close()
+
+
+def test_the_oldest_makes_room_for_the_next(data: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(_: float) -> None:
+        raise AssertionError("it waits for room that nobody makes")
+
+    finish(data)
+    monkeypatch.setattr(record.time, "sleep", never)
+    capture = 0.2 * 2_400_000 * 4
+    room = Storage(reserve_gb=0.001, limit_gb=1.1 * capture / 1e9, delete_oldest=True)
+    plan = replace(PLAN, ranges_mhz=((433.0, 434.0),), visits=1)
+    recorder(data, Fake(), replace(CONFIG, storage=room)).run([plan])
+    assert sorted(row[0] for row in state(data)) == ["ready", "removed"]
 
 
 def test_analysis_compresses_and_names(data: Folder) -> None:

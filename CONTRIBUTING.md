@@ -12,7 +12,7 @@ facts is edited here; changes to the rest go to that repository.
 
 <!-- vended:repo-facts:begin -->
 `just setup` needs Git, [just](https://just.systems) and [uv](https://docs.astral.sh/uv/); uv fetches Python 3.15. Two detectors use the outside
-programs `rtl_433` and `multimon-ng`; without them those tests are skipped locally and run in CI. `just check` takes a minute or two. The detection
+program `rtl_433`; without it those tests are skipped locally and run in CI. `just check` takes three to ten minutes. The detection
 benchmark (`just bench`) takes several minutes and runs in CI on every pull request. Documentation lives in `docs/`; start with
 `docs/adding-a-detector.md` to teach airsweeper a new signal. Never attach samples recorded off air to an issue or pull request.
 <!-- vended:repo-facts:end -->
