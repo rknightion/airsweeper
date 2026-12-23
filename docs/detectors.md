@@ -189,6 +189,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
 | Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
+| Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted. |
 | Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. |
 
 ## tetra
@@ -281,4 +282,4 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Wi-SUN | No detector has been written. | Mesh networks for meters and street lights. |
 | Wind profiler and meteor radar | No detector has been written. | Wind profilers and meteor radars between 30 and 65 MHz. |
 | WSPR | Each transmission lasts almost two minutes, longer than a recording. | Very weak and slow amateur beacons. |
-| Zigbee and Thread | No detector has been written. | Smart home networks at 2.4 GHz and sometimes 868 MHz. |
+| Zigbee and Thread | No detector has been written. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |

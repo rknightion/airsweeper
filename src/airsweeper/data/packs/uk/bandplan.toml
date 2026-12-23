@@ -669,7 +669,7 @@ source = "United Kingdom Frequency Allocation Table"
 low_hz = 863000000
 high_hz = 865000000
 name = "Cordless audio and short-range devices"
-types = ["radio-mic", "fsk-device", "ook-device"]
+types = ["zigbee-subghz", "radio-mic", "fsk-device", "ook-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -677,7 +677,7 @@ source = "Ofcom IR 2030"
 low_hz = 865000000
 high_hz = 868000000
 name = "Short-range devices and RFID readers"
-types = ["fsk-device", "ook-device", "lora"]
+types = ["zigbee-subghz", "fsk-device", "ook-device", "lora"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -685,7 +685,7 @@ source = "Ofcom IR 2030"
 low_hz = 868000000
 high_hz = 868600000
 name = "Short-range devices at 868 MHz"
-types = ["lora", "sigfox", "zwave", "fsk-device", "ook-device"]
+types = ["zigbee-subghz", "lora", "sigfox", "zwave", "fsk-device", "ook-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -693,7 +693,7 @@ source = "Ofcom IR 2030"
 low_hz = 868600000
 high_hz = 869400000
 name = "Alarms and meters at 868 MHz"
-types = ["wmbus", "x3d", "fsk-device", "ook-device"]
+types = ["zigbee-subghz", "wmbus", "x3d", "fsk-device", "ook-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -701,7 +701,7 @@ source = "Ofcom IR 2030"
 low_hz = 869400000
 high_hz = 869650000
 name = "Short-range devices with higher power"
-types = ["meshtastic", "lora", "fsk-device"]
+types = ["zigbee-subghz", "meshtastic", "lora", "fsk-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -709,7 +709,7 @@ source = "Ofcom IR 2030"
 low_hz = 869650000
 high_hz = 870000000
 name = "Alarms and short-range devices"
-types = ["zwave", "fsk-device", "ook-device"]
+types = ["zigbee-subghz", "zwave", "fsk-device", "ook-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -717,7 +717,7 @@ source = "Ofcom IR 2030"
 low_hz = 870000000
 high_hz = 874400000
 name = "Short-range devices"
-types = ["fsk-device"]
+types = ["zigbee-subghz", "fsk-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 
@@ -741,7 +741,7 @@ source = "3GPP TS 36.104 and TS 38.104"
 low_hz = 915000000
 high_hz = 919400000
 name = "Short-range devices and RFID readers"
-types = ["fsk-device"]
+types = ["zigbee-subghz", "fsk-device"]
 raster_hz = 0
 source = "Ofcom IR 2030"
 

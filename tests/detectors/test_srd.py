@@ -21,7 +21,7 @@ from airsweeper.synth.base import (
     unit,
 )
 from airsweeper.synth.scene import Placement
-from airsweeper.synth.srd import ccitt_whitened, sigfox, wmbus, x3d, zwave
+from airsweeper.synth.srd import ccitt_whitened, sigfox, wmbus, x3d, zigbee, zwave
 from tests import harness
 
 MINE = ["srd", "srd-split", "sigfox"]
@@ -79,6 +79,7 @@ def _found(wave: Generator, seconds: float) -> list[tuple[str, Certainty, dict[s
         ("wmbus", Certainty.DECODED),
         ("zwave", Certainty.DECODED),
         ("x3d", Certainty.DECODED),
+        ("zigbee-subghz", Certainty.MEASURED),
         ("sigfox", Certainty.MEASURED),
         ("ook-device", Certainty.MEASURED),
         ("fsk-device", Certainty.MEASURED),
@@ -144,6 +145,46 @@ def test_x3d_with_a_wrong_checksum_is_not_decoded() -> None:
     found = _found(wave, 1.5)
     assert {(kind, level) for kind, level, _ in found} == {("x3d", Certainty.MEASURED)}
     assert not any("message" in facts for _, _, facts in found)
+
+
+@pytest.mark.parametrize("hz", [863_250_000, 868_050_000, 870_250_000, 875_650_000, 915_350_000])
+@pytest.mark.parametrize("snr_db", [12.0, 35.0])
+def test_zigbee_on_its_channels(hz: int, snr_db: float) -> None:
+    seen = harness.analyse(
+        [Placement(zigbee(), hz + 15_000, snr_db)], hz + 300_000, 1.0, detectors=MINE
+    )
+    named = [o for o in seen if o.named.type]
+    assert [(o.named.type, o.named.certainty) for o in named] == [
+        ("zigbee-subghz", Certainty.MEASURED)
+    ]
+    facts = harness.evidence(named[0], "zigbee-subghz")
+    assert facts is not None
+    assert facts.facts["rate"] == pytest.approx(100_000, rel=0.002)
+    assert set(facts.facts) <= {"rate", "frames", "carries"}
+
+
+@pytest.mark.parametrize(
+    ("wave", "hz"),
+    [
+        (zigbee(), 867_300_000),  # between two channels
+        (
+            zigbee(index=0.5),
+            867_300_000,
+        ),  # the European plan of IEEE 802.15.4, 50 kHz beside this one
+        (zigbee(), 876_050_000),  # above the last channel
+        (zigbee(marker=0x7A0E), 867_250_000),  # a coded frame, which the meters do not use
+        (wmbus(("T", "C")), 868_850_000),
+        (zwave("R3"), 869_850_000),
+        (x3d(), 868_850_000),
+        (generators()["fsk-device"], 867_250_000),
+    ],
+)
+def test_zigbee_needs_channel_and_marker(wave: Generator, hz: int) -> None:
+    for seed in range(3):
+        seen = harness.analyse([Placement(wave, hz, 20.0)], hz + 300_000, 1.0, seed, detectors=MINE)
+        assert "zigbee-subghz" not in {
+            f.evidence.type for o in seen for f in o.findings if f.evidence
+        }
 
 
 def test_sigfox_at_600_baud() -> None:
