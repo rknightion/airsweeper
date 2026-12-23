@@ -1,22 +1,21 @@
 """Airspy R2 and Mini, through libairspy.
 
 The library is called directly, not through airspy_rx, because that program ends with success after a short write and
-never says that samples were dropped.
+never says that samples were dropped. The library drops them when it is not served for some 50 ms, before any
+program sees them, so no buffer of ours can prevent that. It counts them, and the clock is a check on the count.
 """
 
 from __future__ import annotations
 
 import ctypes
-import queue
-import threading
 import time
 from ctypes import CFUNCTYPE, POINTER, byref, c_char_p, c_int, c_uint8, c_uint32, c_uint64, c_void_p
 from ctypes.util import find_library
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
-from airsweeper.sources.base import SETTLE_S, Capture, RadioInfo, SourceError
+from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 
 INT16_IQ = 2
 OK = 0
@@ -90,74 +89,60 @@ class Airspy:
         self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
     ) -> Capture:
         library, device = self._library, self._device
+        if rate_hz < 1_000_000:  # the library would take it for a place in its own list
+            raise SourceError("an Airspy needs a rate of at least 1 million samples a second")
+        # it need not be one that the radio lists: a Mini lists 6 and 3 million but also gives 10
         self._check(library.airspy_set_samplerate(device, c_uint32(rate_hz)))
         self._check(library.airspy_set_linearity_gain(device, c_uint8(round(gain))))
         wanted = round(seconds * rate_hz)
         skip = round(SETTLE_S * rate_hz)
-        # The callback runs on libairspy's own thread and must return quickly, so another thread writes.
-        waiting: queue.Queue[bytes | None] = queue.Queue(maxsize=400)
-        lost_here = 0
-        dropped = 0
-        state = {"skip": skip, "left": wanted}
-        first: list[float] = []
-
-        def receive(pointer: Any) -> int:
-            nonlocal lost_here, dropped
-            transfer = pointer.contents
-            count = transfer.sample_count
-            begin = min(state["skip"], count)
-            state["skip"] -= begin
-            if state["skip"]:
-                return 0
-            if not first:
-                first.append(time.time())
-            else:
-                dropped += transfer.dropped_samples
-            taken = min(count - begin, state["left"])
-            if taken > 0:
-                data = ctypes.string_at(transfer.samples + 4 * begin, 4 * taken)
-                try:
-                    waiting.put_nowait(data)
-                except queue.Full:
-                    lost_here += taken
-                state["left"] -= taken
-            return 0 if state["left"] > 0 else -1
-
-        written = 0
-        problem: list[OSError] = []
-
-        def write(out: BinaryIO) -> None:
-            nonlocal written
-            while (data := waiting.get()) is not None:
-                if problem:
-                    continue  # so that nobody waits for room in the queue
-                try:
-                    written += out.write(data) // 4
-                except OSError as error:
-                    problem.append(error)
-                    state["left"] = 0
-
-        callback = _Callback(receive)
+        left = wanted
+        first = 0.0
+        pace = Pace(rate_hz, driver_tells=True)
         # opened here, so that a folder that cannot be written to is an error before the radio starts
         with path.open("wb") as out:
-            writer = threading.Thread(target=write, args=(out,))
-            writer.start()
+            # The callback runs on libairspy's own thread and must return quickly, so another thread writes.
+            writer = Writer(out)
+
+            def receive(pointer: Any) -> int:
+                nonlocal skip, left, first
+                transfer = pointer.contents
+                count = transfer.sample_count
+                begin = min(skip, count)
+                skip -= begin
+                if skip:
+                    return 0
+                if first:
+                    pace.lose(transfer.dropped_samples)
+                else:
+                    first = time.time()
+                taken = min(count - begin, left)
+                if taken > 0:
+                    if writer.full():
+                        pace.lose(taken)
+                    else:
+                        writer.put(ctypes.string_at(transfer.samples + 4 * begin, 4 * taken))
+                        pace.add(taken)
+                        left -= taken
+                return 0 if left > 0 else -1
+
+            callback = _Callback(receive)
             began = time.monotonic()
             try:
                 self._check(library.airspy_start_rx(device, callback, None))
                 self._check(library.airspy_set_freq(device, c_uint32(centre_hz)))
                 limit = began + 1.2 * seconds + 5
-                while state["left"] > 0 and time.monotonic() < limit:
+                while left > 0 and not writer.problem and time.monotonic() < limit:
                     time.sleep(0.02)
-                elapsed = time.time() - first[0] if first else 0.0
+                elapsed = time.time() - first if first else 0.0
             finally:
                 library.airspy_stop_rx(device)
-                waiting.put(None)
-                writer.join()
-        if problem:
-            raise problem[0]
-        start = datetime.fromtimestamp(first[0] if first else time.time(), UTC)
-        return Capture(written, dropped + lost_here, start, elapsed)
+                writer.close()
+        if writer.problem:
+            raise writer.problem
+        dropped, gaps = pace.finish()
+        start = datetime.fromtimestamp(first or time.time(), UTC)
+        return Capture(wanted - left, dropped, start, elapsed, gaps)
 
     def close(self) -> None:
         self._library.airspy_close(self._device)

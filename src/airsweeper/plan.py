@@ -15,7 +15,8 @@ COMPRESSED = {"ci16_le": 0.68, "cu8": 0.85, "ci8": 0.6}  # share that is left af
 SURVEY_BYTES_PER_S = 90_000
 BACKLOG = 3  # raw recordings that may wait for each radio
 OVERHEAD_S = 3.0  # tuning and gain tests, for each slice
-MEMORY_MB = 600 + 1024 + 2048
+# record and web, samples held for a slow disk, prepare, examine
+MEMORY_MB = 600 + 512 + 1024 + 2048
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,13 +36,6 @@ class Needs:
     high_bytes: float  # if none can
     waiting_bytes: float  # raw recordings before they are compressed
     memory_mb: int
-
-
-def rate_for(radio: Radio, info: RadioInfo) -> int:
-    if radio.rate_hz and radio.rate_hz not in info.rates:
-        allowed = ", ".join(str(rate) for rate in info.rates)
-        raise ValueError(f"{radio.label}: rate_hz must be one of {allowed}")
-    return radio.rate_hz or info.rates[0]
 
 
 def reach(radio: Radio, info: RadioInfo) -> tuple[int, int]:
@@ -74,7 +68,7 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
                 continue
             radio, info = able[turn % len(able)]
             turn += 1
-            rate = rate_for(radio, info)
+            rate = radio.rate_hz or info.rates[0]
             usable = round(rate * info.usable)
             # the last one sits in the middle of what is left, and none is tuned past the end of its radio
             centre = min(place + usable // 2, (place + high) // 2, reach(radio, info)[1])

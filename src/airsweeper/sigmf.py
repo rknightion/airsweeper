@@ -48,7 +48,10 @@ class Meta:
     radio: str = "import"
     usable_hz: int = 0
     gain: float | None = None
-    dropped: int | None = None
+    dropped: int | None = None  # samples lost while recording; None if nobody checked
+    gaps: tuple[
+        tuple[int, int], ...
+    ] = ()  # where: place in the file, and how many are missing there
     pass_name: str = ""
     visit: int = 0
     part: int = 0
@@ -86,6 +89,7 @@ def write_meta(folder: Path, meta: Meta) -> None:
         "airsweeper:usable_hz": meta.usable_hz,
         "airsweeper:gain": meta.gain,
         "airsweeper:dropped": meta.dropped,
+        "airsweeper:gaps": [list(gap) for gap in meta.gaps] or None,
         "airsweeper:pass": meta.pass_name,
         "airsweeper:visit": meta.visit,
         "airsweeper:part": meta.part,
@@ -177,6 +181,7 @@ def read_meta(path: Path) -> Meta:
         usable_hz=int(info.get("airsweeper:usable_hz", 0)),
         gain=info.get("airsweeper:gain"),
         dropped=info.get("airsweeper:dropped"),
+        gaps=tuple((int(at), int(count)) for at, count in info.get("airsweeper:gaps", ())),
         pass_name=str(info.get("airsweeper:pass", "")),
         visit=int(info.get("airsweeper:visit", 0)),
         part=int(info.get("airsweeper:part", 0)),

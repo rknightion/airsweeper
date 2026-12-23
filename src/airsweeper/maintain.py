@@ -115,6 +115,8 @@ def cut(
     out.mkdir(parents=True, exist_ok=True)
     name = f"{meta.name}_cut_{round(low_hz / 1000)}-{round(high_hz / 1000)}"
     first, last = round(start * meta.rate_hz), round((start + length) * meta.rate_hz)
+    placed = sum(count for _, count in meta.gaps) == meta.dropped
+    inside = [(at - first, count) for at, count in meta.gaps if first < at < last]
     began = datetime.fromisoformat(meta.start) + timedelta(seconds=first / meta.rate_hz)
     with Reader(folder.recordings, meta) as reader:
         mixer = _MixDown(meta.rate_hz, centre - meta.centre_hz, high_hz - low_hz)
@@ -131,6 +133,9 @@ def cut(
             scale=1.0,
             scale_reason="",
             full_scale=1.0,
+            # with a loss whose place is not known, nobody can say whether this part is whole
+            dropped=sum(n for _, n in inside) // mixer.step if placed else None,
+            gaps=tuple((at // mixer.step, count // mixer.step) for at, count in inside),
         )
         block = mixer.block(BLOCK_S)
         written = 0

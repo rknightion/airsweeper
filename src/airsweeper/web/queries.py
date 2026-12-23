@@ -15,6 +15,7 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
+from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
 from airsweeper.taxonomy import Quality, load
@@ -427,11 +428,17 @@ class Queries:
             over = np.maximum.reduceat(over, rows_at, axis=0)
         levels = np.clip(np.rint(2 * (over + 10)), 0, 255).astype(np.uint8)
         half = survey.bin_hz / 2
+        try:
+            meta = read_meta(meta_path(self.folder.recordings, rows[0]["name"]))
+            gaps = [[at / meta.rate_hz, count / meta.rate_hz] for at, count in meta.gaps]
+        except RecordingError:
+            gaps = []
         return {
             "recording": recording,
             "low": float(survey.freqs[first] - half),
             "high": float(survey.freqs[last - 1] + half),
             "seconds": survey.seconds,
+            "gaps": gaps,  # seconds from the start, and seconds that are missing there
             "rows": levels.shape[0],
             "columns": levels.shape[1],
             "step_db": 0.5,

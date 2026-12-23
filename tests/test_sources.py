@@ -6,6 +6,7 @@ import ctypes
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,67 @@ import numpy as np
 import pytest
 
 from airsweeper.sources.airspy import Airspy, _Transfer
-from airsweeper.sources.base import SETTLE_S, SourceError
+from airsweeper.sources.base import SETTLE_S, Pace, SourceError
 from airsweeper.sources.rtlsdr import RtlSdr, serials
 
 RATE = 1_000_000
 BLOCK = 65_536
+
+
+def _paced(
+    seconds: float, late: Callable[[float], float] = lambda t: 0.0, rate: float = RATE
+) -> Pace:
+    """What the clock makes of blocks of 20 ms that arrive late(t) seconds after they were sampled."""
+    pace = Pace(RATE)
+    for n in range(1, round(seconds * 50) + 1):
+        pace.add(round(rate / 50), at=n / 50 + late(n / 50))
+    return pace
+
+
+def test_clock_finds_each_gap_and_its_place() -> None:
+    lost, gaps = _paced(10, lambda t: 0.25 * (t > 3) + 0.1 * (t > 7)).finish()
+    assert lost == pytest.approx(0.35 * RATE, abs=10)
+    assert [at for at, _ in gaps] == [3 * RATE, 7 * RATE]
+    assert [count for _, count in gaps] == pytest.approx([0.25 * RATE, 0.1 * RATE], abs=10)
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        lambda t: 0.8 * (3 < t < 4),  # a stall, after which everything still comes
+        lambda t: 0.015 * (round(50 * t) % 7) / 7,  # blocks that are never quite on time
+        lambda t: 1e-4 * t,  # a radio whose clock is out by 100 parts in a million
+        lambda t: 0.95 * (t > 9.9),  # the last samples are handed over late
+    ],
+    ids=["stall", "jitter", "crystal", "end"],
+)
+def test_clock_does_not_take_a_delay_for_loss(late: Callable[[float], float]) -> None:
+    assert _paced(10, late).finish() == (0, ())
+
+
+def test_clock_counts_many_gaps_that_are_each_too_short_to_place() -> None:
+    lost, gaps = _paced(10, lambda t: 0.01 * int(4 * t)).finish()
+    assert lost == pytest.approx(0.36 * RATE, rel=0.05)
+    assert gaps == ()
+
+
+def test_clock_adds_what_the_driver_reports_only_once() -> None:
+    pace = Pace(RATE, driver_tells=True)
+    for n in range(1, 501):
+        if n == 200:
+            pace.lose(RATE // 10)
+        pace.add(RATE // 50, at=n / 50 + 0.1 * (n >= 200))
+    assert pace.finish() == (RATE // 10, ((199 * RATE // 50, RATE // 10),))
+
+
+def test_a_short_capture_is_not_called_whole() -> None:
+    assert _paced(1.5).finish() == (None, ())
+
+
+@pytest.mark.parametrize("share", [0.6, 1.7])
+def test_another_rate_than_asked_for_is_an_error(share: float) -> None:
+    with pytest.raises(SourceError, match=f"gives {share:.2f} million samples a second, not 1.00"):
+        _paced(10, rate=share * RATE).finish()
 
 
 class Library:
@@ -91,6 +148,7 @@ def test_airspy_reports_what_the_driver_dropped(tmp_path: Path) -> None:
         100_000_000, RATE, 0.5, 14.0, tmp_path / "iq"
     )
     assert captured.dropped == 1234
+    assert captured.gaps == ((3 * BLOCK - round(SETTLE_S * RATE), 1234),)
 
 
 def test_airspy_offers_its_best_rate_first() -> None:
@@ -233,6 +291,8 @@ def test_rtlsdr_reports_samples_that_never_came(
     assert lost > 0.3 * SLOW
     assert captured.dropped is not None
     assert abs(captured.dropped - lost) < 0.05 * SLOW
+    ((place, _),) = _jumps((tmp_path / "iq").read_bytes())
+    assert any(abs(at - place) < 0.15 * SLOW for at, _ in captured.gaps)
 
 
 @pytest.mark.parametrize(

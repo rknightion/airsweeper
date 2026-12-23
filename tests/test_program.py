@@ -134,6 +134,56 @@ def test_a_short_capture_is_tried_again_and_the_best_is_kept(tmp_path: Path) -> 
     assert not list((tmp_path / "recordings").glob("*.part"))
 
 
+def test_a_recording_says_where_samples_are_missing(tmp_path: Path) -> None:
+    class Leaky(Fake):
+        def capture(
+            self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        ) -> Capture:
+            got = super().capture(centre_hz, rate_hz, seconds, gain, path)
+            return replace(got, dropped=600, gaps=((1000, 500), (240_000, 100)))
+
+    folder = Folder(tmp_path)
+    plan = replace(PLAN, ranges_mhz=((433.0, 434.0),), visits=1)
+    recorder(folder, Leaky()).run([plan])
+    (path,) = folder.recordings.glob("*.sigmf-meta")
+    meta = read_meta(path)
+    assert (meta.dropped, meta.gaps) == (600, ((1000, 500), (240_000, 100)))
+    # a cut from the second half holds only the second gap, at its own rate
+    centre = meta.centre_hz
+    made = maintain.cut(folder, meta, centre - 100_000, centre + 100_000, tmp_path / "out", 0.05)
+    step = meta.rate_hz // made.rate_hz
+    assert step > 1
+    assert (made.dropped, made.gaps) == (100 // step, ((120_000 // step, 100 // step),))
+    unplaced = replace(meta, dropped=5000)
+    made = maintain.cut(folder, unplaced, centre - 100_000, centre + 100_000, tmp_path / "out")
+    assert made.dropped is None
+
+
+def test_only_a_recording_with_a_loss_is_tried_again(tmp_path: Path) -> None:
+    class Late(Fake):
+        tries = 0
+
+        def capture(
+            self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        ) -> Capture:
+            got = super().capture(centre_hz, rate_hz, seconds, gain, path)
+            self.tries += 1
+            # the last samples always come a second late, which is no loss
+            return replace(got, elapsed=seconds + 1.0, dropped=500 if self.tries == 1 else 0)
+
+    source = Late()
+    plan = replace(PLAN, ranges_mhz=((433.0, 434.0),), visits=1, gain=10.0)
+    recorder(Folder(tmp_path), source).run([plan])
+    (path,) = Folder(tmp_path).recordings.glob("*.sigmf-meta")
+    assert source.tries == 2
+    assert read_meta(path).dropped == 0
+
+
+def test_a_rate_that_the_radio_does_not_list_is_used() -> None:
+    fast = replace(RADIO, rate_hz=10_000_000)
+    assert {s.rate_hz for s in slices(PLAN, [(fast, INFO)])} == {10_000_000}
+
+
 def test_only_the_lowest_gain_is_left_under_a_strong_signal(tmp_path: Path) -> None:
     class Loud(Fake):
         def capture(

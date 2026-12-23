@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 
 from airsweeper.analyse import Analyser
 from airsweeper.config import Config, Storage, Web
+from airsweeper.sigmf import meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
@@ -85,6 +86,15 @@ def test_waterfall(client: TestClient) -> None:
     made = client.get("/api/waterfall/1", params={"columns": 100}).json()
     assert made["columns"] == 100
     assert made["rows"] > 10
+    assert made["gaps"] == []
+
+
+def test_waterfall_says_where_samples_are_missing(client: TestClient, folder: Folder) -> None:
+    whole = read_meta(meta_path(folder.recordings, "scene"))
+    write_meta(folder.recordings, replace(whole, gaps=((whole.rate_hz, whole.rate_hz // 4),)))
+    made = client.get("/api/waterfall/1").json()
+    write_meta(folder.recordings, whole)
+    assert made["gaps"] == [[1.0, 0.25]]
 
 
 @pytest.mark.parametrize(
