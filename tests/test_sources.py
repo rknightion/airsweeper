@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from airsweeper.sources.airspy import Airspy, _Transfer
-from airsweeper.sources.base import SETTLE_S, Pace, SourceError
+from airsweeper.sources.base import SETTLE_S, Pace, SourceError, Writer
 from airsweeper.sources.rtlsdr import RtlSdr, serials
 
 RATE = 1_000_000
@@ -149,6 +149,26 @@ def test_airspy_reports_what_the_driver_dropped(tmp_path: Path) -> None:
     )
     assert captured.dropped == 1234
     assert captured.gaps == ((3 * BLOCK - round(SETTLE_S * RATE), 1234),)
+
+
+def test_airspy_counts_a_whole_block_that_finds_no_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Full(Writer):
+        """Has no room once, for the block of which only a part is still wanted."""
+
+        refused = False
+
+        def full(self) -> bool:
+            refuse = not self.refused and RATE // 2 - self._given // 4 < BLOCK
+            self.refused = self.refused or refuse
+            return refuse
+
+    monkeypatch.setattr("airsweeper.sources.airspy.Writer", Full)
+    captured = Airspy(library=Library()).capture(100_000_000, RATE, 0.5, 14.0, tmp_path / "iq")
+    numbers = np.fromfile(tmp_path / "iq", np.uint32)
+    assert captured.dropped == numbers[-1] - numbers[0] + 1 - numbers.size == BLOCK
+    assert captured.gaps[0][1] == BLOCK
 
 
 def test_airspy_offers_its_best_rate_first() -> None:

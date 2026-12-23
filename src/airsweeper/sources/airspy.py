@@ -119,7 +119,7 @@ class Airspy:
                 taken = min(count - begin, left)
                 if taken > 0:
                     if writer.full():
-                        pace.lose(taken)
+                        pace.lose(count - begin)  # all of it: the recording goes on with the next
                     else:
                         writer.put(ctypes.string_at(transfer.samples + 4 * begin, 4 * taken))
                         pace.add(taken)
