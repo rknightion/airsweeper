@@ -50,6 +50,7 @@ PAD_S = 0.05
 ROOM_HZ = 6_000  # kept on each side of a candidate
 LEAD_S = 0.6  # rtl_433 sets its level on blocks of 65,536 samples that hold only noise
 NOISE = 0.01  # of full scale, about 30 dB below the lowest level that rtl_433 insists on
+HEIGHT = 0.8  # the least height of a pulse, as a share of what the strongest candidate should have
 CONTENT = 50  # messages kept
 RECEPTION = {
     "time",
@@ -111,13 +112,16 @@ class Sensors:
         rate_hz: int,
         inside: Sequence[Candidate],
     ) -> Iterable[Evidence]:
-        iq, stretches = _cut(subject, centre_hz, rate_hz, inside)
+        iq, stretches, height = _cut(subject, centre_hz, rate_hz, inside)
         if not iq.size:
             return
         output = context.run_tool(
             [
                 *("rtl_433", "-r", "{input}", "-s", str(rate_hz), "-F", "json"),
-                *("-Y", "autolevel", "-Y", "minsnr=6", "-M", "level", "-M", "time:rel:usec"),
+                # Not its "autolevel": version 25.02 measures amplitude but sets this level as power, so it ends far
+                # below the noise, and noise then breaks up short pulses. Hence also 10 and not 20 times the logarithm.
+                *("-Y", f"minlevel={10 * np.log10(height):.1f}", "-Y", "minsnr=5"),
+                *("-M", "level", "-M", "time:rel:usec"),
             ],
             iq.tobytes(),
             # rtl_433 takes the frequency, the rate and the format from the name
@@ -153,11 +157,12 @@ class _Stretch:
 
 def _cut(
     subject: SliceSubject, centre_hz: int, rate_hz: int, inside: Sequence[Candidate]
-) -> tuple[NDArray[np.int16], list[_Stretch]]:
+) -> tuple[NDArray[np.int16], list[_Stretch], float]:
     """Samples around the bursts, for rtl_433, twice over: only what lies near the candidates, then everything.
 
     rtl_433 goes by the strength of its whole input, in which a 5 kHz signal drowns in 250 kHz of noise. A weak wide
     signal shows only its strongest part as a candidate, though, and needs the full width.
+    Last comes the least height of a pulse, as a share of full scale: that of the noise, or less for a weak signal.
     """
     total = subject.survey.seconds
     spans = [
@@ -185,7 +190,7 @@ def _cut(
         times.append(time)
         budget -= seconds
     if not times:
-        return np.zeros(0, np.int16), []
+        return np.zeros(0, np.int16), [], NOISE
     parts: list[NDArray[np.complex64]] = []
     stretches: list[_Stretch] = []
     position = 0
@@ -199,7 +204,11 @@ def _cut(
             position += iq.size
     joined = np.concatenate([*parts, _noise(rng, round(PAD_S * rate_hz), noise)])
     scale = min(NOISE / max(float(noise), 1e-9), 0.7 / float(np.abs(joined).max()))
-    return np.rint(joined.view(np.float32) * (scale * 32_767)).astype(np.int16), stretches
+    # against the noise of the whole stream
+    strongest = max(10 ** (c.snr_db / 10) * c.width_hz / rate_hz for c in inside)
+    height = float(noise) * scale * min(1.0, HEIGHT * float(np.sqrt(strongest)))
+    samples = np.rint(joined.view(np.float32) * (scale * 32_767)).astype(np.int16)
+    return samples, stretches, height
 
 
 def _narrowed(
