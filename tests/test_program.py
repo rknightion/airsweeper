@@ -94,6 +94,11 @@ def test_a_narrow_range_is_one_slice() -> None:
     assert len(slices(PassPlan("p", ((433.0, 434.99),)), [(RADIO, INFO)])) == 1
 
 
+def test_a_rate_too_low_to_move_on_is_refused() -> None:
+    with pytest.raises(ValueError, match="too low"):
+        slices(PassPlan("p", ((24.0, 25.0),)), [(replace(RADIO, rate_hz=100_000), INFO)])
+
+
 def test_a_long_stay_is_several_recordings() -> None:
     assert parts(150) == [60, 60, 30]
     assert parts(60) == [60]

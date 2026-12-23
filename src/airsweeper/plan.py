@@ -70,6 +70,10 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
             turn += 1
             rate = radio.rate_hz or info.rates[0]
             usable = round(rate * info.usable)
+            if usable <= 2 * OVERLAP_HZ:  # the next slice would not start above this one
+                raise ValueError(
+                    f"{radio.label}: rate_hz {rate} is too low; a slice would be {usable / 1e3:.0f} kHz wide and must be over {2 * OVERLAP_HZ / 1e3:.0f} kHz"
+                )
             # the last one sits in the middle of what is left, and none is tuned past the end of its radio
             centre = min(place + usable // 2, (place + high) // 2, reach(radio, info)[1])
             out.append(Slice(radio.label, centre, rate, usable))
