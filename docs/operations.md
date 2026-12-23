@@ -29,6 +29,8 @@ airsweeper reanalyse --type lora              # only recordings where this was h
 airsweeper reanalyse --names                  # only decide on names again; takes seconds
 ```
 
+The page says how each signal was found and what its name rests on. For results from an older version, `--names` fills in the second; the first needs the whole analysis again.
+
 A running airsweeper does the work. If none runs, start `airsweeper analyse --once`.
 
 ## Take a signal out
@@ -37,7 +39,7 @@ A running airsweeper does the work. If none runs, start `airsweeper analyse --on
 airsweeper cut --low 433.8 --high 434.0 --out /out
 ```
 
-This writes that piece of spectrum from every recording that covers it, as SigMF, for use in programs such as inspectrum or GNU Radio. The page of a signal has a button for the same thing.
+This writes that piece of spectrum from every recording that covers it, as SigMF, for use in programs such as inspectrum or GNU Radio. The page of a signal has a button for the same thing. The file also lists the signals found there, with how each was found and named.
 
 ## Import recordings
 

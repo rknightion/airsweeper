@@ -16,6 +16,29 @@ _NUMBERS = re.compile(r"(\d{1,3}|-)( (\d{1,3}|-)){0,999}")
 
 type FactValue = float | int | bool | str
 
+FOUND_BY = {  # how the search came to a signal
+    "steady": "the average or the peaks of the whole recording",
+    "burst": "strong bursts",
+    "scan": "the scan for weak, short bursts",
+    "fold": "a clock in the times of bursts",
+    "detector": "a detector's own search",
+}
+NAMED_BY = {  # what a name rests on
+    "checksum": "a checksum or error-correcting code",
+    "decoder": "a decoder program",
+    "marker": "a known start marker or sync pattern",
+    "prefix": "its cyclic prefix or sync signals",
+    "chirp": "its chirps",
+    "tones": "its tones",
+    "rate": "its symbol rate",
+    "timing": "the timing of its bursts",
+    "spacing": "the equal spacing of its lines",
+    "shape": "the shape of its spectrum and envelope",
+    "settings": "its channel and settings",
+    "place": "its place beside the centre or another signal",
+    "band-plan": "its shape and the band plan",
+}
+
 
 class Certainty(IntEnum):
     UNKNOWN = 0
@@ -48,7 +71,7 @@ class Candidate:
     peak_db: float
     duty: float
     spans: tuple[Span, ...]
-    origin: Literal["steady", "burst", "detector"] = "steady"
+    origin: Literal["steady", "burst", "scan", "fold", "detector"] = "steady"  # see FOUND_BY
     teeth: tuple[int, ...] = ()
 
     @property

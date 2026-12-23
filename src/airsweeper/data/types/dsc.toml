@@ -1,6 +1,7 @@
 [dsc-vhf]
 label = "DSC on VHF"
 kind = "signal"
+told_by = "marker"
 description = "Digital selective calling: short data calls by which ships and coast stations ring each other or ask for help."
 widths_hz = [7000, 25000]
 waveform = ["constant_envelope"]
@@ -8,6 +9,7 @@ waveform = ["constant_envelope"]
 [dsc-mf]
 label = "DSC on medium and short wave"
 kind = "signal"
+told_by = "marker"
 description = "Digital selective calling over long distances: slow data calls between ships and coast stations."
 widths_hz = [200, 4000]
 waveform = ["constant_envelope"]

@@ -1,6 +1,7 @@
 [sigfox]
 label = "Sigfox"
 kind = "signal"
+told_by = "marker"
 parent = "short-range-device"
 description = "A very slow and very narrow message from a sensor or tracker, sent three times to reach far."
 widths_hz = [80, 5000]
@@ -8,6 +9,7 @@ widths_hz = [80, 5000]
 [zwave]
 label = "Z-Wave"
 kind = "signal"
+told_by = "marker"
 parent = "short-range-device"
 description = "Home automation: switches, locks and sensors that talk to a controller in the house."
 widths_hz = [40000, 220000]
@@ -16,6 +18,7 @@ waveform = ["constant_envelope"]
 [wmbus]
 label = "Wireless M-Bus"
 kind = "signal"
+told_by = "marker"
 parent = "short-range-device"
 description = "Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes."
 widths_hz = [70000, 330000]
@@ -24,6 +27,7 @@ waveform = ["constant_envelope"]
 [x3d]
 label = "Delta Dore X3D"
 kind = "signal"
+told_by = "marker"
 parent = "short-range-device"
 description = "Heating and home control: thermostats, window contacts and switches of the maker Delta Dore."
 widths_hz = [120000, 330000]
@@ -32,6 +36,7 @@ waveform = ["constant_envelope"]
 [zigbee-subghz]
 label = "Smart meter Zigbee"
 kind = "signal"
+told_by = "marker"
 parent = "short-range-device"
 description = "The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted."
 widths_hz = [90000, 260000]
@@ -40,6 +45,7 @@ waveform = ["constant_envelope"]
 [ook-device]
 label = "On-off keyed device"
 kind = "signal"
+told_by = "timing"
 general = true
 parent = "short-range-device"
 description = "A simple remote control, bell or sensor that sends data by switching its carrier on and off."
@@ -49,6 +55,7 @@ waveform = ["on_off"]
 [fsk-device]
 label = "FSK device"
 kind = "signal"
+told_by = "rate"
 general = true
 parent = "short-range-device"
 description = "A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies."

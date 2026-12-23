@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tarfile
 from collections.abc import Iterator
 from dataclasses import replace
@@ -57,6 +58,18 @@ def test_signals(client: TestClient) -> None:
     assert get(limit=1) == 2
 
 
+def test_how_a_signal_was_found_and_named(client: TestClient) -> None:
+    heard = {s["type"]["id"]: s for s in client.get("/api/signals").json()["signals"]}
+    assert [m["id"] for m in heard["carrier"]["found_by"]] == ["steady"]
+    assert [m["id"] for m in heard["carrier"]["named_by"]] == ["shape"]
+    one = client.get(f"/api/signals/{heard['carrier']['id']}").json()
+    assert one["named_by"][0]["label"] == one["observations"][0]["named_by"]
+    assert one["found_by"][0]["label"] == one["observations"][0]["found_by"]
+    get = lambda **q: client.get("/api/signals", params=q).json()["total"]
+    assert get(found="steady", basis="shape") == 2
+    assert get(found="scan") == get(basis="checksum") == 0
+
+
 def test_one_signal_with_its_evidence(client: TestClient) -> None:
     one = client.get("/api/signals/1").json()
     observation = one["observations"][0]
@@ -98,7 +111,11 @@ def test_waterfall_says_where_samples_are_missing(client: TestClient, folder: Fo
 
 
 @pytest.mark.parametrize(
-    "query", ["low=x", "limit=99999", "sort=name;drop", "certainty=sure", "low=-1", "low=nan"]
+    "query",
+    [
+        *("low=x", "limit=99999", "sort=name;drop", "certainty=sure", "low=-1", "low=nan"),
+        *("found=luck", "basis=hope"),
+    ],
 )
 def test_bad_values_are_refused(client: TestClient, query: str) -> None:
     answer = client.get(f"/api/signals?{query}")
@@ -130,6 +147,14 @@ def test_a_cut_is_a_sigmf_pair(client: TestClient) -> None:
     assert answer.status_code == 200
     with tarfile.open(fileobj=io.BytesIO(answer.content)) as tar:
         assert sorted(Path(n).suffix for n in tar.getnames()) == [".sigmf-data", ".sigmf-meta"]
+        handle = tar.extractfile(next(n for n in tar.getnames() if n.endswith("-meta")))
+        assert handle is not None
+        notes = json.load(handle)["annotations"]
+    # the signal in the cut and not the other one, with how it was found and named
+    assert [n["core:label"] for n in notes] == ["Bare carrier"]
+    assert "found by the average" in notes[0]["core:comment"]
+    assert "named by the shape" in notes[0]["core:comment"]
+    assert 433_190_000 < notes[0]["core:freq_lower_edge"] < notes[0]["core:freq_upper_edge"]
 
 
 def test_a_cut_needs_the_same_machine_or_a_setting(folder: Folder, client: TestClient) -> None:

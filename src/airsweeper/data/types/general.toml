@@ -10,6 +10,7 @@ description = "Speech sent by changing the strength or frequency of a carrier."
 [digital-voice]
 label = "Digital voice"
 kind = "signal"
+told_by = "rate"
 general = true
 description = "Two-way radio that sends speech as data. The exact system was not recognised."
 widths_hz = [4000, 14000]
@@ -39,6 +40,7 @@ description = "Signals used by aircraft and airports."
 [data]
 label = "Data transmission"
 kind = "signal"
+told_by = "rate"
 general = true
 description = "Digital data with a clear symbol rate. The system was not recognised."
 widths_hz = [2000, 250000]
@@ -71,6 +73,7 @@ wide = true
 [ofdm]
 label = "OFDM signal"
 kind = "signal"
+told_by = "prefix"
 general = true
 description = "A wide digital signal made of many carriers. The system was not recognised."
 wide = true

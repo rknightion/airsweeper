@@ -3,6 +3,7 @@
 [wfm]
 label = "Broadcast FM"
 kind = "signal"
+told_by = "tones"
 description = "A radio station on FM, in mono or stereo."
 widths_hz = [60000, 280000]
 waveform = ["constant_envelope"]
@@ -10,6 +11,7 @@ waveform = ["constant_envelope"]
 [rds]
 label = "Broadcast FM with RDS"
 kind = "signal"
+told_by = "rate"
 parent = "wfm"
 description = "A radio station on FM that also sends its name and other data to the radio."
 widths_hz = [60000, 280000]

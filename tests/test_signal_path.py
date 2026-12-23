@@ -100,6 +100,7 @@ def test_weak_burst_is_found_with_its_time(tmp_path: Path) -> None:
             abs(c.centre_hz - CENTRE - 250_000) < 10_000
             and abs(c.spans[0].start - 2.0) < 0.03
             and c.on_air_s < 0.15
+            and c.origin == "scan"
             for c in found
         )
     assert hits >= 6

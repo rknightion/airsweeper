@@ -3,6 +3,7 @@
 [lrpt]
 label = "Weather satellite picture (LRPT)"
 kind = "signal"
+told_by = "rate"
 parent = "satellite"
 description = "Digital pictures of the Earth from a Meteor-M weather satellite as it passes over."
 widths_hz = [60000, 180000]
@@ -20,6 +21,7 @@ waveform = ["constant_envelope"]
 [inmarsat-c]
 label = "Inmarsat-C"
 kind = "signal"
+told_by = "rate"
 parent = "satellite"
 description = "Text messages and safety notices from a satellite to ships and vehicles."
 widths_hz = [1000, 6000]
@@ -27,6 +29,7 @@ widths_hz = [1000, 6000]
 [iridium]
 label = "Iridium"
 kind = "signal"
+told_by = "rate"
 parent = "satellite"
 description = "Short bursts from Iridium satellite phones and the satellites that serve them."
 widths_hz = [15000, 80000]
@@ -34,6 +37,7 @@ widths_hz = [15000, 80000]
 [beacon-406]
 label = "406 MHz emergency beacon"
 kind = "signal"
+told_by = "rate"
 parent = "satellite"
 description = "A burst from an emergency beacon on a ship, aircraft or person, for rescue satellites."
 widths_hz = [1000, 20000]

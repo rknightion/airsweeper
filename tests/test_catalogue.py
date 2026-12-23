@@ -10,6 +10,7 @@ import pytest
 
 from airsweeper import merge
 from airsweeper.catalogue import Analysis, Catalogue, Observed
+from airsweeper.maintain import rename
 from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
 from airsweeper.naming import Named, name
 from airsweeper.sigmf import Meta
@@ -261,6 +262,25 @@ def test_unknown_signals_that_look_alike_are_grouped(catalogue: Catalogue) -> No
 def test_three_failures_give_up(catalogue: Catalogue) -> None:
     one = recording(catalogue, 1)
     assert [catalogue.failed(one, "prepared", "x") for _ in range(3)] == [False, False, True]
+
+
+def test_an_older_catalogue_is_brought_up_to_date(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = Catalogue(path)
+    old.store(recording(old, 1), analysed(heard(446_006_250, "nfm-voice")))
+    # as version 1 left it
+    old.db.execute("ALTER TABLE observation DROP COLUMN found")
+    old.db.execute("ALTER TABLE observation DROP COLUMN basis")
+    old.db.execute("PRAGMA user_version=1")
+    old.close()
+    for _ in range(2):  # the second time there is nothing left to do
+        new = Catalogue(path)
+        row = new.rows("SELECT type, found, basis FROM observation")[0]
+        assert tuple(row) == ("nfm-voice", None, None)
+        assert rename(new, "generic") == 1  # which can be known without the samples
+        assert tuple(new.rows("SELECT found, basis FROM observation")[0]) == (None, "shape")
+        new.db.execute("UPDATE observation SET basis = NULL")
+        new.close()
 
 
 def test_a_newer_catalogue_is_refused(tmp_path: Path) -> None:

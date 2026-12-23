@@ -63,6 +63,7 @@ class _Patch:
     start: int  # rows
     stop: int
     power: float
+    weak: bool = False  # only the scan for weak bursts saw it
 
 
 def noise_tail(ratio: float, averages: float) -> float:
@@ -568,7 +569,7 @@ def _best(boxes: NDArray[np.float64], taken: Sequence[_Area], first: int) -> lis
     while len(boxes) and len(out) < MAX_SPANS:
         _, a, b, low, high, excess = boxes[0].tolist()
         left, right = first + int(low), first + int(-(-high // 1))
-        out.append(_Patch(left, right, int(a), int(b), excess))
+        out.append(_Patch(left, right, int(a), int(b), excess, weak=True))
         boxes = boxes[~_touches(boxes, a, b, low, high)]
     return out
 
@@ -652,7 +653,7 @@ def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> l
                 ),
                 duty=min(1.0, sum(s.seconds for s in spans) / survey.seconds),
                 spans=_limit_spans(spans),
-                origin="burst",
+                origin="scan" if all(p.weak for p in cluster) else "burst",
             )
         )
     return out

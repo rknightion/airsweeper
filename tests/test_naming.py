@@ -20,6 +20,7 @@ def _types() -> Taxonomy:
         general: bool = False,
         timing: bool = False,
         settings: bool = False,
+        told_by: str = "",
     ) -> SignalType:
         return SignalType(
             name,
@@ -33,11 +34,12 @@ def _types() -> Taxonomy:
             general=general,
             timing=timing,
             settings=settings,
+            told_by=told_by,
         )
 
     items = [
         one("radio"),
-        one("dmr", parent="radio"),
+        one("dmr", parent="radio", told_by="marker"),
         one("trunk", parent="dmr"),
         one("other"),
         one("comb", "interference"),
@@ -45,7 +47,7 @@ def _types() -> Taxonomy:
         one("new"),
         one("device"),
         one("fsk", parent="device", general=True),
-        one("alarm", parent="device"),
+        one("alarm", parent="device", told_by="decoder"),
         one("regular", timing=True),
         one("network", parent="other", settings=True),
     ]
@@ -89,6 +91,20 @@ def test_rules(evidence: list, expected: tuple) -> None:
 def test_a_cap_is_marked() -> None:
     assert name([Evidence("new", D, 1.0)], _types()).capped
     assert not name([Evidence("dmr", D, 1.0)], _types()).capped
+
+
+@pytest.mark.parametrize(
+    ("type_id", "certainty", "basis"),
+    [
+        ("dmr", D, "checksum"),
+        ("dmr", M, "marker"),
+        ("new", D, "checksum"),  # shown as likely, but this is still what it rests on
+        ("alarm", D, "decoder"),
+        ("other", M, None),
+    ],
+)
+def test_what_a_name_rests_on(type_id: str, certainty: Certainty, basis: str | None) -> None:
+    assert name([Evidence(type_id, certainty, 1.0)], _types()).basis == basis
 
 
 def test_only_declared_facts_and_wanted_content_get_through() -> None:

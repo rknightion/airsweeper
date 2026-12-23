@@ -168,7 +168,7 @@ class Timing:
             peak_db=float(survey.max_db[bins].max()),
             duty=min(1.0, sum(s.seconds for s in spans) / survey.seconds),
             spans=tuple(spans),
-            origin="detector",
+            origin="fold",
             teeth=tuple(sorted(centres)),
         )
 
@@ -388,7 +388,7 @@ class Timing:
             peak_db=float(survey.max_db[bins].max()),
             duty=len(spans) * train.burst_s / survey.seconds,
             spans=spans,
-            origin="detector",
+            origin="fold",
         )
 
 

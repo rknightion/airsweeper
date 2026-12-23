@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from compression import zstd
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -81,7 +81,7 @@ def meta_path(folder: Path, name: str) -> Path:
     return folder / f"{name}.sigmf-meta"
 
 
-def write_meta(folder: Path, meta: Meta) -> None:
+def write_meta(folder: Path, meta: Meta, annotations: Sequence[Mapping[str, Any]] = ()) -> None:
     """Replace the metadata file in one step. This is the moment a change takes effect."""
     extra = {
         "airsweeper:file": meta.file,
@@ -120,7 +120,7 @@ def write_meta(folder: Path, meta: Meta) -> None:
                 "core:datetime": meta.start,
             }
         ],
-        "annotations": [],
+        "annotations": list(annotations),
     }
     target = meta_path(folder, meta.name)
     temporary = target.with_suffix(".tmp")
@@ -340,7 +340,9 @@ def archive(folder: Path, meta: Meta, noise_rms: float, lossless: bool) -> Meta:
     return packed
 
 
-def export_pair(reader: Reader, folder: Path, name: str) -> Meta:
+def export_pair(
+    reader: Reader, folder: Path, name: str, annotations: Sequence[Mapping[str, Any]] = ()
+) -> Meta:
     """Write a recording as a standard, uncompressed SigMF pair."""
     folder.mkdir(parents=True, exist_ok=True)
     if folder.samefile(reader.folder):
@@ -349,7 +351,7 @@ def export_pair(reader: Reader, folder: Path, name: str) -> Meta:
     with (folder / meta.file).open("wb") as out:
         for start in range(0, meta.samples, meta.rate_hz):
             out.write(reader.raw(start, meta.rate_hz).tobytes())
-    write_meta(folder, meta)
+    write_meta(folder, meta, annotations)
     return meta
 
 

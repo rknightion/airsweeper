@@ -1,6 +1,7 @@
 [lora]
 label = "LoRa"
 kind = "signal"
+told_by = "chirp"
 parent = "short-range-device"
 description = "A long-range, low-rate radio link that sends data as sweeping tones, used by sensors and trackers."
 widths_hz = [40000, 650000]
@@ -9,6 +10,7 @@ waveform = ["constant_envelope"]
 [meshtastic]
 label = "Meshtastic"
 kind = "signal"
+told_by = "chirp"
 parent = "lora"
 description = "Text messages and positions passed between small hobby radios that relay for each other over LoRa."
 widths_hz = [80000, 650000]
@@ -17,6 +19,7 @@ waveform = ["constant_envelope"]
 [meshcore]
 label = "MeshCore"
 kind = "signal"
+told_by = "settings"
 parent = "lora"
 settings = true
 description = "Text messages passed between small hobby radios over LoRa. Named from its channel and settings, which others may use too."
@@ -26,6 +29,7 @@ waveform = ["constant_envelope"]
 [lorawan]
 label = "LoRaWAN"
 kind = "signal"
+told_by = "settings"
 parent = "lora"
 settings = true
 description = "Sensors, meters and trackers that report to gateways over LoRa. Named from its channel, settings and sync word."

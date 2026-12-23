@@ -26,6 +26,11 @@ def test_detectors_and_types_match() -> None:
     assert all(item.reason for item in taxonomy.values() if item.recognition == "none")
 
 
+def test_every_recognised_type_says_what_its_name_rests_on() -> None:
+    taxonomy = load()
+    assert [t for d in detectors() for t in d.types if not taxonomy[t].told_by] == []
+
+
 def test_generators_make_listed_types() -> None:
     assert set(generators()) <= set(load())
 

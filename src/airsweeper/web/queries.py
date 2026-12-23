@@ -15,6 +15,7 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
+from airsweeper.model import FOUND_BY, NAMED_BY
 from airsweeper.sigmf import RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey
@@ -29,6 +30,11 @@ SORTS = {
     "last": "s.last DESC, s.centre_hz",
 }
 LEVELS = ("unknown", "likely", "measured", "decoded")
+METHODS = (  # how the observations of a signal were found, and what those with its name rest on
+    " (SELECT group_concat(DISTINCT o.found) FROM observation o WHERE o.signal = s.id) AS found,"
+    " (SELECT group_concat(DISTINCT o.basis) FROM observation o WHERE o.signal = s.id"
+    " AND o.type = s.type) AS basis"
+)
 WEAK = "(s.type IS NULL AND s.best_snr_db < 10)"  # hardly any detector can name these
 
 
@@ -44,6 +50,11 @@ def _type(type_id: str | None) -> dict[str, Any] | None:
         return {"id": type_id, "label": type_id, "family": "", "kind": "signal"}
     item = known[type_id]
     return {"id": item.id, "label": item.label, "family": item.family, "kind": item.kind}
+
+
+def _methods(ids: str | None, labels: dict[str, str]) -> list[dict[str, str]]:
+    heard = (ids or "").split(",")
+    return [{"id": key, "label": label} for key, label in labels.items() if key in heard]
 
 
 class Queries:
@@ -89,6 +100,7 @@ class Queries:
             "version": __version__,
             "country": self.config.country,
             "countries": packs.available(),
+            "methods": {"found": FOUND_BY, "named": NAMED_BY},
             "synthetic": made["count"] > 0 and made["count"] == made["synthetic"],
             "parts": self._rows("SELECT * FROM status ORDER BY part"),
             "recordings": states,
@@ -117,6 +129,8 @@ class Queries:
             "group": row["unknown_group"],
             "band": band.name if band else None,
             "hint": _type(row.get("hint")),
+            "found_by": _methods(row["found"], FOUND_BY),
+            "named_by": _methods(row["basis"], NAMED_BY),
             "also": [
                 {
                     "type": _type(h["type"]),
@@ -136,6 +150,8 @@ class Queries:
         certainty: str = "",
         kind: str = "",
         group: int = 0,
+        found: str = "",
+        basis: str = "",
         sort: str = "frequency",
         limit: int = 500,
         offset: int = 0,
@@ -174,11 +190,22 @@ class Queries:
         if group:
             where.append("s.unknown_group = ?")
             values.append(group)
+        if found:
+            where.append(
+                "EXISTS (SELECT 1 FROM observation o WHERE o.signal = s.id AND o.found = ?)"
+            )
+            values.append(found)
+        if basis:
+            where.append(
+                "EXISTS (SELECT 1 FROM observation o WHERE o.signal = s.id AND o.type = s.type"
+                " AND o.basis = ?)"
+            )
+            values.append(basis)
         condition = " AND ".join(where)
         total = self._rows(f"SELECT count(*) AS count FROM signal s WHERE {condition}", values)
         rows = self._rows(
             "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-            f" LIMIT 1) AS hint FROM signal s WHERE {condition}"
+            f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE {condition}"
             f" ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
             (*values, limit, offset),
         )
@@ -193,7 +220,7 @@ class Queries:
     def signal(self, signal_id: int) -> dict[str, Any]:
         rows = self._rows(
             "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-            " LIMIT 1) AS hint FROM signal s WHERE id = ?",
+            f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE id = ?",
             (signal_id,),
         )
         if not rows:
@@ -271,6 +298,8 @@ class Queries:
                     "disputed": bool(o["disputed"]),
                     "examined": bool(o["examined"]),
                     "capped": bool(o["capped"]),
+                    "found_by": FOUND_BY.get(o["found"]),
+                    "named_by": NAMED_BY.get(o["basis"]),
                     "measurements": json.loads(o["measurements"]) if o["measurements"] else None,
                     "teeth": json.loads(o["teeth"]) if o["teeth"] else None,
                     "spans": json.loads(o["spans"])[:400],

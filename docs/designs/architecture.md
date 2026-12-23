@@ -439,6 +439,8 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
 5.  The observation is marked **disputed**, and the page shows both names, when a losing type has the same certainty and
     is neither a parent nor a child of the winner.
 6.  All evidence is stored, including the losers.
+7.  The observation keeps what its name rests on: the band plan, a checksum when the evidence was `decoded`, or else the
+    word that the type list gives under `told_by`, such as a start marker, a symbol rate or a decoder program.
 
 A **merged signal** can carry several types, because channels are shared. Each type that was `measured` or `decoded` in
 any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
@@ -496,7 +498,10 @@ within the tolerances given under "Core methods". A new unknown joins the neares
 lists groups by size. A signal too wide for a channel gets a simpler signature from a short stretch of full-rate
 samples. Grouping only sorts; it never gives a name.
 
-The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file.
+The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file. It holds an
+annotation for each time on air of each signal found there: its edges, name and certainty, how it was found and what its
+name rests on. `airsweeper export` does the same for a whole recording. The annotations keep to the
+range and time that the file really holds.
 
 ### Storing samples
 
@@ -775,7 +780,7 @@ class Candidate:
     low_hz: int; high_hz: int; centre_hz: int
     snr_db: float; peak_db: float; duty: float      # duty: share of the recording on air
     spans: tuple[Span, ...]                         # times on air in 2 ms steps; beyond 2,000 the closest are merged
-    origin: Literal["steady", "burst", "detector"]
+    origin: Literal["steady", "burst", "scan", "fold", "detector"]    # how the search came to it
     teeth: tuple[int, ...] = ()                     # for a comb: the centre of each line
 @dataclass(frozen=True)
 class Fact:                                         # exactly one of the three forms
@@ -955,7 +960,7 @@ the survey version.
 ### Catalogue schema
 
 ```sql
-PRAGMA user_version = 1;      -- raised by numbered migration functions in catalogue.py
+PRAGMA user_version = 2;      -- raised by the numbered statements in CHANGES in catalogue.py
 CREATE TABLE radio(id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, driver TEXT NOT NULL);
 CREATE TABLE pass(id INTEGER PRIMARY KEY, name TEXT NOT NULL, settings TEXT NOT NULL, started TEXT NOT NULL, finished TEXT);
 CREATE TABLE recording(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, radio INTEGER NOT NULL REFERENCES radio, pass INTEGER REFERENCES pass,
@@ -971,7 +976,8 @@ CREATE TABLE signal_type(signal INTEGER NOT NULL REFERENCES signal ON DELETE CAS
   visits INTEGER NOT NULL, last TEXT NOT NULL, PRIMARY KEY(signal, type));
 CREATE TABLE observation(id INTEGER PRIMARY KEY AUTOINCREMENT, recording INTEGER NOT NULL REFERENCES recording ON DELETE CASCADE, signal INTEGER REFERENCES signal ON DELETE SET NULL,
   low_hz INTEGER NOT NULL, high_hz INTEGER NOT NULL, centre_hz INTEGER NOT NULL, snr_db REAL NOT NULL, peak_db REAL NOT NULL, duty REAL NOT NULL, bursts INTEGER NOT NULL,
-  type TEXT, certainty INTEGER NOT NULL, disputed INTEGER NOT NULL, hint TEXT, examined INTEGER NOT NULL, inside INTEGER NOT NULL DEFAULT 0, capped INTEGER NOT NULL DEFAULT 0, measurements TEXT, teeth TEXT, spans TEXT NOT NULL);
+  type TEXT, certainty INTEGER NOT NULL, disputed INTEGER NOT NULL, hint TEXT, examined INTEGER NOT NULL, inside INTEGER NOT NULL DEFAULT 0, capped INTEGER NOT NULL DEFAULT 0, measurements TEXT, teeth TEXT, spans TEXT NOT NULL,
+  found TEXT, basis TEXT);      -- new in 2: how it was found and what its name rests on, as in model.py; empty when an older version analysed it
 CREATE TABLE evidence(id INTEGER PRIMARY KEY, observation INTEGER NOT NULL REFERENCES observation ON DELETE CASCADE, detector TEXT NOT NULL, version INTEGER NOT NULL,
   type TEXT, certainty INTEGER, score REAL, facts TEXT NOT NULL, error TEXT);
 CREATE TABLE content(observation INTEGER NOT NULL REFERENCES observation ON DELETE CASCADE, detector TEXT NOT NULL, text TEXT NOT NULL);
@@ -992,7 +998,7 @@ unknown id and 409 while another cut runs.
 | Path | Parameters | Returns |
 | --- | --- | --- |
 | `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done |
-| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `sort`, `limit` (500, at most 5,000), `offset` | total, and rows of `signal` with label, family, kind, band and "also heard as" |
+| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset` | total, and rows of `signal` with label, family, kind, band and "also heard as" |
 | `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
 | `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | every recording: times, gain, scale, dropped samples, state, counts, whether samples are still kept |

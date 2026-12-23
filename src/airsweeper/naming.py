@@ -27,6 +27,7 @@ class Named:
     disputed: bool = False
     hint: str | None = None
     capped: bool = False
+    basis: str | None = None  # one of model.NAMED_BY
 
 
 def check(
@@ -110,7 +111,10 @@ def shown_as(winner: str, ranked: Iterable[str], taxonomy: Taxonomy) -> str:
 def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
     """Pick the name: highest certainty, then interference, then child over parent, then score."""
     best: dict[str, tuple[Certainty, float, bool]] = {}
+    decoded: set[str] = set()
     for item in evidence:
+        if item.certainty == Certainty.DECODED:
+            decoded.add(item.type)
         certainty, capped = item.certainty, False
         if certainty > Certainty.LIKELY and taxonomy.experimental(item.type):
             certainty, capped = Certainty.LIKELY, True
@@ -139,7 +143,10 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
     disputed = any(not taxonomy.related(key, winner) for key in pool)
     ranked = sorted(best, key=lambda key: (best[key][:2], key), reverse=True)
     winner = shown_as(winner, ranked, taxonomy)
-    return Named(winner, best[winner][0], disputed, None, best[winner][2])
+    basis = taxonomy[winner].told_by
+    if winner in decoded and basis != "decoder":
+        basis = "checksum"
+    return Named(winner, best[winner][0], disputed, None, best[winner][2], basis or None)
 
 
 def from_findings(
@@ -152,5 +159,5 @@ def from_findings(
     evidence = [finding.evidence for finding in findings if finding.evidence]
     expected, hint = bandplan_evidence(candidate, measurements, plan, taxonomy)
     if expected and not evidence:  # what was heard counts for more than what is allowed there
-        evidence.append(expected)
+        return replace(name([expected], taxonomy, hint), basis="band-plan")
     return name(evidence, taxonomy, hint)

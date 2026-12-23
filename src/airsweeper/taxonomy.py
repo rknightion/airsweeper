@@ -9,6 +9,8 @@ from functools import cache
 from importlib.resources import files
 from typing import Any
 
+from airsweeper.model import NAMED_BY
+
 
 @dataclass(frozen=True, slots=True)
 class SignalType:
@@ -25,6 +27,7 @@ class SignalType:
     wide: bool = False
     general: bool = False  # only says what kind of signal it is; any exact type is a better name
     timing: bool = False  # only says when it is on air; any other type of signal is a better name
+    told_by: str = ""  # one of model.NAMED_BY: what a name rests on when no checksum confirms it
     settings: bool = False  # told from its parent only by its settings, and named in its place
 
 
@@ -89,6 +92,8 @@ def _parse(type_id: str, family: str, raw: dict[str, Any]) -> SignalType:
         raise ValueError(f"{type_id}: unknown kind {raw['kind']!r}")
     if raw.get("recognition", "detector") not in RECOGNITION:
         raise ValueError(f"{type_id}: unknown recognition {raw['recognition']!r}")
+    if raw.get("told_by", "") not in {"", *NAMED_BY}:
+        raise ValueError(f"{type_id}: unknown told_by {raw['told_by']!r}")
     widths = raw.get("widths_hz")
     return SignalType(
         id=type_id,
@@ -105,6 +110,7 @@ def _parse(type_id: str, family: str, raw: dict[str, Any]) -> SignalType:
         general=raw.get("general", False),
         timing=raw.get("timing", False),
         settings=raw.get("settings", False),
+        told_by=raw.get("told_by", ""),
     )
 
 
