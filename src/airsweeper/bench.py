@@ -9,7 +9,7 @@ import sys
 import time
 import tomllib
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from itertools import groupby
@@ -19,11 +19,12 @@ import numpy as np
 from scipy import stats
 
 from airsweeper.detectors import detectors, missing_programs
-from airsweeper.model import Certainty
+from airsweeper.model import Candidate, Certainty
 from airsweeper.synth import generators
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.base import IQ, Generator, gfsk, random_bits
+from airsweeper.synth.scene import Placement, drift, mix, slope
 from airsweeper.taxonomy import Quality, load
-from airsweeper.trial import analyse, one
+from airsweeper.trial import analyse, one, search
 
 QUALITY = Path(__file__).parent / "data" / "quality"
 CI_LEVELS = (10.0, 20.0)
@@ -36,12 +37,14 @@ CI_LONGEST_S = 10.0
 BUSY_HZ = (127_000_000, 162_000_000, 433_900_000, 868_500_000)
 NEGATIVE = ("noise", "comb-steady", "comb-pulsed", "pulses", "carriers", "strong")
 LIKELY_LIMIT = 0.05
+HUNT_LEAST = 0.75  # a level is set where all are found, so that one miss in four is allowed
+QUIET_LIMIT = 0.05  # findings in one search scene with nothing in it
 LUCK = 0.001  # a few wrong names in a short run prove nothing; this few by chance do
 
 
 @dataclass(frozen=True, slots=True)
 class Task:
-    kind: str  # "type" or "negative"
+    kind: str  # "type", "negative" or "search"
     name: str
     snr_db: float
     seed: int
@@ -59,6 +62,83 @@ class Result:
     took_s: float = 0.0
     seconds: float = 0.0
     peak_mb: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Hunt:
+    """A scene for the search alone: whether weak and rare signals are found, not what they are called."""
+
+    place: Callable[[np.random.Generator, float], list[Placement]]
+    bar_db: float = 0.0  # CI wants HUNT_LEAST of the trials found at this level
+    share: float = 1.0  # of the placed signals that must be found
+    seconds: float = 10.0
+    slope_db: float = 0.0
+    drift_db: float = 0.0
+
+
+def _burst(rng: np.random.Generator, seconds: float) -> IQ:
+    return gfsk(random_bits(rng, max(1, round(seconds * 19_200))), 5, 96_000, 9_600.0, 0.5)
+
+
+def _sweep(rng: np.random.Generator, seconds: float) -> IQ:
+    t = np.arange(round(seconds * 1e6)) / 1e6
+    return np.exp(1j * np.pi * 200_000 / seconds * (t - seconds / 2) ** 2).astype(np.complex64)
+
+
+BURST = Generator("burst", 96_000, 25_000, (0, 0), _burst)
+PULSE = Generator("pulse", 1_000_000, 200_000, (0, 0), _sweep)
+SEARCH_HZ, SEARCH_RATE = BUSY_HZ[2], 2_400_000
+
+
+def _once(
+    generator: Generator, on_s: float
+) -> Callable[[np.random.Generator, float], list[Placement]]:
+    """One burst in the whole recording, anywhere."""
+
+    def place(rng: np.random.Generator, snr_db: float) -> list[Placement]:
+        hz = SEARCH_HZ + round(rng.uniform(-900_000, 900_000))
+        return [Placement(generator, hz, snr_db, rng.uniform(0.1, 9.9 - on_s), on_s)]
+
+    return place
+
+
+def _hops(rng: np.random.Generator, snr_db: float) -> list[Placement]:
+    """20 visits of 19 ms to 16 channels."""
+    start = rng.uniform(0.1, 9.0)
+    channels = rng.integers(16, size=20)
+    return [
+        Placement(BURST, SEARCH_HZ + round((int(c) - 7.5) * 1e5), snr_db, start + 0.02 * n, 0.019)
+        for n, c in enumerate(channels)
+    ]
+
+
+def _row_of_voices(rng: np.random.Generator, snr_db: float) -> list[Placement]:
+    voice = generators()["nfm-voice"]
+    return [Placement(voice, SEARCH_HZ + n * 147_000 - 808_000, snr_db) for n in range(12)]
+
+
+def _nothing(rng: np.random.Generator, snr_db: float) -> list[Placement]:
+    return []
+
+
+HUNTS = {
+    "one burst of 3 s": Hunt(_once(BURST, 3.0), -6.0),
+    "one burst of 0.5 s": Hunt(_once(BURST, 0.5), -5.0),
+    "one burst of 50 ms": Hunt(_once(BURST, 0.05), -1.0),
+    "one burst of 10 ms": Hunt(_once(BURST, 0.01), 3.0),
+    "one pulse of 0.1 ms, 200 kHz wide": Hunt(_once(PULSE, 1e-4), 18.0),
+    "0.4 s of a hopping signal": Hunt(_hops, 0.0, share=0.5),
+    "one burst of 0.5 s while the gain drifts by 1 dB": Hunt(_once(BURST, 0.5), -5.0, drift_db=1.0),
+    "12 voices on a floor that slopes by 10 dB": Hunt(
+        _row_of_voices, 12.0, seconds=3.0, slope_db=10.0
+    ),
+}
+QUIET = {
+    "noise": Hunt(_nothing),
+    "noise while the gain drifts by 1 dB": Hunt(_nothing, drift_db=1.0),
+    "noise on a floor that slopes by 10 dB": Hunt(_nothing, slope_db=10.0),
+}
+HUNT_STEPS = (-6.0, -3.0, 0.0, 3.0, 6.0)  # levels of the full profile, about each bar
 
 
 @dataclass(slots=True)
@@ -87,10 +167,41 @@ def _scene(name: str, seed: int) -> list[Placement]:
     return [Placement(known[name], centre, float(rng.uniform(5, 25)))]
 
 
+def _hunt(task: Task) -> Result:
+    hunt = (HUNTS | QUIET)[task.name]
+    rng = np.random.default_rng(task.seed)
+    placed = hunt.place(rng, task.snr_db)
+    iq = mix(placed, SEARCH_HZ, SEARCH_RATE, hunt.seconds, rng)
+    if hunt.slope_db:
+        iq = slope(iq, hunt.slope_db)
+    if hunt.drift_db:
+        iq = drift(iq, SEARCH_RATE, hunt.drift_db)
+    candidates = search(iq, SEARCH_HZ, SEARCH_RATE)
+    hits = sum(any(_is_at(c, p) for c in candidates) for p in placed)
+    return Result(
+        task,
+        found=bool(placed) and hits >= hunt.share * len(placed),
+        candidates=len(candidates),
+        seconds=hunt.seconds,
+    )
+
+
+def _is_at(c: Candidate, p: Placement) -> bool:
+    """Whether a candidate is this signal: at its place, on air at its time and not far wider."""
+    stop = p.start_s + (p.seconds or 1e9)
+    return (
+        abs(c.centre_hz - p.centre_hz) <= p.generator.width_hz / 2 + 2_000
+        and c.width_hz < 3 * p.generator.width_hz
+        and any(s.start < stop + 0.2 and s.stop > p.start_s - 0.2 for s in c.spans)
+    )
+
+
 def work(task: Task) -> Result:
     began = time.monotonic()
     known = load()
-    if task.kind == "negative":
+    if task.kind == "search":
+        result = _hunt(task)
+    elif task.kind == "negative":
         seconds = 3.0
         centre = BUSY_HZ[task.seed % len(BUSY_HZ)]
         found = analyse(_scene(task.name, task.seed), centre, seconds, task.seed)
@@ -166,6 +277,19 @@ def tasks_for(
     return out + [Task("negative", n, 0, s) for n in NEGATIVE for s in range(negative)]
 
 
+def hunts_for(part: int, parts: int, steps: Sequence[float], trials: int) -> list[Task]:
+    """The search scenes of one shard. The scenes with nothing in them are as many again."""
+    names = list(HUNTS)[part - 1 :: parts]
+    out = [
+        Task("search", name, HUNTS[name].bar_db + step, seed + 1)
+        for name in names
+        for step in steps
+        for seed in range(trials)
+    ]
+    quiet = list(QUIET)[part - 1 :: parts]
+    return out + [Task("search", n, 0.0, s + 1) for n in quiet for s in range(len(steps) * trials)]
+
+
 @dataclass(slots=True)
 class Summary:
     scores: dict[tuple[str, float], Score]
@@ -175,6 +299,12 @@ class Summary:
     sure_names: list[str]
     candidates: int
     results: list[Result]
+    hunts: dict[tuple[str, float], Score]  # the search scenes, by name and level
+
+    @property
+    def quiet(self) -> list[Result]:
+        """The search scenes with nothing in them."""
+        return [r for r in self.results if r.task.kind == "search" and r.task.name in QUIET]
 
 
 def summarise(results: Sequence[Result]) -> Summary:
@@ -183,7 +313,13 @@ def summarise(results: Sequence[Result]) -> Summary:
     given: dict[str, int] = defaultdict(int)
     trials: dict[str, int] = defaultdict(int)
     likely, candidates, sure = 0, 0, []
+    hunts: dict[tuple[str, float], Score] = defaultdict(Score)
     for r in results:
+        if r.task.kind == "search":
+            if r.task.name in HUNTS:
+                hunts[r.task.name, r.task.snr_db].trials += 1
+                hunts[r.task.name, r.task.snr_db].found += r.found
+            continue
         if r.task.kind == "negative":
             candidates += r.candidates
             likely += sum(level == Certainty.LIKELY for _, level in r.others)
@@ -206,7 +342,16 @@ def summarise(results: Sequence[Result]) -> Summary:
         others = sum(count for t, count in trials.items() if not known.related(t, name))
         false_trials[name] = others
         false_names[name] = given[name] / others if others else 0.0
-    return Summary(dict(scores), false_names, false_trials, likely, sure, candidates, list(results))
+    return Summary(
+        dict(scores),
+        false_names,
+        false_trials,
+        likely,
+        sure,
+        candidates,
+        list(results),
+        dict(hunts),
+    )
 
 
 def judge(summary: Summary) -> list[str]:
@@ -217,6 +362,12 @@ def judge(summary: Summary) -> list[str]:
         problems.append(
             f"{summary.likely_names} likely names for {summary.candidates} candidates that were no signal"
         )
+    for (name, level), score in summary.hunts.items():
+        if level >= HUNTS[name].bar_db and score.found < HUNT_LEAST * score.trials:
+            problems.append(f"{name}: found {score.found} of {score.trials} at {level:g} dB")
+    false = sum(r.candidates for r in summary.quiet)
+    if float(stats.poisson.sf(false - 1, QUIET_LIMIT * len(summary.quiet))) < LUCK:
+        problems.append(f"{false} findings in {len(summary.quiet)} scenes with nothing in them")
     for type_id in sorted({name for name, _ in summary.scores}):
         quality = known.quality.get(type_id)
         if quality is None:
@@ -315,6 +466,8 @@ def table(summary: Summary, title: str) -> str:
             wrong = f"{summary.false_names[name]:.1%}"
             lines.append(f"| {known[name].label} | {' | '.join(cells)} | {reached} | {wrong} |")
         lines.append("")
+    if summary.hunts:
+        lines += _hunt_table(summary)
     count = sum(r.task.kind == "negative" for r in summary.results)
     if count:
         lines += [
@@ -325,6 +478,27 @@ def table(summary: Summary, title: str) -> str:
             "",
         ]
     return "\n".join(lines)
+
+
+def _hunt_table(summary: Summary) -> list[str]:
+    lines = [
+        "## Weak and rare signals",
+        "",
+        "Whether the search finds a signal at all, before anything is named. Each scene is 10 seconds long, or 3 for the",
+        "voices. The level is the power while on air over the noise in the signal's own width.",
+        "",
+        "| Scene | Level: share found |",
+        "| --- | --- |",
+    ]
+    for name, members in groupby(sorted(summary.hunts), key=lambda key: key[0]):
+        shares = [
+            f"{key[1]:g} dB: {summary.hunts[key].found / summary.hunts[key].trials:.0%}"
+            for key in members
+        ]
+        lines.append(f"| {name} | {', '.join(shares)} |")
+    minutes = sum(r.seconds for r in summary.quiet) / 60
+    false = sum(r.candidates for r in summary.quiet)
+    return [*lines, "", f"{minutes:.0f} minutes with nothing in them gave {false} findings.", ""]
 
 
 def _speed(summary: Summary) -> str:
@@ -362,9 +536,12 @@ def run(
     if profile == "local":
         return _local(chosen, background, trials or 5)
     quick = [t for t in chosen if generators()[t].min_seconds <= CI_LONGEST_S]
+    hunting = not families and not types  # these scenes belong to no type
     began = time.monotonic()
     if update or profile == "full":
         tasks = tasks_for(chosen, FULL_LEVELS, trials or 40, 24)
+        if hunting:
+            tasks += hunts_for(part, parts, HUNT_STEPS, trials or 40)
         print(f"{len(tasks)} trials", file=sys.stderr, flush=True)
         summary = summarise(execute(tasks, jobs))
         title = "Benchmark"
@@ -372,7 +549,10 @@ def run(
             ci = summarise(execute(tasks_for(quick, CI_LEVELS, 6, 0), jobs))
             update_quality(summary, ci)
     else:
-        summary = summarise(execute(tasks_for(quick, CI_LEVELS, trials or 6, 8), jobs))
+        tasks = tasks_for(quick, CI_LEVELS, trials or 6, 8)
+        if hunting:
+            tasks += hunts_for(part, parts, (0.0,), trials or 6)
+        summary = summarise(execute(tasks, jobs))
         title = "Benchmark, short profile"
     text = table(summary, title)
     if out:

@@ -10,8 +10,11 @@ import pytest
 from airsweeper import candidates as finding
 from airsweeper.channel import Channeliser
 from airsweeper.model import Candidate, Span
+from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey, make_survey
-from airsweeper.synth.scene import Placement
+from airsweeper.synth import generators
+from airsweeper.synth.base import Generator, fm
+from airsweeper.synth.scene import Placement, drift, mix, slope, write_scene
 from tests.helpers import CENTRE, RATE, record, tone
 
 
@@ -61,6 +64,53 @@ def test_wide_signal_does_not_raise_its_own_floor(tmp_path: Path) -> None:
     _, reader = record(tmp_path, [Placement(noise, CENTRE, 15.0)])
     found = finding.find(make_survey(reader))
     assert max(c.width_hz for c in found) == pytest.approx(1_000_000, rel=0.1)
+
+
+def _found(folder: Path, iq: np.ndarray) -> list[Candidate]:
+    meta = write_scene(folder, "scene", iq, CENTRE, RATE)
+    with Reader(folder, meta) as reader:
+        return finding.find(make_survey(reader))
+
+
+def test_narrow_signals_on_a_sloping_floor_stay_apart(tmp_path: Path) -> None:
+    voice = generators()["nfm-voice"]
+    places = [CENTRE - 808_000 + n * 147_000 for n in range(12)]
+    placed = [Placement(voice, hz, 12.0) for hz in places]
+    iq = mix(placed, CENTRE, RATE, 3.0, np.random.default_rng(1), tilt_db=0)
+    found = _found(tmp_path, slope(iq, 12.0))
+    assert [min(places, key=lambda hz: abs(hz - c.centre_hz)) for c in found] == places
+    assert all(c.width_hz < 25_000 for c in found)
+
+
+def test_weak_burst_is_found_with_its_time(tmp_path: Path) -> None:
+    # 50 ms at the level of the noise in its own width: no single cell of the burst map stands out
+    hits = 0
+    for seed in range(8):
+        steps = np.random.default_rng(seed + 100).choice([-1.0, 1.0], 1200)
+
+        def make(rng: np.random.Generator, seconds: float, steps: np.ndarray = steps) -> np.ndarray:
+            return fm(np.repeat(steps, 4)[: round(seconds * 96_000)] * 6_000, 96_000)
+
+        burst = Generator("burst", 96_000, 25_000, (0, 0), make)
+        placed = [Placement(burst, CENTRE + 250_000, 1.0, start_s=2.0, seconds=0.05)]
+        _, reader = record(tmp_path, placed, seconds=5.0, seed=seed)
+        with reader:
+            found = finding.find(make_survey(reader))
+        hits += any(
+            abs(c.centre_hz - CENTRE - 250_000) < 10_000
+            and abs(c.spans[0].start - 2.0) < 0.03
+            and c.on_air_s < 0.15
+            for c in found
+        )
+    assert hits >= 6
+
+
+def test_drifting_gain_makes_no_candidates(tmp_path: Path) -> None:
+    total = 0
+    for seed in range(4):
+        iq = mix([], CENTRE, RATE, 10.0, np.random.default_rng(seed))
+        total += len(_found(tmp_path, drift(iq, RATE, 1.0)))
+    assert total <= 1
 
 
 def _candidate(low: int, high: int, seconds: float) -> Candidate:

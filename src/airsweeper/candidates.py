@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import ndimage, optimize, stats
+from scipy import ndimage, optimize, special, stats
 
 from airsweeper.model import Candidate, Span, shared_time
-from airsweeper.survey import GROUP, Survey
+from airsweeper.survey import GROUP, LOWEST_DB, OVERLAPPED, UNDER, Survey
 
 STEADY_DB = 3.0  # mean over the floor
 LINE_DB = 0.8  # one bin over its neighbours
@@ -28,12 +28,31 @@ CLICK_HZ, CLICK_S = 15_000, 0.008
 EDGE_HZ = 5_000
 MAX_SPANS = 2000
 MAX_CANDIDATES = 6000
-HALF_DB = 10.0 ** (np.arange(256) / 20.0)  # burst map step to power over the floor
+# The scan for weak bursts looks through boxes of many lengths and widths.
+SCAN_ROWS = (1, 2, 4, 8, 16, 32, 64)  # rows of the burst map (2 ms) and of the waterfall (100 ms)
+SCAN_CELLS = (1, 2, 4, 8, 16, 32)  # columns of the burst map, up to about 150 kHz
+SCAN_BINS = (1, 2, 4, 8, 16)  # bins of the waterfall, up to about 20 kHz
+SCAN_LEAST = 4  # cells in a box; in fewer, the search cell by cell sees more
+SCAN_SIGMA = 9.0  # noise alone needs 6; the rest is for receivers, whose floor is never quite even
+AROUND_HZ = 490_000  # a box is compared with this much of the spectrum at the same moment
+BESIDE = 2.5  # how much higher the bar is beside a steady line, which wanders
+BESIDE_DB = 0.35  # a line this far out of its neighbours counts, though it is too weak to report
+SKIRT = 100.0  # a signal this much stronger lifts its surroundings while it is on air
+SCAN_CLIP = 100.0  # power over the floor above which a cell counts no further
+SCAN_CHUNK = 1024  # rows of the burst map in memory at a time
+SCAN_KEPT = 5000  # boxes kept from one scale in one chunk
+STEP_POWER = 10.0 ** ((np.arange(256) - UNDER) / 20.0)  # burst map step to power over the floor
+HALF_DB = np.maximum(
+    STEP_POWER, 1.0
+)  # the same, with everything under the floor counted as the floor
 
 # Neighbouring bins behind a Hann window are partly the same noise, so four bins count for fewer.
 _ALIKE = np.array([1.0, 2 / 3, 1 / 6, 0.0])
 _WEIGHTS = np.linalg.eigvalsh(_ALIKE[np.abs(np.subtract.outer(np.arange(4), np.arange(4)))])
 _INDEPENDENT = float(_WEIGHTS.sum() ** 2 / (_WEIGHTS**2).sum())
+
+
+type _Area = tuple[float, float, float, float]  # first and last row, first and last column
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +64,7 @@ class _Patch:
     power: float
 
 
-def noise_tail(ratio: float, averages: int) -> float:
+def noise_tail(ratio: float, averages: float) -> float:
     """Chance that a cell of noise exceeds ratio times its mean.
 
     A cell is a weighted sum of exponential variables, for which a saddle-point formula is accurate far into the tail.
@@ -64,10 +83,15 @@ def noise_tail(ratio: float, averages: int) -> float:
 
 
 def burst_threshold_db(survey: Survey, false_per_recording: float = 0.03) -> float:
-    """The level that a cell of noise passes about false_per_recording times in the whole map."""
+    """The level that a cell of noise passes about false_per_recording times in the whole map.
+
+    It is the level for transforms that do not overlap, so with those that do it is passed even less. A lower one
+    would break a wide pulse into more pieces, and the scan finds the weaker signals.
+    """
+    averages = survey.averages / OVERLAPPED
     cells = max(1.0, survey.seconds / survey.burst_row_s * survey.burst_freqs.size)
     wanted = false_per_recording / cells
-    ratio = float(optimize.brentq(lambda r: noise_tail(r, survey.averages) - wanted, 1.5, 200))
+    ratio = float(optimize.brentq(lambda r: noise_tail(r, averages) - wanted, 1.5, 200))
     return 10.0 * float(np.log10(ratio)) + 0.5  # the map holds rounded half-dB steps
 
 
@@ -286,7 +310,7 @@ def _broadband(survey: Survey) -> list[_Patch]:
     if where.size < 40:
         return []
     out = []
-    raised = survey.bursts[:, where[0] : where[-1] + 1] > round(GROW_DB * 2)
+    raised = survey.bursts[:, where[0] : where[-1] + 1] > round(GROW_DB * 2) + UNDER
     share = raised.mean(axis=1)
     if np.median(share) > 0.2:  # a slice that is always this full has no pulses to tell apart
         return []
@@ -324,8 +348,8 @@ def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> 
     """Connected areas of the burst map that hold at least one cell noise would not reach."""
     assert survey.bursts is not None
     cells = survey.bursts
-    hit = round(burst_threshold_db(survey) * 2)
-    grow = round(GROW_DB * 2)
+    hit = round(burst_threshold_db(survey) * 2) + UNDER
+    grow = round(GROW_DB * 2) + UNDER
     mask = (cells > grow) & _usable_columns(survey) & ~skip
     out = []
     for patch in moments:
@@ -362,6 +386,218 @@ def _patches(survey: Survey, skip: NDArray[np.bool_], moments: list[_Patch]) -> 
     return out
 
 
+def _freedom(transforms: float, bins: int) -> float:
+    """How many independent values the mean over a box holds."""
+    alike = bins + 2 * (bins - 1) * _ALIKE[1] ** 2 + 2 * max(0, bins - 2) * _ALIKE[2] ** 2
+    return transforms * bins**2 / alike
+
+
+def _boxes(
+    power: NDArray[np.float32],
+    raised_bar: NDArray[np.bool_],
+    heights: Sequence[int],
+    widths: Sequence[int],
+    around: int,
+    freedom: Callable[[int, int], float],
+) -> NDArray[np.float64]:
+    """Boxes of power (rows by columns, noise 1) that stand out of their surroundings at the same moment.
+
+    Comparing within one moment cancels changes of gain. Each line holds: score (1 at the limit), first and last row,
+    first and last column, and power over the floor.
+    """
+    size = power.shape[1]
+    beside = np.concatenate([[0], np.cumsum(raised_bar)])
+    left = np.clip(np.arange(size) - around // 2, 0, size - around)
+    found = [np.empty((0, 6))]
+    level, height = power, 1  # means over half a box, except for the lowest box
+    for tall in heights:
+        if tall > power.shape[0]:
+            break
+        half = max(1, tall // 2)
+        if half > height:
+            count = level.shape[0] // 2
+            level = 0.5 * (level[: 2 * count : 2] + level[1 : 2 * count : 2])
+            height = half
+        means = level if tall == 1 else 0.5 * (level[1:] + level[:-1])
+        total = np.zeros((means.shape[0], size + 1), np.float32)
+        np.cumsum(means, axis=1, out=total[:, 1:])
+        near = (total[:, left + around] - total[:, left]) / np.float32(around)
+        for wide in widths:
+            if tall * wide < SCAN_LEAST or wide > around // 3:
+                continue
+            step = max(1, wide // 4)
+            first = np.arange(0, size - wide + 1, step)
+            values = freedom(tall, wide)
+            limit = float(special.gammainccinv(values, stats.norm.sf(SCAN_SIGMA))) / values - 1.0
+            bar = np.where(beside[first + wide] > beside[first], BESIDE, 1.0) * limit
+            box = total[:, wide::step] - total[:, : size - wide + 1 : step]
+            level_near = near[:, wide // 2 : wide // 2 + first[-1] + 1 : step]
+            row, column = np.nonzero(box > level_near * (wide * (1.0 + bar)).astype(np.float32))
+            if not row.size:
+                continue
+            excess = box[row, column] / (wide * level_near[row, column]) - 1.0
+            score = excess / bar[column]
+            if score.size > SCAN_KEPT:
+                best = np.argpartition(score, -SCAN_KEPT)[-SCAN_KEPT:]
+                row, column, excess, score = row[best], column[best], excess[best], score[best]
+            start = row * half
+            low = first[column]
+            found.append(np.stack([score, start, start + tall, low, low + wide, excess], axis=1))
+    return np.concatenate(found)
+
+
+def _scan(survey: Survey, steady: Sequence[Candidate], known: Sequence[_Patch]) -> list[_Patch]:
+    """Weak bursts: the mean over many lengths and widths shows what no single cell of a map does.
+
+    The burst map gives the lengths up to 0.1 s and the waterfall the longer ones. Both are compared with the median of
+    the recording first, so a signal that is on air for half of it or more is left to the steady search.
+    """
+    assert survey.bursts is not None
+    usable = survey.usable
+    first, last = usable.start // GROUP + 1, usable.stop // GROUP - 1  # columns
+    around = min(last - first, round(AROUND_HZ / (GROUP * survey.bin_hz)))
+    if around < 3:
+        return []
+    step = round(survey.row_s / survey.burst_row_s)
+    bins = slice(first * GROUP, last * GROUP)
+    fine = np.exp(survey.waterfall_db[:, bins].astype(np.float32) * np.float32(np.log(10) / 10))
+    rows = fine.shape[0]
+    median = np.median(fine, axis=0)
+    # what is already found is set to the noise level, and boxes that touch it are dropped
+    lines = np.zeros(median.size, bool)
+    taken: list[_Area] = [(p.start, p.stop, p.low - first, p.high - first) for p in known]
+    for c in steady:
+        low = (c.low_hz - survey.freqs[0]) / survey.bin_hz / GROUP - first
+        high = low + c.width_hz / survey.bin_hz / GROUP
+        if c.duty > 0.5:
+            lines[max(0, int(low * GROUP) - 8) : max(0, int(high * GROUP) + 9)] = True
+        if c.duty > 0.5 or high - low < around / 2:  # more bursts of a known signal are no news
+            taken.append((0, rows * step, low, high))
+        else:
+            taken += [
+                (s.start / survey.burst_row_s, s.stop / survey.burst_row_s, low, high)
+                for s in c.spans
+            ]
+    # a line is there in the quieter rows as well; a burst that lasts a third of the recording is not
+    level = np.partition(fine, rows // 5, axis=0)[rows // 5]
+    level = 10 * np.log10(ndimage.uniform_filter1d(level, 3, mode="nearest"))
+    out = level - ndimage.median_filter(level, 41, mode="nearest")
+    transforms = survey.row_s * survey.bin_hz  # in one row of the waterfall
+    noise = 4.34 * 1.43 / np.sqrt(3 * transforms * rows)
+    lines |= ndimage.binary_dilation(out > max(BESIDE_DB, 5 * noise), iterations=6)
+
+    def blank(power: NDArray[np.float32], start: int, tall: int, wide: int) -> None:
+        """Set what is known to 1, in a map whose first row is start and whose cells are tall and wide."""
+        for a, b, low, high in taken:
+            top, bottom = int(a // tall) - 1 - start, int(-(-b // tall)) + 1 - start
+            if bottom > 0 and top < power.shape[0]:
+                left, right = int(low * wide) - wide, int(high * wide) + 1 + wide
+                power[max(0, top) : bottom, max(0, left) : max(0, right)] = 1.0
+
+    def freedom(count: float, wide: int) -> float:
+        # the median that everything is divided by is itself only an estimate
+        return _freedom(count, wide) / (1 + 1.57 * count / (transforms * rows))
+
+    fine /= median
+    np.minimum(fine, SCAN_CLIP, out=fine)
+    blank(fine, 0, step, GROUP)
+    slow = _boxes(
+        fine,
+        lines,
+        [n for n in SCAN_ROWS if n <= rows // 3],
+        SCAN_BINS,
+        around * GROUP,
+        lambda tall, wide: freedom(tall * transforms, wide),
+    )
+    slow[:, 1:3] *= step
+    slow[:, 3:5] /= GROUP
+    found = [slow]
+    floor = 10 ** ((survey.burst_offset()[first:last] / 2.0 + LOWEST_DB) / 10)
+    quiet = (median.reshape(-1, GROUP).mean(axis=1) / floor).astype(np.float32)
+    table = STEP_POWER.astype(np.float32)
+    beside = lines.reshape(-1, GROUP).any(axis=1)
+    longest = SCAN_ROWS[-1]
+    for start in range(0, survey.bursts.shape[0], SCAN_CHUNK - longest):
+        power = table[survey.bursts[start : start + SCAN_CHUNK, first:last]] / quiet
+        np.minimum(power, SCAN_CLIP, out=power)
+        blank(power, start, 1, 1)
+        part = _boxes(
+            power,
+            beside,
+            SCAN_ROWS,
+            SCAN_CELLS,
+            around,
+            lambda tall, wide: freedom(tall * survey.averages, GROUP * wide),
+        )
+        part[:, 1:3] += start
+        found.append(part)
+    loud: list[_Patch] = []
+    for c in steady:
+        if c.duty > 0.9:
+            continue  # its skirts are in the median
+        # one that is on for a third of the time also shifts the median, which shows when it is off
+        spans = c.spans if c.duty < 0.3 else (Span(0.0, survey.seconds),)
+        low, high = ((hz - survey.freqs[0]) / survey.bin_hz / GROUP for hz in (c.low_hz, c.high_hz))
+        power = 10 ** (c.snr_db / 10)
+        loud += [
+            _Patch(
+                int(low),
+                int(high) + 1,
+                int(s.start / survey.burst_row_s),
+                int(s.stop / survey.burst_row_s) + 1,
+                power,
+            )
+            for s in spans
+        ]
+    return _no_skirts(_best(np.concatenate(found), taken, first), [*known, *loud], around)
+
+
+def _best(boxes: NDArray[np.float64], taken: Sequence[_Area], first: int) -> list[_Patch]:
+    """The best box of each group that touch each other, away from everything already taken."""
+    out: list[_Patch] = []
+    boxes = boxes[np.argsort(-boxes[:, 0], kind="stable")]
+    for a, b, low, high in taken:
+        if not len(boxes):
+            return out
+        boxes = boxes[~_touches(boxes, a, b, low, high)]
+    while len(boxes) and len(out) < MAX_SPANS:
+        _, a, b, low, high, excess = boxes[0].tolist()
+        left, right = first + int(low), first + int(-(-high // 1))
+        out.append(_Patch(left, right, int(a), int(b), excess))
+        boxes = boxes[~_touches(boxes, a, b, low, high)]
+    return out
+
+
+def _no_skirts(found: Sequence[_Patch], loud: Sequence[_Patch], around: int) -> list[_Patch]:
+    """Leave out what a much stronger signal close by lifts while it is on air."""
+    others = np.array([(p.start, p.stop, p.low, p.high, p.power) for p in loud]).reshape(-1, 5)
+    start, stop, low, high, power = others.T
+    reach = np.clip(3 * (high - low), around / 2, around)
+    return [
+        p
+        for p in found
+        if not np.any(
+            (power > SKIRT * p.power)
+            & (start < p.stop)
+            & (stop > p.start)
+            & (np.maximum(low - p.high, p.low - high) < reach)
+        )
+    ]
+
+
+def _touches(
+    boxes: NDArray[np.float64], start: float, stop: float, low: float, high: float
+) -> NDArray[np.bool_]:
+    """Boxes that share time with an area and are within half its width of it, or a cell."""
+    reach = max(1.0, 0.5 * (high - low))
+    return (
+        (boxes[:, 1] < stop + 1)
+        & (boxes[:, 2] > start - 1)
+        & (boxes[:, 3] < high + reach)
+        & (boxes[:, 4] > low - reach)
+    )
+
+
 def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> list[Candidate]:
     group_hz = GROUP * survey.bin_hz
     skip = np.zeros(survey.burst_freqs.size, bool)
@@ -371,7 +607,9 @@ def _bursts(survey: Survey, steady: list[Candidate], moments: list[_Patch]) -> l
             b = int((c.high_hz - survey.freqs[0]) // group_hz) + 1
             skip[max(0, a) : b] = True
     clusters: list[list[_Patch]] = []
-    for patch in sorted(_patches(survey, skip, moments), key=lambda p: p.low + p.high):
+    patches = _patches(survey, skip, moments)
+    patches += _scan(survey, steady, patches + moments)
+    for patch in sorted(patches, key=lambda p: p.low + p.high):
         middle, width = (patch.low + patch.high) / 2, patch.high - patch.low
         for cluster in reversed(clusters[-40:]):
             other = cluster[0]

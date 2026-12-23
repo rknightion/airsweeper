@@ -17,7 +17,12 @@ BURST_S = 0.002
 ROW_S = 0.1
 GROUP = 4  # bins in a cell of the burst map
 HANN_ENBW = 1.5  # noise bandwidth of the window, in bins
-LOWEST_DB = -125.0  # the burst map holds half-dB steps from here
+OVERLAPPED = 1.895  # what a second set of transforms, half a step later, adds: they share 1/36 of their noise
+LOWEST_DB = -125.0  # the burst map is made in half-dB steps from here
+UNDER = 20  # steps under the floor that the finished map still holds: quiet moments count in a mean
+EDGE = 80  # bins on each side of a possible edge of a wide signal, about 100 kHz
+EDGE_REACH = 450  # bins from the end of a raised stretch in which its edge may lie
+EDGE_DB = 1.0  # the least step that counts as an edge
 
 
 @dataclass(slots=True)
@@ -29,14 +34,14 @@ class Survey:
     clip: float
     row_s: float
     burst_row_s: float
-    averages: int  # transforms in one row of the burst map
+    averages: float  # independent transforms in one row of the burst map
     freqs: NDArray[np.float64]
     mean_db: NDArray[np.float32]
     floor_db: NDArray[np.float32]
     max_db: NDArray[np.float32]
     waterfall_db: NDArray[np.float16]
     burst_freqs: NDArray[np.float64]
-    bursts: NDArray[np.uint8] | None = None  # half-dB steps above the floor
+    bursts: NDArray[np.uint8] | None = None  # half-dB steps from UNDER steps below the floor
 
     @property
     def bin_hz(self) -> float:
@@ -57,6 +62,12 @@ class Survey:
         """Noise power per Hz between two frequencies, full scale 1.0."""
         part = self.floor_db[self.index(low_hz) : self.index(high_hz) + 1]
         return float(np.mean(10.0 ** (part / 10.0))) / (HANN_ENBW * self.bin_hz)
+
+    def burst_offset(self) -> NDArray[np.int16]:
+        """The floor of each cell of the burst map, in half-dB steps from LOWEST_DB."""
+        power = 10 ** (self.floor_db.astype(np.float64) / 10)
+        cells = 10 * np.log10(power.reshape(-1, GROUP).mean(axis=1))
+        return np.rint((cells - LOWEST_DB) * 2.0).astype(np.int16)
 
     def noise_rms(self) -> float:
         """The quiet floor of one of I or Q over the whole rate, from the quieter part of the slice."""
@@ -106,7 +117,7 @@ class Survey:
                 clip=float(n[4]),
                 row_s=float(n[5]),
                 burst_row_s=float(n[6]),
-                averages=int(n[7]),
+                averages=float(n[7]),
                 freqs=freqs,
                 mean_db=data["mean_db"],
                 floor_db=data["floor_db"],
@@ -126,6 +137,22 @@ def transform_size(rate_hz: int) -> int:
     return 2 ** max(8, round(np.log2(rate_hz / BIN_HZ)))
 
 
+def _steep(part: NDArray[np.float32], raised: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """The raised stretches that begin or end with a step, as a signal does. A sloping floor has none."""
+    level = np.pad(ndimage.median_filter(part, 31, mode="nearest").astype(float), EDGE, "edge")
+    total = np.concatenate([[0.0], np.cumsum(level)])
+    means = (total[EDGE:] - total[:-EDGE]) / EDGE
+    step = np.abs(means[EDGE:] - means[:-EDGE])  # between the means on the two sides of a bin
+    out = np.zeros_like(raised)
+    labels, _ = ndimage.label(raised)
+    for (where,) in ndimage.find_objects(labels):
+        ends = [
+            step[max(0, end - EDGE_REACH) : end + EDGE_REACH] for end in (where.start, where.stop)
+        ]
+        out[where] = max(float(end.max()) for end in ends) > EDGE_DB
+    return out
+
+
 def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDArray[np.float32]:
     """The noise level per bin, from the quieter of its neighbours.
 
@@ -136,7 +163,7 @@ def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDAr
     near = near + 4.34 * 0.674 * spread
     far = ndimage.percentile_filter(part, 10, size=min(4001, 2 * part.size - 1), mode="nearest")
     far = far + 4.34 * 1.282 * spread
-    floor = np.where(near > far + 3.0, far, near)
+    floor = np.where(_steep(part, near > far + 3.0), far, near)
     out = np.empty_like(median_db)
     out[usable] = ndimage.uniform_filter1d(floor, 101, mode="nearest")
     out[: usable.start] = out[usable.start]
@@ -144,7 +171,8 @@ def _floor(median_db: NDArray[np.float32], usable: slice, spread: float) -> NDAr
     return out
 
 
-def make_survey(reader: Reader, usable_hz: int = 0) -> Survey:
+def make_survey(reader: Reader, usable_hz: int = 0, burst_map: bool = True) -> Survey:
+    """Survey a recording. Without the burst map, which is never stored, it takes half as long."""
     meta = reader.meta
     rate = meta.rate_hz
     size = transform_size(rate)
@@ -158,18 +186,29 @@ def make_survey(reader: Reader, usable_hz: int = 0) -> Survey:
     if rows < 3:
         raise ValueError("the recording is too short to analyse")
     waterfall = np.empty((rows, size), np.float32)
-    bursts = np.empty((rows * per_row, size // GROUP), np.uint8)
+    bursts = np.empty((rows * per_row, size // GROUP), np.uint8) if burst_map else None
     clipped = 0
     limit = 0.985
-    for row in range(rows):
-        iq = reader.read(row * block, block)
-        parts = iq.view(np.float32)
-        clipped += int(np.count_nonzero(np.abs(parts) >= limit))
+
+    def spectrum(iq: NDArray[np.complex64]) -> NDArray[np.float32]:
+        """The mean power of each bin in each row of the burst map."""
         spectra = fft.fft(iq.reshape(-1, size) * window, axis=1, overwrite_x=True)
         power = (spectra.real**2 + spectra.imag**2) * norm
-        power = fft.fftshift(power, axes=1)
-        short = power.reshape(per_row, averages, size).mean(axis=1)
+        return fft.fftshift(power, axes=1).reshape(per_row, averages, size).mean(axis=1)
+
+    for row in range(rows):
+        iq = reader.read(row * block, block + size // 2)
+        parts = iq[:block].view(np.float32)
+        clipped += int(np.count_nonzero(np.abs(parts) >= limit))
+        short = spectrum(iq[:block])
         waterfall[row] = short.mean(axis=0)
+        if bursts is None:
+            continue
+        # the window hides what falls between two transforms, so a second set looks there
+        later = iq[size // 2 :]
+        if later.size < block:  # the end of the recording: look at its last part twice
+            later = np.concatenate([later, iq[later.size : block]])
+        short = 0.5 * (short + spectrum(later))
         cells = short.reshape(per_row, size // GROUP, GROUP).mean(axis=2)
         level = (10.0 * np.log10(cells + 1e-20) - LOWEST_DB) * 2.0
         bursts[row * per_row : (row + 1) * per_row] = np.clip(np.rint(level), 0, 255)
@@ -183,7 +222,7 @@ def make_survey(reader: Reader, usable_hz: int = 0) -> Survey:
         clip=clipped / (2 * rows * block),
         row_s=block / rate,
         burst_row_s=burst_row_s,
-        averages=averages,
+        averages=averages * OVERLAPPED,
         freqs=freqs,
         mean_db=(10 * np.log10(waterfall.mean(axis=0))).astype(np.float32),
         floor_db=np.empty(0, np.float32),
@@ -195,10 +234,9 @@ def make_survey(reader: Reader, usable_hz: int = 0) -> Survey:
     # the median of each bin still wobbles by about this much, which pulls a low percentile down
     spread = 1.25 / np.sqrt(rows * per_row * averages)
     survey.floor_db = _floor(median_db, survey.usable, spread)
-    floor_cells = 10 * np.log10(
-        (10 ** (survey.floor_db.astype(np.float64) / 10)).reshape(-1, GROUP).mean(axis=1)
-    )
-    offset = np.rint((floor_cells - LOWEST_DB) * 2.0).astype(np.int16)
+    if bursts is None:
+        return survey
+    offset = survey.burst_offset() - UNDER
     for start in range(0, bursts.shape[0], 4096):
         part = bursts[start : start + 4096]
         part[:] = np.clip(part.astype(np.int16) - offset, 0, 255)

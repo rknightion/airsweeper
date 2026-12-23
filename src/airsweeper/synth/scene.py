@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import signal
+from scipy import fft, signal
 
 from airsweeper.sigmf import Meta, write_iq
 from airsweeper.synth.base import Generator
@@ -85,6 +85,18 @@ def mix(
         turn = np.exp(2j * np.pi * (phase % 1.0 + rng.random())).astype(np.complex64)
         out[first : first + iq.size] += np.float32(np.sqrt(power)) * iq * turn
     return out
+
+
+def slope(iq: NDArray[np.complex64], slope_db: float) -> NDArray[np.complex64]:
+    """Tilt a whole scene in a straight line by slope_db from its lowest to its highest frequency."""
+    line = np.fft.fftfreq(iq.size).astype(np.float32)
+    return fft.ifft(fft.fft(iq) * 10 ** (slope_db / 20 * line)).astype(np.complex64)
+
+
+def drift(iq: NDArray[np.complex64], rate_hz: int, drift_db: float) -> NDArray[np.complex64]:
+    """Let the gain of a whole scene wander up and down by drift_db, once in seven seconds."""
+    turn = np.sin(2 * np.pi / 7 / rate_hz * np.arange(iq.size))
+    return (iq * 10 ** (drift_db / 20 * turn)).astype(np.complex64)
 
 
 def write_scene(

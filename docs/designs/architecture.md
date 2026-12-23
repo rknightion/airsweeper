@@ -27,6 +27,15 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     `trial.py` is shared by the tests and the benchmark, `demo.py` runs the demo, and `reference.py` handles the register.
 *   **Burst search.** The threshold is set for 0.03 false patches in a recording, not one, with a saddle-point formula in
     place of the chi-squared distribution: neighbouring bins behind a Hann window are not independent.
+*   **Burst map.** It is made from two sets of transforms, the second half a step later, because the window hides a pulse
+    that falls between two transforms. The waterfall still uses the first set alone. Prepare leaves the burst map out.
+*   **Scan.** A third search looks for signals too weak or too short for a single cell. It takes the mean power in boxes
+    of many lengths (2 ms to 6.4 s) and widths (1 to 150 kHz) and compares each box with the 490 kHz around it at the
+    same moment, so a change of gain cancels out. Each bin is first divided by its median over the recording. The scan
+    leaves out what the other two searches found, wants more beside a steady line, and drops the skirts of a much
+    stronger signal. Peak hold, a 99.9% level and spectral kurtosis were tried on real recordings and were worse.
+*   **Floor.** The wide neighbourhood decides only where the raised part begins or ends with a step. Without that rule, a
+    floor that slopes counted as a wide signal and swallowed the narrow ones on it.
 *   **Weak lines.** A bin that stands 0.8 dB over its neighbours in the mean of the whole recording is a hit as well. It
     finds Morse code, PSK31 and FT8 at 12 dB, which are far narrower than a bin.
 *   **Overload.** When a whole slice rises for a moment, the narrow signal that caused it is taken out as a candidate.
@@ -43,7 +52,9 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     experimental. Finding fewer than 90% at 15 dB is a separate mark, "misses some", and does not lower the certainty of
     the names that are given. CI compares wrong names with their limit by a binomial test, since its runs are short.
 *   **Several radios.** `run` tells its recorders what each radio can do, because one that is in use cannot be asked.
-*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side.
+*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side. Scenes for the
+    search alone hold one short burst, a hopping signal, a sloping floor or a drifting gain, and are judged on what is
+    found, not on its name. Scenes with nothing in them count false findings.
 *   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
     image on both processor types.
 *   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
@@ -302,9 +313,10 @@ it stopped. When all slices are done the pass is marked finished and `record` en
     kHz. The noise floor and waterfall are kept in `spectra/` (about 5 MB a recording at 10 MS/s). The burst map is
     about 60 MB, so it is not kept: examine makes it again from the samples.
 2.  **Archive.** Samples are packed and compressed, read back and compared, and only then replace the raw file.
-3.  **Candidates.** Two searches feed one list. The steady search looks at averages against the floor. The burst search
+3.  **Candidates.** Three searches feed one list. The steady search looks at averages against the floor. The burst search
     looks for connected patches in the burst map that are above a threshold set for one false patch or fewer per
-    recording in pure noise. Each candidate has edges in frequency, a list of times on air, and a signal-to-noise ratio.
+    recording in pure noise. The scan looks for weak bursts by averaging over many lengths and widths. Each candidate has
+    edges in frequency, a list of times on air, and a signal-to-noise ratio.
 4.  **Slice detectors** see the whole survey and all candidates. Interference combs and wide signals (television, DAB,
     mobile networks) can only be recognised here. They attach evidence to candidates or add candidates of their own. Two
     rules follow: candidates that lie inside a wide signal are kept and marked "inside" it, and are examined only if
@@ -766,7 +778,8 @@ class Survey:
     mean_db: NDArray[float32]; floor_db: NDArray[float32]; max_db: NDArray[float32]
     waterfall_db: NDArray[float16]   # rows of 100 ms by freqs
     row_s: float; burst_row_s: float # true lengths of a waterfall row (about 100 ms) and a burst row (about 2 ms)
-    bursts: NDArray[uint8] | None    # rows of burst_row_s by groups of 4 bins; half-dB steps above the floor; None when loaded from disk
+    averages: float                  # independent transforms in one burst row
+    bursts: NDArray[uint8] | None    # rows of burst_row_s by groups of 4 bins; half-dB steps from 10 dB under the floor; None when loaded from disk
     burst_freqs: NDArray[float64]
 
 # channel.py
@@ -827,9 +840,10 @@ local profile, and every change goes with a benchmark run.
 | Step | Method |
 | --- | --- |
 | Transform | Hann window, no overlap, size = the power of two nearest rate / 1,220 Hz. A full-scale tone reads 0 dB. The first 50 ms after tuning are skipped. A burst row is the whole number of transforms nearest 2 ms and a waterfall row the whole number of burst rows nearest 100 ms; the survey stores the true lengths, and all times use them |
-| Floor | per bin, the median over the 100 ms rows; then the 25th percentile over 401 neighbouring bins; corrected so that pure noise reads within 0.3 dB of its true level |
+| Floor | per bin, the median over the 100 ms rows; then the 25th percentile over 401 neighbouring bins; corrected so that pure noise reads within 0.3 dB of its true level. Where that is 3 dB over the 10th percentile of 4,001 bins, and a step of 1 dB* in 100 kHz bounds the raised part, the lower value counts |
 | Steady search | a bin is hit when its mean is 3 dB* over the floor, or the mean of its strongest 1% of rows (at least 3) is 5 dB*. Hits less than 5 bins apart join. A join wider than 20 kHz is split where the profile dips 8 dB* between peaks |
 | Burst search | a cell is hit above the level that pure noise passes once per recording, taken from the chi-squared distribution for the number of averages. It grows into neighbours above 4 dB*. Patches whose centres are within a quarter of their width or 5 kHz join as one candidate with several spans |
+| Scan | a box is hit 9 standard deviations* of its noise above the 490 kHz around it, and 2.5 times* that beside a steady line. Noise alone reaches about 6. Of boxes that touch, the one furthest over its limit stays |
 | One list | a burst patch that overlaps a steady candidate by half its width adds its spans to it; otherwise it is a new candidate |
 | Order | strongest first; every fourth place goes to the weakest or shortest left; interference last |
 | Channeliser | overlap-save with blocks of about one million samples and 10% overlap, pass band 1.4 times the candidate's width with raised-cosine edges, phase continuous across blocks. At most 512 MB of channels at a time |
@@ -1014,7 +1028,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | sondes | rs41, dfm, m10, m20, imet, lms6, meisei | frame headers from published sonde research | measured by two headers at frame spacing; RS41 decoded by block checksum | frames |
 | lora | lora, meshtastic | chirps with bandwidths 125, 250 and 500 kHz, factors 7 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and channel | bandwidth, factor |
 | srd | sigfox, zwave, wmbus, ook-device, fsk-device | ITU-T G.9959; EN 13757-4 | sync word; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation |
-| sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y autolevel -Y minsnr=6` | decoded by a protocol with its own checksum | events, group, protocol |
+| sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y minsnr=5` and a `minlevel` set to the noise, or lower for a weak signal | decoded by a protocol with its own checksum | events, group, protocol |
 | cellular | gsm, gsm-r, lte, nr | 3GPP TS 45.002 (tone at +67.7 kHz, frames of 4.615 ms), 36.211, 38.211 | GSM by its tone at frame spacing; LTE and NR by cyclic prefix, then primary sync signal | spacing, sync period |
 | ofdm | dab, dvb-t, dvb-t2 | ETSI EN 300 401, 300 744, 302 755 | cyclic prefix 8 times* its surroundings; DAB also needs its null symbol every 96 ms | prefix ratio, mode |
 | amateur | cw, rtty, psk31, ft8, sstv | 45.45 baud and 170 Hz; 31.25 baud; Costas array; 1,900 and 1,200 Hz | the named structure, for 5 seconds or more | speed, shift |

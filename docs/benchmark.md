@@ -206,6 +206,24 @@ types in which this name appeared. A dash means that nothing was measured.
 | P25 control channel | 0% (100%) | 30% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 | SmartNet control channel | 0% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 
+## Weak and rare signals
+
+Whether the search finds a signal at all, before anything is named. Each scene is 10 seconds long, or 3 for the
+voices. The level is the power while on air over the noise in the signal's own width.
+
+| Scene | Level: share found |
+| --- | --- |
+| 0.4 s of a hopping signal | -6 dB: 0%, -4 dB: 0%, -2 dB: 20%, 0 dB: 100%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| 12 voices on a floor that slopes by 10 dB | 6 dB: 100%, 9 dB: 100%, 12 dB: 100%, 15 dB: 100% |
+| one burst of 0.5 s | -6 dB: 100%, -4 dB: 100%, -2 dB: 100%, 0 dB: 100%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| one burst of 0.5 s while the gain drifts by 1 dB | -6 dB: 100%, -4 dB: 100%, -2 dB: 100%, 0 dB: 100%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| one burst of 10 ms | -6 dB: 0%, -4 dB: 0%, -2 dB: 0%, 0 dB: 20%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| one burst of 3 s | -6 dB: 100%, -4 dB: 100%, -2 dB: 100%, 0 dB: 100%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| one burst of 50 ms | -6 dB: 0%, -4 dB: 27%, -2 dB: 100%, 0 dB: 100%, 2 dB: 100%, 4 dB: 100%, 6 dB: 100%, 8 dB: 100% |
+| one pulse of 0.1 ms, 200 kHz wide | 9 dB: 0%, 12 dB: 0%, 15 dB: 53%, 18 dB: 100%, 21 dB: 100%, 24 dB: 100% |
+
+60 minutes with nothing in them gave 0 findings.
+
 ## Scenes with no signal
 
 144 scenes of noise, combs, pulses and carriers held 741 candidates.

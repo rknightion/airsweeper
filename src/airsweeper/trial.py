@@ -9,9 +9,12 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from airsweeper.candidates import find
 from airsweeper.catalogue import Observed
 from airsweeper.examine import Examiner
+from airsweeper.model import Candidate
 from airsweeper.sigmf import Reader
+from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.taxonomy import load
@@ -48,6 +51,14 @@ def examine_iq(
                 store_content_for=store_content_for,
             )
             return examiner.run().observations
+
+
+def search(iq: NDArray[np.complex64], centre_hz: int, rate_hz: int) -> list[Candidate]:
+    """What the search finds in a scene, before anything is examined or named."""
+    with tempfile.TemporaryDirectory() as folder:
+        meta = write_scene(Path(folder), "scene", iq, centre_hz, rate_hz)
+        with Reader(Path(folder), meta) as reader:
+            return find(make_survey(reader))
 
 
 def one(
