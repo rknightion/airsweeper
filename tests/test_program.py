@@ -77,6 +77,19 @@ def test_two_radios_share_the_slices() -> None:
     assert {s.radio for s in made if s.centre_hz > 435_000_000} == {"fake", "other"}
 
 
+def test_no_radio_is_tuned_past_its_end() -> None:
+    lower = replace(RADIO, high_hz=434_000_000)
+    upper = replace(RADIO, label="upper", low_hz=434_000_000)
+    made = slices(PassPlan("p", ((430.0, 440.0),)), [(lower, INFO), (upper, INFO)])
+    assert all(s.centre_hz <= 434_000_000 for s in made if s.radio == lower.label)
+    assert all(s.centre_hz >= 434_000_000 for s in made if s.radio == "upper")
+    edges = [(s.centre_hz - s.usable_hz // 2, s.centre_hz + s.usable_hz // 2) for s in made]
+    assert edges[-1][1] >= 440_000_000
+    assert all(after[0] <= before[1] - 100_000 for before, after in itertools.pairwise(edges))
+    alone = slices(PassPlan("p", ((430.0, 440.0),)), [(lower, INFO)])
+    assert max(s.centre_hz for s in alone) <= 434_000_000
+
+
 def test_a_narrow_range_is_one_slice() -> None:
     assert len(slices(PassPlan("p", ((433.0, 434.99),)), [(RADIO, INFO)])) == 1
 
@@ -309,6 +322,25 @@ def test_export_then_import(data: Folder, tmp_path: Path) -> None:
         maintain.bring_in(data, catalogue, tmp_path / "out" / "my copy.sigmf-data") == "my-copy-2"
     )
     assert catalogue.count("ready") == 2
+
+
+def test_an_export_never_replaces_its_source(data: Folder) -> None:
+    before = (data.recordings / "scene.sigmf-data").read_bytes()
+    arguments = ["export", "scene", "--out", str(data.recordings), "--data", str(data.root)]
+    assert main(arguments) != 0
+    assert (data.recordings / "scene.sigmf-data").read_bytes() == before
+
+
+def test_analysing_again_prepares_what_never_was(data: Folder) -> None:
+    catalogue = Catalogue(data.catalogue)
+    storage.adopt(data, catalogue)
+    recording = catalogue.rows("SELECT id FROM recording")[0]["id"]
+    catalogue.set_state(recording, "failed")
+    assert main(["reanalyse", "--data", str(data.root)]) == 0
+    assert catalogue.count("ready") == 1
+    finish(data)
+    assert main(["reanalyse", "--data", str(data.root)]) == 0
+    assert catalogue.count("prepared") == 1
 
 
 def test_an_archived_import_gets_a_survey_of_its_own(data: Folder, tmp_path: Path) -> None:

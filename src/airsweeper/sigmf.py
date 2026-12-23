@@ -194,6 +194,7 @@ class Reader:
 
     def __init__(self, folder: Path, meta: Meta) -> None:
         self.meta = meta
+        self.folder = folder
         self._path = folder / meta.file
         self._cached: tuple[int, NDArray[Any]] | None = None
         try:
@@ -337,6 +338,8 @@ def archive(folder: Path, meta: Meta, noise_rms: float, lossless: bool) -> Meta:
 def export_pair(reader: Reader, folder: Path, name: str) -> Meta:
     """Write a recording as a standard, uncompressed SigMF pair."""
     folder.mkdir(parents=True, exist_ok=True)
+    if folder.samefile(reader.folder):
+        raise RecordingError("a copy cannot go in the folder that holds the recording")
     meta = replace(reader.meta, name=name, file=f"{name}.sigmf-data", frames=())
     with (folder / meta.file).open("wb") as out:
         for start in range(0, meta.samples, meta.rate_hz):

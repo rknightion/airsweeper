@@ -313,6 +313,7 @@ class App:
         return FAILED if failures else OK
 
     def reanalyse(self) -> int:
+        from airsweeper import storage
         from airsweeper.maintain import rename, select
 
         catalogue = self.catalogue()
@@ -330,7 +331,8 @@ class App:
                 type_id=args.type,
             )
             for row in rows:
-                catalogue.set_state(row["id"], "prepared")
+                ready = storage.is_prepared(self.folder, row["name"])
+                catalogue.set_state(row["id"], "prepared" if ready else "ready")
             print(f"{len(rows)} recordings will be analysed again" if rows else UNRECORDED)
         finally:
             catalogue.close()
@@ -356,13 +358,16 @@ class App:
         return OK
 
     def export(self) -> int:
-        from airsweeper.sigmf import Reader, export_pair, meta_path, read_meta
+        from airsweeper.sigmf import Reader, RecordingError, export_pair, meta_path, read_meta
 
         path = meta_path(self.folder.recordings, self.args.recording)
         if path.parent != self.folder.recordings or not path.exists():
             raise Failure(UNRECORDED)
         with Reader(self.folder.recordings, read_meta(path)) as reader:
-            made = export_pair(reader, self.args.out, self.args.recording)
+            try:
+                made = export_pair(reader, self.args.out, self.args.recording)
+            except RecordingError as error:
+                raise Failure(str(error)) from error
         print(f"wrote {made.file}")
         return OK
 

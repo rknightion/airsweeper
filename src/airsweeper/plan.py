@@ -76,14 +76,13 @@ def slices(plan: PassPlan, radios: Sequence[tuple[Radio, RadioInfo]]) -> list[Sl
             turn += 1
             rate = rate_for(radio, info)
             usable = round(rate * info.usable)
-            centre = place + usable // 2
-            last = high - place <= usable
-            if last:  # it sits in the middle of what is left
-                centre = (place + high) // 2
+            # the last one sits in the middle of what is left, and none is tuned past the end of its radio
+            centre = min(place + usable // 2, (place + high) // 2, reach(radio, info)[1])
             out.append(Slice(radio.label, centre, rate, usable))
-            if last:
+            top = centre + usable // 2
+            if top >= high:
                 break
-            place += usable - OVERLAP_HZ
+            place = top - OVERLAP_HZ
     return out
 
 

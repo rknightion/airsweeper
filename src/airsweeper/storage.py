@@ -48,6 +48,15 @@ def survey_path(root: Path, name: str) -> Path:
     return root / "spectra" / f"{name}.npz"
 
 
+def is_prepared(folder: Folder, name: str) -> bool:
+    """Whether a recording is archived and has a survey, so that only the examination is left."""
+    try:
+        meta = read_meta(meta_path(folder.recordings, name))
+    except RecordingError:
+        return False
+    return bool(meta.frames) and survey_path(folder.root, name).exists()
+
+
 def lacks_room(
     folder: Folder, config: Config, wanted: float = 0, paused: bool = False
 ) -> str | None:
