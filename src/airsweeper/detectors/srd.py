@@ -1,15 +1,18 @@
-"""Low-power devices found with our own code: wireless M-Bus, Z-Wave, Sigfox, and devices known only by their pulses.
+"""Low-power devices found with our own code: wireless M-Bus, Z-Wave, X3D, Sigfox, and devices known by their pulses.
 
 Wireless M-Bus: EN 13757-4 as set out in Texas Instruments SWRA234 (modes S and T: chip rates with their tolerances,
 sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and frame format B were checked against the
 decoder in rtl_433. Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
-draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. The last two types, and "data", have
+draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. Delta Dore X3D: the maker publishes
+nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, and the whitening is the CCITT one of NXP
+AN5070, clause 5.2. The last two types, and "data", have
 no standard: they are told by symbol rate, levels, and packets that come again unchanged.
 """
 
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
@@ -37,6 +40,7 @@ type Bits = NDArray[np.uint8]
 
 BURSTS = 12  # looked at in one channel, the longest first
 BURST_S = 0.5  # of each
+GAP_HZ = 150_000  # between the two tones of one signal: those of X3D are 160 kHz apart
 TRACK = 32  # symbols over which the clock is averaged
 TWO_LEVEL = 0.36  # most spread of the distance from the middle, as a share of it, for two levels
 
@@ -194,6 +198,7 @@ class _Frame:
     mode: str
     checked: bool  # the checksum is right
     encrypted: bool | None = None
+    message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +216,7 @@ MODES = (
     _Mode("R3", "zwave", 100_000, 0.01, (70_000, 260_000)),
     _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000)),
     _Mode("R1", "zwave", 19_200, 0.01, (35_000, 150_000)),
+    _Mode("X3D", "x3d", 40_000, 0.01, (120_000, 400_000)),
 )
 
 NIBBLES = np.full(64, 255, np.uint8)
@@ -220,6 +226,9 @@ SYNC_S = _bits("01010101000111011010010110")
 SYNC_CA = _bits(f"{0x54CD:016b}")
 SYNC_CB = _bits(f"{0x543D:016b}")
 SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
+SYNC_X3D = _bits(f"{0xAA8169967E:040b}")
+X3D_MESSAGES = ("sensor", "standard", "setup", "beacon")
+X3D_LONGEST = 64
 
 
 def _mbus_good(data: bytes) -> bool:
@@ -291,6 +300,28 @@ def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
         yield _Frame("zwave", mode, good)
 
 
+@cache
+def _whitening(count: int) -> Bits:
+    """The sequence of x^9 + x^5 + 1 that starts with nine ones."""
+    out = [1] * 9
+    while len(out) < count:
+        out.append(out[-9] ^ out[-4])
+    return np.array(out[:count], np.uint8)
+
+
+def _x3d(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, SYNC_X3D, 1):
+        rest = bits[at : at + 8 * X3D_LONGEST]
+        data = _pack(rest ^ _whitening(rest.size))
+        # the length counts itself and the checksum
+        if len(data) < 4 or not 10 <= data[0] <= X3D_LONGEST:
+            continue
+        frame = data[: data[0]]
+        good = len(frame) == data[0] and _crc(frame[:-2], 0x1021, 0) == frame[-2] << 8 | frame[-1]
+        message = X3D_MESSAGES[frame[3]] if frame[3] < len(X3D_MESSAGES) else "other"
+        yield _Frame("x3d", "X3D", good, message=message if good else None)
+
+
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
     upper = (values > _middle(values)).astype(np.uint8)
     for bits in (upper, 1 - upper):
@@ -298,6 +329,8 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _mbus_tc(bits)
         elif mode.name == "S":
             yield from _mbus_s(bits)
+        elif mode.name == "X3D":
+            yield from _x3d(bits)
         elif mode.name == "R1":
             for half in (bits[: bits.size // 2 * 2], bits[1 : (bits.size + 1) // 2 * 2 - 1]):
                 yield from _zwave(half[: half.size // 2 * 2 : 2], "R1")
@@ -508,6 +541,7 @@ FACTS: Mapping[str, Fact] = {
     "deviation": Fact("Hz", 100, 200_000),
     "mode": Fact(words=frozenset({"S", "T", "C", "R1", "R2", "R3"})),
     "modulation": Fact(words=frozenset({"2-FSK", "4-FSK", "PSK"})),
+    "message": Fact(words=frozenset({*X3D_MESSAGES, "other"})),
     "frames": Fact("", 1, 100_000),
     "pulse": Fact("µs", 20, 10_000),
 }
@@ -519,7 +553,7 @@ class ShortRange:
     name = "srd"
     version = 1
     scope: Literal["channel"] = "channel"
-    types = ("wmbus", "zwave", "ook-device", "fsk-device", "data")
+    types = ("wmbus", "zwave", "x3d", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -564,17 +598,21 @@ class ShortRange:
         # Another device with the same preamble is likelier, so the short checksum has to come right twice.
         decoded = bool(good) and (len(kept) > 1 or not short_check)
         facts: dict[str, FactValue] = {
-            "mode": first.mode,
             "rate": round(float(np.median([item[2] for item in kept]))),
             "frames": len(kept),
             "carries": "data",
         }
+        if first.type != "x3d":  # it has only one
+            facts["mode"] = first.mode
+        if messages := Counter(item[1].message for item in kept if item[1].message):
+            facts["message"] = messages.most_common(1)[0][0]
         secret = [item[1].encrypted for item in kept if item[1].encrypted is not None]
         if secret:
             facts["encrypted"] = any(secret)
         level = Certainty.DECODED if decoded else Certainty.MEASURED
         c = subject.candidate  # one of the two tones may have become a candidate of its own
-        covers = (c.low_hz - 60_000, c.high_hz + 60_000)
+        aside = 100_000 if first.type == "x3d" else 60_000  # its side lobes lie further out
+        covers = (c.low_hz - aside, c.high_hz + aside)
         return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
 
     def _plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
@@ -620,7 +658,7 @@ class ShortRange:
 
 
 class SplitShortRange:
-    """Finds wireless M-Bus and Z-Wave again when the candidate search cut them in two.
+    """Finds wireless M-Bus, Z-Wave and X3D again when the candidate search cut them in two.
 
     The two tones of these signals stand so far apart that a strong one shows two humps with a deep dip between them.
     """
@@ -628,7 +666,7 @@ class SplitShortRange:
     name = "srd-split"
     version = 1
     scope: Literal["slice"] = "slice"
-    types = ("wmbus", "zwave")
+    types = ("wmbus", "zwave", "x3d")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -667,7 +705,7 @@ class SplitShortRange:
         """Neighbours that are on air at the same times, as one candidate."""
         for first, second in itertools.combinations(sorted(candidates, key=lambda c: c.low_hz), 2):
             low, high = first.low_hz, max(first.high_hz, second.high_hz)
-            if not 60_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > 60_000:
+            if not 60_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > GAP_HZ:
                 continue
             if any(
                 min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low) for c in candidates

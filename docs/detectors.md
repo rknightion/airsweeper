@@ -188,6 +188,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | On-off keyed device | misses some | synthetic recordings | - | A simple remote control, bell or sensor that sends data by switching its carrier on and off. |
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
+| Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. |
 
 ## tetra

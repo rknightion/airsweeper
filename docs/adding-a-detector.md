@@ -59,10 +59,10 @@ It returns samples for a number of seconds, with a mean power of 1 while on air.
 
 ```sh
 uv run airsweeper bench --family example
-uv run airsweeper bench --family example --profile full --update-quality
+just quality example
 ```
 
-The first is what CI runs. The second writes the quality file. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
+The first is what CI runs. The second writes the quality file. It runs in the container image, because rtl_433 changes the names that other types get, and a machine without it measures other figures than CI. `bench --update-quality` refuses to write anything when a program is missing. A type that is given wrongly in more than 1% of trials is marked experimental, and its name is then shown as "likely" at most. One that is right in fewer than 90% of trials at 15 dB is listed as "misses some".
 
 To try it among your own real signals, without printing anything about them:
 

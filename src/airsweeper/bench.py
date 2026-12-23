@@ -524,6 +524,12 @@ def run(
     trials: int = 0,
     shard: str = "1/1",
 ) -> int:
+    if missing := sorted({p for d in detectors() for p in missing_programs(d)}):
+        # the detectors that need them also take names away from others, so every figure is another one
+        print(f"{', '.join(missing)} not found: CI has it and gets other figures", file=sys.stderr)
+        if update:
+            print("no quality was written; use the image: just quality FAMILY", file=sys.stderr)
+            return 2
     known = load()
     part, parts = (int(x) for x in shard.split("/"))
     chosen = [

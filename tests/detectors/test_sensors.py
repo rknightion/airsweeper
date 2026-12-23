@@ -18,6 +18,7 @@ from airsweeper.survey import make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.scene import Placement
+from airsweeper.taxonomy import load
 from airsweeper.trial import one
 from tests import harness
 from tests.helpers import CENTRE, RATE, record
@@ -119,13 +120,27 @@ def test_one_packet_without_a_known_checksum_is_nothing(stand_in: Any) -> None:
     assert stand_in([_event("Made-Up-TEST1", "01")]) == []
 
 
-def test_leaves_wireless_mbus_to_its_own_detector(stand_in: Any) -> None:
-    assert stand_in([_event("Wireless-MBus", "01")]) == []
+@pytest.mark.parametrize("model", ["Wireless-MBus", "DeltaDore-X3D"])
+def test_leaves_what_has_its_own_detector_to_that(stand_in: Any, model: str) -> None:
+    assert stand_in([_event(model, "01"), _event(model, "02")]) == []
 
 
 def test_failure_of_the_program_is_an_error(stand_in: Any) -> None:
     with pytest.raises(ToolError):
         stand_in([_event("ERT-SCM", "01")], code=3)
+
+
+@real
+@pytest.mark.parametrize(
+    "type_id",
+    [t.id for t in load().values() if t.family in ("srd", "lora") and not t.general],
+)
+def test_no_part_of_a_known_device_is_called_a_sensor(type_id: str) -> None:
+    if type_id not in generators():
+        pytest.skip("not generated")
+    _, everything = one(type_id, 20.0)
+    names = {o.named.type for o in everything if o.named.type}
+    assert not {name for name in names if name.startswith("sensor-")}
 
 
 @real

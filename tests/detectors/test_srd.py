@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from airsweeper.detectors import srd
 from airsweeper.model import Certainty
 from airsweeper.synth import generators
 from airsweeper.synth.base import (
@@ -20,7 +21,7 @@ from airsweeper.synth.base import (
     unit,
 )
 from airsweeper.synth.scene import Placement
-from airsweeper.synth.srd import sigfox, wmbus, zwave
+from airsweeper.synth.srd import ccitt_whitened, sigfox, wmbus, x3d, zwave
 from tests import harness
 
 MINE = ["srd", "srd-split", "sigfox"]
@@ -77,6 +78,7 @@ def _found(wave: Generator, seconds: float) -> list[tuple[str, Certainty, dict[s
     [
         ("wmbus", Certainty.DECODED),
         ("zwave", Certainty.DECODED),
+        ("x3d", Certainty.DECODED),
         ("sigfox", Certainty.MEASURED),
         ("ook-device", Certainty.MEASURED),
         ("fsk-device", Certainty.MEASURED),
@@ -104,6 +106,44 @@ def test_zwave_slow_rates(mode: str, rate: int) -> None:
     for _, _, facts in found:
         assert facts["mode"] == mode
         assert facts["rate"] == pytest.approx(rate, rel=0.002)
+
+
+def test_whitening_matches_the_published_sequence() -> None:
+    # NXP AN5070, clause 5.2; also in the tests of rtl_433
+    start = bytes.fromhex("ff87b859b7a1cc24575e4b9c0ee9ea50")
+    assert bytes(ccitt_whitened([0] * 16)) == start
+    assert np.packbits(srd._whitening(128)).tobytes() == start
+
+
+@pytest.mark.parametrize("message", range(5))
+@pytest.mark.parametrize("snr_db", [15.0, 35.0])
+def test_x3d_kind_of_message(message: int, snr_db: float) -> None:
+    placed = [Placement(x3d((message,)), 868_950_000, snr_db)]
+    seen = harness.analyse(placed, 868_600_000, 1.0, message, detectors=MINE)
+    named = [o for o in seen if o.named.type]
+    # the two tones stand apart, and still make one signal
+    assert [(o.named.type, o.named.certainty) for o in named] == [("x3d", Certainty.DECODED)]
+    facts = harness.evidence(named[0], "x3d")
+    assert facts is not None
+    words = ("sensor", "standard", "setup", "beacon", "other")
+    assert facts.facts["message"] == words[message]
+    assert facts.facts["rate"] == pytest.approx(40_000, rel=0.002)
+    assert set(facts.facts) <= {"rate", "frames", "message", "carries"}
+
+
+def test_x3d_with_a_wrong_checksum_is_not_decoded() -> None:
+    def spoilt(rng: np.random.Generator, seconds: float) -> IQ:
+        iq = x3d((1,)).make(rng, seconds)
+        # turn three bits over near the end of each frame
+        on = np.flatnonzero(np.diff(np.concatenate([[0], np.abs(iq) > 0, [0]]).astype(int)) < 0)
+        for stop in on:
+            iq[stop - 1000 : stop - 940] = np.conj(iq[stop - 1000 : stop - 940])
+        return iq
+
+    wave = Generator("x3d", 800_000, 220_000, (0, 0), spoilt)
+    found = _found(wave, 1.5)
+    assert {(kind, level) for kind, level, _ in found} == {("x3d", Certainty.MEASURED)}
+    assert not any("message" in facts for _, _, facts in found)
 
 
 def test_sigfox_at_600_baud() -> None:
