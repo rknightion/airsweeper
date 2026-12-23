@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0](https://github.com/rknightion/airsweeper/compare/v0.1.0...v0.2.0) (2026-12-23)
+
+
+### Features
+
+* decode Delta Dore X3D home control ([#38](https://github.com/rknightion/airsweeper/issues/38)) ([38de18f](https://github.com/rknightion/airsweeper/commit/38de18f067da5dc24fb31e94104387af90bde78a))
+* find frequency hoppers and bursts that repeat at a fixed interval ([#36](https://github.com/rknightion/airsweeper/issues/36)) ([cd33c62](https://github.com/rknightion/airsweeper/commit/cd33c628574f45b6e7ab98aa8b1b567acd0ec78b))
+* find short and weak signals, and keep signals apart on a sloping floor ([#28](https://github.com/rknightion/airsweeper/issues/28)) ([a020ef8](https://github.com/rknightion/airsweeper/commit/a020ef80e82812d95dbc4d6a25755c4b7f96bace))
+* name MeshCore and LoRaWAN by their settings, and LoRa with short chirps ([#40](https://github.com/rknightion/airsweeper/issues/40)) ([acfdd4b](https://github.com/rknightion/airsweeper/commit/acfdd4bff34cc4ef3487030f1ab0f0e00aa10949))
+* name the sub-GHz Zigbee radio of smart meters ([#39](https://github.com/rknightion/airsweeper/issues/39)) ([5fe253f](https://github.com/rknightion/airsweeper/commit/5fe253f214ea27331f4fecab746db788ab98ba85))
+* say what a quiet slice could have hidden, and mark signals made in the receiver ([#42](https://github.com/rknightion/airsweeper/issues/42)) ([f5a80aa](https://github.com/rknightion/airsweeper/commit/f5a80aae25e5fc50cdaea601b749384baf91a9c8))
+* show how each signal was found and named ([#41](https://github.com/rknightion/airsweeper/issues/41)) ([2a725a5](https://github.com/rknightion/airsweeper/commit/2a725a58a53175b048d6d00e695206859abbe4e3))
+
+
+### Bug Fixes
+
+* **record:** report lost samples and their places ([#33](https://github.com/rknightion/airsweeper/issues/33)) ([e9e547e](https://github.com/rknightion/airsweeper/commit/e9e547e16357d23d37e2c98495789d2ee4342def))
+
 ## 0.1.0 (2026-12-23)
 
 
