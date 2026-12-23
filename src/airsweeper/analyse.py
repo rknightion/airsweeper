@@ -19,10 +19,12 @@ from pathlib import Path
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
+from airsweeper.receiver import mark
 from airsweeper.sigmf import Reader, meta_path, read_meta
 from airsweeper.storage import Folder, adopt, remove_oldest
 
 STALL_S = 120.0
+COMPARE_S = 600.0
 SHORTEST_LIMIT_S = 300.0
 PREPARE_MB = 1024
 # each thread of the maths library sets aside memory that counts towards the limit, and gains little here
@@ -76,6 +78,8 @@ class Analyser:
         self.off: dict[int, set[str]] = {}
         self.children: list[_Child] = []
         self.said: str | None = None
+        self.compared: tuple[int, int | None] | None = None
+        self.compared_at = 0.0
         folder.make()
         self._lock = (folder.root / "analyse.lock").open("a")
         try:
@@ -101,6 +105,7 @@ class Analyser:
             self._start("prepare", "ready", "preparing", self.preparers)
             self._start("examine", "prepared", "examining", self.examiners)
             self._say()
+            self._compare()
             if not self.children:
                 if once:
                     return
@@ -108,6 +113,18 @@ class Analyser:
             for child in list(self.children):
                 self._watch(child)
             time.sleep(0.05)
+
+    def _compare(self) -> None:
+        """Compare the slices when results are new: at once when idle, else now and then."""
+        if self.children and time.monotonic() - self.compared_at < COMPARE_S:
+            return
+        row = self.catalogue.rows(
+            "SELECT (SELECT count(*) FROM analysis), max(id) FROM observation"
+        )[0]
+        if tuple(row) != self.compared:
+            self.compared = tuple(row)
+            mark(self.catalogue)
+        self.compared_at = time.monotonic()
 
     def _say(self) -> None:
         """Tell the page what is being worked on, when that has changed."""

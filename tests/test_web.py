@@ -13,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from airsweeper.analyse import Analyser
+from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, Storage, Web
 from airsweeper.sigmf import meta_path, read_meta, write_meta
 from airsweeper.storage import Folder
@@ -87,6 +88,25 @@ def test_other_paths(client: TestClient, path: str) -> None:
     answer = client.get(f"/api/{path}")
     assert answer.status_code == 200
     assert answer.json()
+
+
+def test_a_recording_says_what_could_be_missed(client: TestClient) -> None:
+    made = client.get("/api/quiet/1").json()
+    assert made["recordings"] == 1
+    assert "2 found; nothing else above these levels" in made["verdict"]
+    assert client.get("/api/quiet/999").status_code == 404
+
+
+def test_a_doubt_about_a_signal_is_shown(client: TestClient, folder: Folder) -> None:
+    doubt = json.dumps({"kind": "offset", "hz": -12_300, "slices": 5, "of": 9, "number": 0})
+    change = "UPDATE signal SET suspect = ? WHERE type = 'carrier'"
+    catalogue = Catalogue(folder.catalogue)
+    catalogue.db.execute(change, (doubt,))
+    (one,) = client.get("/api/signals", params={"kind": "suspect"}).json()["signals"]
+    catalogue.db.execute(change, (None,))
+    catalogue.close()
+    assert "12.3 kHz below the tuned centre in 5 of 9 slices" in one["suspect"]
+    assert client.get("/api/signals", params={"kind": "suspect"}).json()["total"] == 0
 
 
 def test_spectrum_shows_the_signal(client: TestClient) -> None:

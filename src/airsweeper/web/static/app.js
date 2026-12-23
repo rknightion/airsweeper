@@ -43,7 +43,7 @@ function level(name, disputed) {
 function label(s) {
   const kind = !s.type ? "unknown" : s.type.kind === "signal" ? "named" : "";
   const text = s.type ? s.type.label : s.hint ? `Unknown, perhaps ${s.hint.label}` : "Unknown";
-  return [el("span", { class: `dot ${kind}` }), text];
+  return [el("span", { class: `dot ${kind}` }), text, s.suspect ? el("span", { class: "quiet", title: s.suspect }, " (perhaps made in or near the receiver)") : ""];
 }
 
 function table(head, rows, sort) {
@@ -104,7 +104,7 @@ async function overview(mine) {
   const controls = el("div", { class: "controls" },
     el("label", {}, "From (MHz)", low), el("label", {}, "To (MHz)", high),
     el("label", {}, "Type", choice("type", [["", "All types"], ["unknown", "Unknown"], ["weak", "Too weak to name"], ...heard.map((t) => [t.id, t.label])])),
-    el("label", {}, "Show", choice("kind", [["", "Everything"], ["signal", "Signals"], ["interference", "Interference"], ["artefact", "Receiver artefacts"]])),
+    el("label", {}, "Show", choice("kind", [["", "Everything"], ["signal", "Signals"], ["interference", "Interference"], ["artefact", "Receiver artefacts"], ["suspect", "Perhaps made in or near the receiver"]])),
     el("label", {}, "At least", choice("certainty", [["", "Any certainty"], ["likely", "Likely"], ["measured", "Measured"], ["decoded", "Decoded"]])),
     el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
     el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
@@ -209,7 +209,7 @@ async function signal(mine, id) {
   const users = s.possible_users || [];
   view.replaceChildren(...[
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
-      facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
+      facts([["Certainty", level(s.certainty, s.disputed)], ["What that means", MEANING[s.certainty]], ["Width", width(s.width_hz)], ["Best strength", `${s.best_snr_db} dB`], ["Found by", joined(s.found_by)], ["Named by", joined(s.named_by)], ["Doubt", s.suspect], ["Heard", `${s.visits}x`], ["First", when(s.first)], ["Last", when(s.last)], ["Band", s.band],
         ["Also heard as", s.also.map((a) => `${a.type.label} (${a.certainty}, ${a.visits}x)`).join(", ")], ["Group", s.group && el("a", { href: `#/unknown/${s.group}` }, "Signals like this one")]])),
     el("section", { class: "panel" }, el("h2", {}, "Waterfall"), picture),
     users.length ? el("section", { class: "panel" }, el("h2", {}, "Who might this be?"), el("p", { class: "quiet" }, `From the public licence register for this frequency, as of ${s.register_date}. A match by frequency proves nothing: many users share a channel.`),
@@ -256,12 +256,17 @@ async function recordings(mine, id) {
     if (!one) throw new Error("no such recording");
     const low = one.centre_hz - one.usable_hz / 2, high = one.centre_hz + one.usable_hz / 2;
     const found = await get("signals", { low, high, limit: 1000 });
-    const picture = el("div", { class: "chart" });
+    const picture = el("div", { class: "chart" }), quiet = el("div");
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
       facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "not checked" : one.dropped ? `${one.dropped} (${lasting(one.dropped / one.rate_hz)})` : "none"], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
         ["State", one.state], ["Problem", one.error], ["Not examined", one.not_examined ? String(one.not_examined) : ""], ["Detectors turned off", one.turned_off.join(", ")], ["Detectors that failed", one.errors.join("; ")], ["Stored as", `${one.format}, ${bytes(one.bytes)}`], ["Samples", one.samples_kept ? "kept" : "removed"], ["Analysed by", one.code_version && `airsweeper ${one.code_version}`]])),
-      el("section", { class: "panel" }, picture), el("section", { class: "panel" }, el("h2", {}, "Heard in this range"), table(HEAD, found.signals.map(row))));
+      el("section", { class: "panel" }, picture), el("section", { class: "panel" }, el("h2", {}, "Heard in this range"), quiet, table(HEAD, found.signals.map(row))));
+    get(`quiet/${id}`).then((q) => {
+      const from = q.recordings === 1 ? "one recording" : `the average of ${q.recordings} recordings`;
+      quiet.append(el("p", { class: "quiet" }, `From ${from}: ${q.verdict}. Shorter bursts and those at other times can be missed.`));
+      if (q.faint.length) quiet.append(el("p", { class: "quiet" }, `Only in the average: ${q.faint.slice(0, 50).map((x) => `${mhz((x.low_hz + x.high_hz) / 2)} MHz (${x.over_db.toFixed(0)} dB)`).join(", ")}${q.faint.length > 50 ? `, and ${q.faint.length - 50} more` : ""}.`));
+    }).catch(() => {});  // not analysed yet
     try {
       const data = await get(`waterfall/${id}`, { columns: 1400 });
       repaint = waterfall(picture, data);

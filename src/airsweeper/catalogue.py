@@ -16,12 +16,13 @@ from airsweeper.model import Candidate, Finding, Measurements
 from airsweeper.naming import Named
 from airsweeper.sigmf import Meta
 
-SCHEMA = 2
+SCHEMA = 3
 CHANGES = {  # what brings a catalogue to each version from the one before
     2: (
         "ALTER TABLE observation ADD COLUMN found TEXT",
         "ALTER TABLE observation ADD COLUMN basis TEXT",
     ),
+    3: ("ALTER TABLE signal ADD COLUMN suspect TEXT",),
 }
 ATTEMPTS = 3
 

@@ -74,6 +74,10 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--type", default="", help="only recordings where this type was heard")
     command.add_argument("--since", default="", metavar="DATE")
     limits(command)
+    command = add(
+        "quiet", "say what each slice holds, and how strong a signal could be missed there"
+    )
+    limits(command)
     command = add("cut", "write a piece of spectrum from every recording that covers it")
     limits(command, needed=True)
     command.add_argument("--out", type=Path, required=True)
@@ -336,6 +340,39 @@ class App:
             print(f"{len(rows)} recordings will be analysed again" if rows else UNRECORDED)
         finally:
             catalogue.close()
+        return OK
+
+    def quiet(self) -> int:
+        import json
+
+        from airsweeper.quiet import slices
+        from airsweeper.receiver import Suspect
+
+        catalogue = self.catalogue()
+        count = 0
+        try:
+            for one in slices(self.folder, catalogue, self.args.low, self.args.high):
+                count += 1
+                print(
+                    f"{one.low_hz / 1e6:.3f} to {one.high_hz / 1e6:.3f} MHz, {one.radio},"
+                    f" {one.recordings} recordings, {one.seconds:.0f} s: {one.verdict()}"
+                )
+                for line in one.faint:
+                    print(
+                        f"  only in the average: {line.low_hz / 1e6:.4f} to {line.high_hz / 1e6:.4f} MHz,"
+                        f" {line.over_db:+.0f} dB"
+                    )
+            for row in catalogue.rows(
+                "SELECT centre_hz, suspect FROM signal WHERE suspect IS NOT NULL"
+                " AND centre_hz > ? AND (? = 0 OR centre_hz < ?) ORDER BY centre_hz",
+                (self.args.low, self.args.high, self.args.high),
+            ):
+                reason = Suspect(**json.loads(row["suspect"])).reason()
+                print(f"{row['centre_hz'] / 1e6:.4f} MHz is doubtful. {reason}.")
+        finally:
+            catalogue.close()
+        if not count:
+            raise Failure(UNRECORDED)
         return OK
 
     def cut(self) -> int:

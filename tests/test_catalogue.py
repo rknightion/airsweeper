@@ -271,6 +271,7 @@ def test_an_older_catalogue_is_brought_up_to_date(tmp_path: Path) -> None:
     # as version 1 left it
     old.db.execute("ALTER TABLE observation DROP COLUMN found")
     old.db.execute("ALTER TABLE observation DROP COLUMN basis")
+    old.db.execute("ALTER TABLE signal DROP COLUMN suspect")
     old.db.execute("PRAGMA user_version=1")
     old.close()
     for _ in range(2):  # the second time there is nothing left to do
