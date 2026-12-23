@@ -26,7 +26,7 @@ def prepare(folder: Path, meta: Meta, lossless: bool) -> Meta:
     """Survey the raw samples and archive them."""
     recordings = folder / "recordings"
     with Reader(recordings, meta) as reader:
-        found = make_survey(reader)
+        found = make_survey(reader, burst_map=False)
     path = survey_path(folder, meta.name)
     path.parent.mkdir(parents=True, exist_ok=True)
     found.save(path)
