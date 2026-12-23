@@ -128,7 +128,9 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
     }
     winner = max(running, key=lambda key: (pool[key][1], key))
     disputed = any(not taxonomy.related(key, winner) for key in pool)
-    return Named(winner, top, disputed, None, pool[winner][2])
+    if by_settings := [k for k in best if taxonomy[k].settings and taxonomy[k].parent == winner]:
+        winner = max(by_settings, key=lambda key: (best[key][:2], key))
+    return Named(winner, best[winner][0], disputed, None, best[winner][2])
 
 
 def from_findings(

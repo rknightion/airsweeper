@@ -87,6 +87,20 @@ def test_a_signal_heard_again_is_one_signal_with_every_type(catalogue: Catalogue
     assert [tuple(r) for r in types] == [("am-voice", 1), ("nfm-voice", 2)]
 
 
+def test_a_network_named_by_its_settings_stands_in_for_its_parent(catalogue: Catalogue) -> None:
+    likely = Certainty.LIKELY
+    hz = 869_618_000
+    catalogue.store(recording(catalogue, 1), analysed(heard(hz, "lora", 62_000)))
+    catalogue.store(recording(catalogue, 2), analysed(heard(hz, "lora", 62_000)))
+    catalogue.store(recording(catalogue, 3), analysed(heard(hz, "meshcore", 62_000, likely)))
+    # an ordinary guess still does not count beside something measured
+    catalogue.store(recording(catalogue, 4), analysed(heard(hz, "ook-device", 62_000, likely)))
+    rows = catalogue.rows("SELECT type, certainty, visits FROM signal")
+    assert [tuple(r) for r in rows] == [("meshcore", likely, 4)]
+    types = catalogue.rows("SELECT type FROM signal_type ORDER BY type")
+    assert [r["type"] for r in types] == ["lora", "meshcore"]
+
+
 def test_order_does_not_matter(tmp_path: Path) -> None:
     items = {
         1: heard(446_000_000, "nfm-voice"),

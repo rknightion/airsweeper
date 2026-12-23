@@ -8,6 +8,22 @@ false_limit = 0.01
 tested = "real"
 crosscheck = ""
 
+[lorawan]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[meshcore]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [meshtastic]
 experimental = false
 weak = false

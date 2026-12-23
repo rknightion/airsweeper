@@ -116,6 +116,8 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | LoRa | good | real and synthetic recordings | - | A long-range, low-rate radio link that sends data as sweeping tones, used by sensors and trackers. |
+| LoRaWAN | good | synthetic recordings | - | Sensors, meters and trackers that report to gateways over LoRa. Named from its channel, settings and sync word. |
+| MeshCore | good | synthetic recordings | - | Text messages passed between small hobby radios over LoRa. Named from its channel and settings, which others may use too. |
 | Meshtastic | good | synthetic recordings | - | Text messages and positions passed between small hobby radios that relay for each other over LoRa. |
 
 ## modes

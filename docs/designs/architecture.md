@@ -432,6 +432,9 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
     detector's score decides. A score is the margin of the deciding measurement above its threshold: 0 at the threshold
     and 1 at 10 dB or more above it, or for counted checks such as repeated sync words, 0 at the required count and 1 at
     ten times that count. Scores from different detectors are only roughly comparable, which is why they come last.
+    One exception goes the other way: a type with `settings = true` differs from its parent only in its settings, as
+    MeshCore does from LoRa. When the parent wins, such a type takes its place at its own, lower certainty. The parent's
+    evidence stays in the list, and the same holds when visits are merged.
 5.  The observation is marked **disputed**, and the page shows both names, when a losing type has the same certainty and
     is neither a parent nor a child of the winner.
 6.  All evidence is stored, including the losers.
@@ -469,7 +472,7 @@ against.
 | 1 | Aviation | airband AM, ACARS, ADS-B and Mode S; VDL2, VOR, ILS, DME | own | decoded for ACARS and Mode S; others measured |
 | 1 | Marine and packet | AIS, AX.25 at 1200 and 9600, APRS; DSC; VHF voice | own | decoded; voice likely |
 | 1 | Short-range devices | OOK and FSK sensors and remotes | rtl_433; own burst measurements | decoded; else likely |
-| 1 | Low-power networks | LoRa and Meshtastic | own | measured |
+| 1 | Low-power networks | LoRa and Meshtastic; MeshCore and LoRaWAN by their settings | own | measured; the last two likely |
 | 1 | Mobile and broadcast | GSM and GSM-R, LTE, NR, DAB, DVB-T, DVB-T2 | own: FCCH tone and timing, sync signals, cyclic prefix, null symbol | measured |
 | 2 | Trunking control | DMR Tier III, P25 control, MPT1327, EDACS, SmartNet | own | decoded where a code is published; else measured |
 | 2 | Signalling tones and old pagers | DTMF, ZVEI, CCIR, EEA; ERMES | multimon-ng; own | measured |
@@ -1045,7 +1048,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | hdlc | ais, ax25-1200, ax25-9600, aprs | HDLC flag and CRC-16; ITU-R M.1371; AX.25 2.2 | decoded by one good frame of 10 bytes or more | frames |
 | dsc | dsc-vhf | 1,300 and 2,100 Hz, 1,200 baud, 10-bit symbols (ITU-R M.493) | phasing sequence and symbol check | calls |
 | sondes | rs41, dfm, m10, m20, imet, lms6, meisei | frame headers from published sonde research | measured by two headers at frame spacing; RS41 decoded by block checksum | frames |
-| lora | lora, meshtastic | chirps with bandwidths 125, 250 and 500 kHz, factors 7 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and channel | bandwidth, factor |
+| lora | lora, meshtastic, meshcore, lorawan | chirps with bandwidths 62.5, 125, 250 and 500 kHz, factors 5 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and presets; MeshCore and LoRaWAN likely, by channel, bandwidth, factor and sync word together | bandwidth, factor, sync word |
 | srd | sigfox, zwave, wmbus, x3d, zigbee-subghz, ook-device, fsk-device | ITU-T G.9959; EN 13757-4; the X3D notes in rtl_433; Zigbee 05-3474-23 annex D.12 | sync word; for smart meter Zigbee also the channel plan; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation, kind of message (X3D) |
 | sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y minsnr=5` and a `minlevel` set to the noise, or lower for a weak signal | decoded by a protocol with its own checksum | events, group, protocol |
 | cellular | gsm, gsm-r, lte, nr | 3GPP TS 45.002 (tone at +67.7 kHz, frames of 4.615 ms), 36.211, 38.211 | GSM by its tone at frame spacing; LTE and NR by cyclic prefix, then primary sync signal | spacing, sync period |

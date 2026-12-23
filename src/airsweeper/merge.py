@@ -110,8 +110,11 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     return narrow + [g for groups in wide.values() for g in groups] + [g for _, _, g in combs]
 
 
-def _types(group: _Group) -> list[tuple[str, int, int, str]]:
-    """(type, certainty, visits, last heard), best first. Likely names count only when nothing better was heard."""
+def _types(group: _Group, taxonomy: Taxonomy) -> list[tuple[str, int, int, str]]:
+    """(type, certainty, visits, last heard), best first.
+
+    Likely names count only when nothing better was heard, or when their settings make a better one more exact.
+    """
     seen: dict[str, tuple[int, set[int], str]] = {}
     for row in group.observations:
         if row["type"] is None:
@@ -120,11 +123,15 @@ def _types(group: _Group) -> list[tuple[str, int, int, str]]:
         visits.add(row["recording"])
         seen[row["type"]] = (max(certainty, row["certainty"]), visits, max(last, row["start"]))
     better = {k: v for k, v in seen.items() if v[0] >= Certainty.MEASURED}
-    chosen = better or seen
-    return sorted(
-        ((k, c, len(v), last) for k, (c, v, last) in chosen.items()),
-        key=lambda item: (-item[1], -item[2], item[0]),
-    )
+    exact = {k: v for k, v in seen.items() if taxonomy[k].settings and taxonomy[k].parent in better}
+    chosen = better | exact or seen
+
+    def order(item: tuple[str, int, int, str]) -> tuple[int, bool, int, str]:
+        parent = taxonomy[item[0]].parent if item[0] in exact else None
+        rank = better[parent][0] if parent else item[1]
+        return (-rank, parent is None, -item[2], item[0])
+
+    return sorted(((k, c, len(v), last) for k, (c, v, last) in chosen.items()), key=order)
 
 
 def recompute(db: sqlite3.Connection) -> None:
@@ -143,7 +150,7 @@ def recompute(db: sqlite3.Connection) -> None:
     db.execute("DELETE FROM unknown_group")
     by_place = sorted(old.values(), key=lambda row: row["centre_hz"])
     for group in cluster(rows, taxonomy):
-        types = _types(group)
+        types = _types(group, taxonomy)
         before = Counter(
             row["signal"] for row in group.observations if row["signal"] in free
         ).most_common(1)

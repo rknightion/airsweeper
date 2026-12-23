@@ -19,6 +19,7 @@ def _types() -> Taxonomy:
         parent: str | None = None,
         general: bool = False,
         timing: bool = False,
+        settings: bool = False,
     ) -> SignalType:
         return SignalType(
             name,
@@ -31,6 +32,7 @@ def _types() -> Taxonomy:
             waveform=frozenset({"carrier"}),
             general=general,
             timing=timing,
+            settings=settings,
         )
 
     items = [
@@ -45,6 +47,7 @@ def _types() -> Taxonomy:
         one("fsk", parent="device", general=True),
         one("alarm", parent="device"),
         one("regular", timing=True),
+        one("network", parent="other", settings=True),
     ]
     good = {item.id: Quality(experimental=item.id == "new") for item in items}
     return Taxonomy({item.id: item for item in items}, good)
@@ -69,6 +72,13 @@ def _types() -> Taxonomy:
         ([("fsk", M, 0.9), ("dmr", L, 0.1)], ("fsk", M, False)),
         ([("fsk", M, 0.9), ("alarm", L, 0.1)], ("alarm", L, False)),  # the same kind of thing
         ([("fsk", M, 0.9), ("comb", L, 0.1)], ("fsk", M, False)),
+        ([("other", M, 0.9), ("network", L, 0.0)], ("network", L, False)),  # more exact, less sure
+        ([("dmr", M, 0.9), ("other", M, 0.8), ("network", L, 0.0)], ("dmr", M, True)),
+        ([("dmr", D, 0.9), ("network", L, 0.0)], ("dmr", D, False)),  # its parent did not win
+        (
+            [("radio", M, 0.9), ("dmr", L, 0.1)],
+            ("radio", M, False),
+        ),  # any other child must prove itself
     ],
 )
 def test_rules(evidence: list, expected: tuple) -> None:
