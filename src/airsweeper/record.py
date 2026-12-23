@@ -45,7 +45,7 @@ type NDFloat = np.ndarray
 
 def choose_gain(source: Source, info: RadioInfo, item: Slice, path: Path) -> float:
     """The lowest gain that is within 1 dB of the best signal-to-noise ratio and does not clip."""
-    steps = [info.gains[round(i)] for i in np.linspace(0, len(info.gains) - 1, 6)[1:]]
+    steps = [info.gains[round(i)] for i in np.linspace(0, len(info.gains) - 1, 6)]
     results: list[tuple[float, float, NDFloat]] = []
     for gain in steps:
         source.capture(item.centre_hz, item.rate_hz, GAIN_TEST_S, gain, path)

@@ -102,8 +102,10 @@ def cut(
     """Write part of a recording's spectrum as a small SigMF pair in 32-bit floats."""
     if low_hz >= high_hz:
         raise ValueError("the range must run from low to high")
-    half = meta.rate_hz / 2
-    if high_hz < meta.centre_hz - half or low_hz > meta.centre_hz + half:
+    # only what was sampled: anything beyond would show a signal from the other edge
+    low_hz = max(low_hz, meta.centre_hz - meta.rate_hz // 2)
+    high_hz = min(high_hz, meta.centre_hz + meta.rate_hz // 2)
+    if low_hz >= high_hz:
         raise ValueError("the recording does not cover this range")
     start = min(max(0.0, start), meta.seconds)
     length = min(meta.seconds - start, seconds if seconds is not None else meta.seconds)
