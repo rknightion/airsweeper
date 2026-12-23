@@ -9,6 +9,7 @@ import signal
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -27,6 +28,7 @@ from airsweeper.supervise import Supervisor
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
 from tests.helpers import record as make
+from tests.test_catalogue import analysed, heard, recording
 
 INFO = RadioInfo(
     "fake", 24_000_000, 1_766_000_000, (2_400_000,), 0.83, (0.0, 10.0, 20.0), "ci16_le"
@@ -499,6 +501,65 @@ def test_a_cut_notes_only_the_times_on_air_that_it_holds(tmp_path: Path) -> None
     assert np.ravel(notes) == pytest.approx(
         np.array([0.5, 0.5, 2.0, 0.5]) * meta.rate_hz, abs=0.11 * meta.rate_hz
     )
+
+
+def _cut_notes(tmp_path: Path, placed: list[Placement], centre: int, low: int, high: int) -> Any:
+    """The annotations of a cut from a recording of these signals, with what the analysis found in the whole."""
+    folder = Folder(tmp_path / "data")
+    if not folder.root.exists():
+        folder.make()
+        make(folder.recordings, placed, 2.0, centre_hz=centre)[1].close()
+        finish(folder)
+    catalogue = Catalogue(folder.catalogue, readonly=True)
+    whole = read_meta(meta_path(folder.recordings, "scene"))
+    made = maintain.cut(folder, whole, low, high, tmp_path / "out", catalogue=catalogue)
+    rows = catalogue.rows("SELECT * FROM observation WHERE inside = 0")
+    catalogue.close()
+    path = meta_path(tmp_path / "out", made.name)
+    return json.loads(path.read_text("utf-8"))["annotations"], rows, made
+
+
+def test_a_cut_notes_only_the_frequencies_that_it_keeps(tmp_path: Path) -> None:
+    centre = 433_000_000
+    voice = generators()["nfm-voice"]
+    placed = [Placement(voice, centre + hz, 25.0) for hz in (100_000, 900_000)]
+    low, high = centre - 500_000, centre + 500_000
+    notes, rows, made = _cut_notes(tmp_path, placed, centre, low, high)
+    assert len(rows) == 2
+    # the rate cannot be lowered for this range, so the file has room for a signal that the filter took out
+    assert made.centre_hz + made.rate_hz // 2 > centre + 900_000
+    (note,) = notes
+    assert note["core:freq_lower_edge"] < centre + 100_000 < note["core:freq_upper_edge"]
+    # of a signal on the edge of the range, only the part that was kept
+    low = centre + 100_000
+    ((note,), *_) = _cut_notes(tmp_path, placed, centre, low, low + 50_000)
+    assert note["core:freq_lower_edge"] == low
+    assert low < note["core:freq_upper_edge"] < low + 20_000
+
+
+def test_times_at_the_ends_of_a_cut_are_noted_right(tmp_path: Path) -> None:
+    catalogue = Catalogue(tmp_path / "catalogue.db")
+    catalogue.store(recording(catalogue, 1), analysed(heard(446_000_000)))
+    # touching each end from outside, over each end, and far shorter than a sample of the cut
+    spans = [[0.0, 1.0], [0.5, 1.25], [2.0, 2.001], [3.5, 4.5], [4.0, 5.0]]
+    catalogue.db.execute("UPDATE observation SET spans = ?", (json.dumps(spans),))
+    made = Meta("cut", "cf32_le", 100, 446_000_000, 300, "2026-01-01T00:00:01Z", "x")
+    notes = maintain.annotations(catalogue, "r1", made, start=1.0)
+    catalogue.close()
+    places = [(n["core:sample_start"], n["core:sample_count"]) for n in notes]
+    assert places == [(0, 25), (100, 1), (250, 50)]
+
+
+def test_a_cut_between_the_lines_of_a_comb_does_not_note_it(tmp_path: Path) -> None:
+    centre = 433_920_000
+    placed = [Placement(generators()["comb-steady"], centre, 25.0)]
+    _, rows, _ = _cut_notes(tmp_path, placed, centre, centre - 100_000, centre + 100_000)
+    (comb,) = [r for r in rows if r["teeth"]]
+    below, above = json.loads(comb["teeth"])[3:5]
+    middle = (below + above) // 2
+    for hz, count in ((middle, 0), (above, 1)):
+        notes, *_ = _cut_notes(tmp_path, placed, centre, hz - 10_000, hz + 10_000)
+        assert len(notes) == count
 
 
 def test_short_captures_within_a_second_are_all_kept(tmp_path: Path) -> None:

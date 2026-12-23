@@ -103,13 +103,19 @@ def annotations(
     catalogue: Catalogue, recording: str, made: Meta, start: float = 0.0
 ) -> list[dict[str, Any]]:
     """What was found in a file made from a recording, from start seconds on: a SigMF annotation for each time on air."""
-    taxonomy, half = load(), made.rate_hz // 2
-    out = []
+    taxonomy, out = load(), []
+    # a file can have room for more than was kept: beyond its usable width the filter took everything out
+    half = (made.usable_hz or made.rate_hz) // 2
+    low, high, end = made.centre_hz - half, made.centre_hz + half, start + made.seconds
     for row in catalogue.rows(
         "SELECT o.* FROM observation o JOIN recording r ON r.id = o.recording WHERE r.name = ?"
         " AND o.inside = 0 AND o.high_hz > ? AND o.low_hz < ? ORDER BY o.centre_hz",
-        (recording, made.centre_hz - half, made.centre_hz + half),
+        (recording, low, high),
     ):
+        if teeth := json.loads(row["teeth"] or "[]"):  # nothing is sent between the lines of a comb
+            aside = (row["high_hz"] - row["low_hz"] - (teeth[-1] - teeth[0])) / 2
+            if not any(low - aside < hz < high + aside for hz in teeth):
+                continue
         known = row["type"] in taxonomy
         parts = [Certainty(row["certainty"]).name.lower()]
         if row["found"] in FOUND_BY:
@@ -117,17 +123,18 @@ def annotations(
         if row["basis"] in NAMED_BY:
             parts.append(f"named by {NAMED_BY[row['basis']]}")
         what = {
-            "core:freq_lower_edge": row["low_hz"],
-            "core:freq_upper_edge": row["high_hz"],
+            "core:freq_lower_edge": max(low, row["low_hz"]),
+            "core:freq_upper_edge": min(high, row["high_hz"]),
             "core:label": taxonomy[row["type"]].label if known else row["type"] or "Unknown",
             "core:comment": "; ".join(parts),
             "core:generator": f"airsweeper {__version__}",
         }
         # a signal so weak that only the average shows it has no times, and is taken as steady
-        for begin, stop in json.loads(row["spans"]) or [(start, start + made.seconds)]:
-            first = max(0, round((begin - start) * made.rate_hz))
-            last = min(made.samples, round((stop - start) * made.rate_hz))
-            if last > first:
+        for begin, stop in json.loads(row["spans"]) or [(start, end)]:
+            if min(stop, end) > max(begin, start):
+                # at least one sample, however short the burst and low the rate
+                first = min(made.samples - 1, max(0, round((begin - start) * made.rate_hz)))
+                last = max(first + 1, min(made.samples, round((stop - start) * made.rate_hz)))
                 place = {"core:sample_start": first, "core:sample_count": last - first}
                 out.append(place | what)
     return sorted(out, key=lambda note: note["core:sample_start"])

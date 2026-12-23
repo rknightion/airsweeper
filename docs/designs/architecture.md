@@ -500,7 +500,8 @@ samples. Grouping only sorts; it never gives a name.
 
 The page and `airsweeper cut` export any frequency range from any recording as a small SigMF file. It holds an
 annotation for each time on air of each signal found there: its edges, name and certainty, how it was found and what its
-name rests on. `airsweeper export` does the same for a whole recording.
+name rests on. `airsweeper export` does the same for a whole recording. The annotations keep to the
+range and time that the file really holds.
 
 ### Storing samples
 
