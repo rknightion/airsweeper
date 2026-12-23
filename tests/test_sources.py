@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import threading
 import time
 from pathlib import Path
@@ -174,3 +175,95 @@ def test_rtlsdr_with_no_samples_is_an_error(
     _program(tmp_path, monkeypatch, good=False)
     with pytest.raises(SourceError, match="no samples"):
         RtlSdr().capture(433_000_000, 2_048_000, 0.1, 28.0, tmp_path / "iq")
+
+
+RADIO = """#!/usr/bin/env python3
+# A radio that samples by the clock and holds QUEUE_S of samples. When it cannot hand them over it loses the rest.
+# Each sample holds its own number, in steps of 50.
+import array, sys, time
+arguments = sys.argv[1:]
+rate = int(arguments[arguments.index("-s") + 1])
+count = int(arguments[arguments.index("-n") + 1])
+sent = at = 0
+began = time.monotonic()
+pauses = PAUSES
+while sent < count:
+    if pauses and sent >= pauses[0][0] * rate:
+        time.sleep(pauses.pop(0)[1])
+    made = int((time.monotonic() - began) * rate)
+    at = max(at, made - int(QUEUE_S * rate))
+    size = min(rate // 50, count - sent)
+    if made - at < size:
+        time.sleep(0.005)
+        continue
+    numbers = array.array("H", ((n // 50) % 65536 for n in range(at, at + size)))
+    sys.stdout.buffer.write(numbers.tobytes())
+    sys.stdout.buffer.flush()
+    at += size
+    sent += size
+"""
+SLOW = 250_000
+
+
+def _radio(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_s: float,
+    pauses: list[tuple[float, float]],
+) -> None:
+    path = folder / "rtl_sdr"
+    path.write_text(RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses)))
+    path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder), prepend=":")
+
+
+def _jumps(data: bytes) -> list[tuple[int, int]]:
+    """Where samples are missing from a file, and how many, both to within 50."""
+    steps = np.diff(np.frombuffer(data, "<u2").astype(np.int32)) % 65_536
+    return [(int(at) + 1, 50 * int(steps[at] - 1)) for at in np.flatnonzero(steps > 1)]
+
+
+def test_rtlsdr_reports_samples_that_never_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=0.1, pauses=[(1.0, 0.5)])
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    lost = sum(count for _, count in _jumps((tmp_path / "iq").read_bytes()))
+    assert captured.samples == 3 * SLOW  # the file looks whole
+    assert lost > 0.3 * SLOW
+    assert captured.dropped is not None
+    assert abs(captured.dropped - lost) < 0.05 * SLOW
+
+
+@pytest.mark.parametrize(
+    "pauses", [[(1.0, 0.5)], [(2.7, 0.9)]], ids=["in the middle", "before the last samples"]
+)
+def test_rtlsdr_samples_that_come_late_are_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pauses: list[tuple[float, float]]
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=60.0, pauses=pauses)
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    assert not _jumps((tmp_path / "iq").read_bytes())
+    assert captured.dropped == 0
+
+
+def test_rtlsdr_loses_nothing_while_the_disk_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _radio(tmp_path, monkeypatch, queue_s=0.5, pauses=[])
+    os.mkfifo(tmp_path / "iq")
+    kept = bytearray()
+
+    def disk() -> None:
+        with (tmp_path / "iq").open("rb") as pipe:
+            kept.extend(pipe.read(SLOW))
+            time.sleep(1.5)
+            kept.extend(pipe.read())
+
+    reader = threading.Thread(target=disk)
+    reader.start()
+    captured = RtlSdr().capture(433_000_000, SLOW, 3.0, 28.0, tmp_path / "iq")
+    reader.join()
+    assert len(kept) == 2 * 3 * SLOW
+    assert not _jumps(bytes(kept))
+    assert captured.dropped == 0
