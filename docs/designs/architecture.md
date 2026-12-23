@@ -434,7 +434,8 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
     ten times that count. Scores from different detectors are only roughly comparable, which is why they come last.
     One exception goes the other way: a type with `settings = true` differs from its parent only in its settings, as
     MeshCore does from LoRa. When the parent wins, such a type takes its place at its own, lower certainty. The parent's
-    evidence stays in the list, and the same holds when visits are merged.
+    evidence stays in the list. The same holds when visits are merged: a visit with such a name also counts as a visit
+    of its parent, as certain as the parent's evidence was, and only the parent is ranked against other types.
 5.  The observation is marked **disputed**, and the page shows both names, when a losing type has the same certainty and
     is neither a parent nor a child of the winner.
 6.  All evidence is stored, including the losers.

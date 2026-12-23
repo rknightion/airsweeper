@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from airsweeper import merge
 from airsweeper.catalogue import Analysis, Catalogue, Observed
 from airsweeper.model import Candidate, Certainty, Evidence, Finding, Measurements, Span
-from airsweeper.naming import Named
+from airsweeper.naming import Named, name
 from airsweeper.sigmf import Meta
+from airsweeper.taxonomy import load
 
 M = Certainty.MEASURED
+LIKELY = Certainty.LIKELY
 
 
 def heard(
@@ -112,6 +116,97 @@ def test_a_name_by_settings_replaces_only_the_measured_type_that_won(catalogue: 
     for number in range(20, 31):
         catalogue.store(recording(catalogue, number), analysed(heard(868_100_000, "lora", 125_000)))
     assert [tuple(r) for r in catalogue.rows(main)] == [("lorawan", Certainty.LIKELY)]
+
+
+def visit(hz: int, *evidence: tuple[str, Certainty]) -> Observed:
+    """One visit with this evidence, named as the program names it."""
+    said = [Evidence(kind, certainty, 0.5) for kind, certainty in evidence]
+    findings = tuple(Finding("d", 1, item) for item in said)
+    named = name(said, load())
+    return replace(heard(hz, None, 125_000), named=named, findings=findings)
+
+
+def test_a_network_keeps_the_measured_evidence_of_its_parent(catalogue: Catalogue) -> None:
+    hz = 868_100_000
+    network = visit(hz, ("lora", M), ("meshcore", LIKELY))
+    assert network.named.type == "meshcore"
+    catalogue.store(recording(catalogue, 1), analysed(network))
+    for number in (2, 3):
+        guess = visit(hz, ("fsk-device", LIKELY))
+        catalogue.store(recording(catalogue, number), analysed(guess))
+    rows = catalogue.rows("SELECT type, certainty, visits FROM signal")
+    assert [tuple(r) for r in rows] == [("meshcore", LIKELY, 3)]
+    types = catalogue.rows("SELECT type, certainty, visits FROM signal_type ORDER BY type")
+    assert [tuple(r) for r in types] == [("lora", M, 1), ("meshcore", LIKELY, 1)]
+
+
+# The rival is always a plain FSK device. The last two columns are the name when the network was heard in one visit and
+# the rival in two, and the other way round: certainty comes first, then the number of visits.
+RANKING = [
+    # parent, child, its certainty, rival, network once, network twice
+    (M, "meshcore", LIKELY, M, "fsk-device", "meshcore"),
+    (M, "meshcore", LIKELY, LIKELY, "meshcore", "meshcore"),
+    (LIKELY, "meshcore", LIKELY, M, "fsk-device", "fsk-device"),
+    (LIKELY, "meshcore", LIKELY, LIKELY, "fsk-device", "meshcore"),
+    (M, "meshcore", M, M, "fsk-device", "meshcore"),
+    (M, "meshcore", M, LIKELY, "meshcore", "meshcore"),
+    (LIKELY, "meshcore", M, M, "fsk-device", "meshcore"),
+    (LIKELY, "meshcore", M, LIKELY, "meshcore", "meshcore"),
+    (M, "meshtastic", M, M, "fsk-device", "meshtastic"),
+    (M, "meshtastic", M, LIKELY, "meshtastic", "meshtastic"),
+    (LIKELY, "meshtastic", M, M, "fsk-device", "meshtastic"),
+    (LIKELY, "meshtastic", M, LIKELY, "meshtastic", "meshtastic"),
+]
+
+
+@pytest.mark.parametrize("network_visits", [1, 2])
+@pytest.mark.parametrize(("parent", "child", "certainty", "rival", "once", "twice"), RANKING)
+def test_a_network_ranks_as_its_parent_does(
+    catalogue: Catalogue,
+    parent: Certainty,
+    child: str,
+    certainty: Certainty,
+    rival: Certainty,
+    once: str,
+    twice: str,
+    network_visits: int,
+) -> None:
+    hz = 868_100_000
+    network = visit(hz, ("lora", parent), (child, certainty))
+    assert network.named.type == child
+    visits = [network] * network_visits + [visit(hz, ("fsk-device", rival))] * (3 - network_visits)
+    for number, item in enumerate(visits):
+        catalogue.store(recording(catalogue, number), analysed(item))
+    shown = "SELECT id, type, certainty FROM signal"
+    now = [tuple(r) for r in catalogue.rows(shown)]
+    expected = once if network_visits == 1 else twice
+    assert now == [(1, expected, rival if expected == "fsk-device" else certainty)]
+    # a catalogue that still holds the answer of an older rule comes to the same one
+    with catalogue.db:
+        catalogue.db.execute("UPDATE signal SET type = 'ook-device', certainty = 1")
+        catalogue.db.execute("DELETE FROM signal_type")
+        merge.recompute(catalogue.db)
+    assert [tuple(r) for r in catalogue.rows(shown)] == now
+
+
+def test_visits_of_a_parent_and_of_its_network_count_together(catalogue: Catalogue) -> None:
+    hz = 868_100_000
+    plain, rival = visit(hz, ("lora", M)), visit(hz, ("fsk-device", M))
+    network = visit(hz, ("lora", M), ("lorawan", LIKELY))
+    for number, item in enumerate((plain, network, network, rival, rival)):
+        catalogue.store(recording(catalogue, number), analysed(item))
+    types = catalogue.rows("SELECT type, visits FROM signal_type ORDER BY type")
+    assert [r["type"] for r in catalogue.rows("SELECT type FROM signal")] == ["lorawan"]
+    assert [tuple(r) for r in types] == [("fsk-device", 2), ("lora", 3), ("lorawan", 2)]
+
+
+def test_a_network_shows_the_dispute_over_its_parent(catalogue: Catalogue) -> None:
+    hz = 868_100_000
+    disputed = replace(visit(hz, ("lora", M)), named=Named("lora", M, disputed=True))
+    catalogue.store(recording(catalogue, 1), analysed(disputed))
+    catalogue.store(recording(catalogue, 2), analysed(visit(hz, ("lora", M), ("lorawan", LIKELY))))
+    rows = catalogue.rows("SELECT type, disputed FROM signal")
+    assert [tuple(r) for r in rows] == [("lorawan", 1)]
 
 
 def test_order_does_not_matter(tmp_path: Path) -> None:
