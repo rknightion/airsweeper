@@ -1,0 +1,33 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[ccir]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[dtmf]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[eea]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[zvei]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

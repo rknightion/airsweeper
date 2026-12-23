@@ -1,0 +1,276 @@
+---
+description: Every signal type, how well it is recognised, and what it was tested against.
+kind: reference
+reader: operator
+---
+
+# What airsweeper can recognise
+
+This page is made by `airsweeper detectors --markdown`. "Good" means that the detector met the bar in the
+[benchmark](benchmark.md): right in at least 90% of trials at 15 dB, and hardly ever wrong. "Misses some" means
+that it finds fewer than that, though the names it gives are sound. "Experimental" means that its name was
+given wrongly in more than 1% of trials, so it is never shown as more than "likely".
+
+## amateur
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Morse code | good | synthetic recordings | - | Morse code sent by switching a carrier on and off. |
+| FT8 | good | synthetic recordings | - | Very short messages in fixed 15-second slots, made for weak signals. |
+| PSK31 | good | synthetic recordings | - | Typed conversation sent by reversing the phase of a very narrow signal. |
+| Radio teletype (RTTY) | good | synthetic recordings | - | Text sent letter by letter as two alternating tones, as teleprinters did. |
+| Slow-scan television (SSTV) | good | synthetic recordings | - | A still picture sent as changing tones, line by line. |
+
+## analogue
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| AM voice | good | real and synthetic recordings | - | Speech on an amplitude-modulated carrier, as aircraft use. |
+| Narrow FM voice | good | real and synthetic recordings | - | Speech on narrow FM, as used by walkie-talkies, business radio, boats and radio amateurs. |
+| Single-sideband voice | misses some | synthetic recordings | - | Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. |
+
+## artefact
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Receiver artefact: centre spike | not measured | nothing | - | A line at the exact centre of the recording, made by the receiver itself. |
+| Receiver artefact: mirror image | not measured | nothing | - | A weak copy of a strong signal on the other side of the centre, made by the receiver itself. |
+| Receiver artefact: overload | not measured | nothing | - | The receiver was driven too hard, so parts of this slice may not be real. |
+| Edge of a strong neighbour | not measured | nothing | - | Weak power beside a signal at least 30 dB stronger that is on air at the same time. It comes from that transmitter or from the receiver, and is not a signal of its own. |
+
+## aviation
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| ACARS | good | synthetic recordings | - | Short text messages between airliners and the ground. |
+| DME | good | synthetic recordings | - | Pulses that aircraft use to measure their distance from a ground station. |
+| ILS landing aid | good | synthetic recordings | - | A beam at a runway that guides aircraft down to it. |
+| UAT | good | synthetic recordings | - | Position reports from light aircraft and weather from the ground on 978 MHz, used in the United States. |
+| VDL Mode 2 | good | real and synthetic recordings | - | The faster digital link that is replacing ACARS between airliners and the ground. |
+| VOR beacon | good | synthetic recordings | - | A ground beacon that tells aircraft in which direction they are from it. |
+
+## broadcast
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Broadcast FM with RDS | misses some | synthetic recordings | - | A radio station on FM that also sends its name and other data to the radio. |
+| Broadcast FM | good | real and synthetic recordings | - | A radio station on FM, in mono or stereo. |
+
+## cellular
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| GSM | good | synthetic recordings | - | A second-generation (2G) mobile phone network. |
+| GSM-R railway radio | good | synthetic recordings | - | The radio network of European railways. It is GSM in a band of its own. |
+| LTE (4G) | good | real and synthetic recordings | - | A fourth-generation (4G) mobile phone network. |
+| NR (5G) | good | synthetic recordings | - | A fifth-generation (5G) mobile phone network. |
+
+## dsc
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DSC on medium and short wave | good | synthetic recordings | - | Digital selective calling over long distances: slow data calls between ships and coast stations. |
+| DSC on VHF | good | synthetic recordings | - | Digital selective calling: short data calls by which ships and coast stations ring each other or ask for help. |
+
+## fourfsk
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DMR | good | real and synthetic recordings | - | Digital two-way radio used by businesses and radio amateurs. Two calls share one channel by taking turns. |
+| dPMR | good | synthetic recordings | - | Digital two-way radio in a very narrow channel, used by businesses and licence-free handhelds. |
+| D-STAR | good | synthetic recordings | - | Digital voice for radio amateurs, with call signs and slow data sent beside the speech. |
+| M17 | good | synthetic recordings | - | An open digital voice mode designed by radio amateurs. |
+| NXDN | good | real and synthetic recordings | - | Digital two-way radio for businesses, sold as NEXEDGE and IDAS. |
+| P25 phase 1 | good | synthetic recordings | - | Digital two-way radio used by police, fire and ambulance services, mostly in North America and Australia. |
+| P25 phase 2 | good | synthetic recordings | - | The newer P25 public safety radio, with two calls sharing one channel by taking turns. |
+| System Fusion | good | synthetic recordings | - | Digital voice for radio amateurs, made by Yaesu and also called C4FM. |
+
+## general
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Data transmission | good | synthetic recordings | - | Digital data with a clear symbol rate. The system was not recognised. |
+| Digital voice | not measured | nothing | - | Two-way radio that sends speech as data. The exact system was not recognised. |
+| OFDM signal | good | synthetic recordings | - | A wide digital signal made of many carriers. The system was not recognised. |
+
+## hdlc
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| AIS | good | real and synthetic recordings | - | Short bursts in which ships and shore stations report who and where they are. |
+| APRS | good | synthetic recordings | - | Radio amateurs' short reports of position, weather, status and messages. |
+| Packet radio, 1200 baud | good | synthetic recordings | - | Radio amateurs' data packets, sent as two audio tones over an FM radio. |
+| Packet radio, 9600 baud | good | synthetic recordings | - | Radio amateurs' data packets at a higher speed, also used by small satellites. |
+
+## interference
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Bare carrier | good | synthetic recordings | - | A signal with nothing sent on it. When steady it is often a clock harmonic. When short it is often a transmitter that is on while nobody speaks. |
+| Interference: pulsed comb | good | synthetic recordings | - | Many lines that switch on and off together, from one nearby electronic device. |
+| Interference: steady comb | good | synthetic recordings | - | A row of evenly spaced lines from the clock of a nearby electronic device, such as a power supply or a screen. |
+| Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
+
+## lora
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| LoRa | good | real and synthetic recordings | - | A long-range, low-rate radio link that sends data as sweeping tones, used by sensors and trackers. |
+| Meshtastic | good | synthetic recordings | - | Text messages and positions passed between small hobby radios that relay for each other over LoRa. |
+
+## modes
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| ADS-B | good | synthetic recordings | - | Position reports that aircraft send out by themselves on 1090 MHz. |
+| Mode S | good | synthetic recordings | - | Answers from aircraft to air traffic control radar on 1090 MHz. |
+
+## ofdm
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DAB digital radio | good | synthetic recordings | - | Digital radio (DAB and DAB+): many stations sent together in one block 1.5 MHz wide. |
+| DVB-T television | good | real and synthetic recordings | - | Digital television from a mast: several programmes in one channel of 7 or 8 MHz. |
+| DVB-T2 television | good | synthetic recordings | - | The newer kind of digital television from a mast, used for high-definition channels. |
+
+## paging
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| ERMES pager | good | synthetic recordings | - | Pager messages in the European ERMES system, now almost out of use. |
+| FLEX pager | good | real and synthetic recordings | - | Pager messages in the faster FLEX system, sent in frames on a fixed clock. |
+| POCSAG pager | good | synthetic recordings | - | Short text and number messages sent to pagers, often in hospitals and by fire services. |
+
+## radar
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Long-range radar | good | synthetic recordings | - | Short, strong pulses from a radar that watches aircraft far away. |
+| Wireless microphone | good | synthetic recordings | - | A microphone or instrument on a stage or in a studio that sends its sound by radio. |
+
+## satellite
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| 406 MHz emergency beacon | good | synthetic recordings | - | A burst from an emergency beacon on a ship, aircraft or person, for rescue satellites. |
+| Inmarsat-C | good | synthetic recordings | - | Text messages and safety notices from a satellite to ships and vehicles. |
+| Iridium | good | synthetic recordings | - | Short bursts from Iridium satellite phones and the satellites that serve them. |
+| Weather satellite picture (LRPT) | good | synthetic recordings | - | Digital pictures of the Earth from a Meteor-M weather satellite as it passes over. |
+
+## sensors
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Alarm sensor | good | synthetic recordings | - | A door contact, motion detector, smoke alarm or leak detector of a security system. |
+| Utility meter | misses some | real and synthetic recordings | - | A meter or monitor for electricity, gas, water or heating oil that reports its reading. |
+| Other sensor | good | synthetic recordings | - | A known low-power device that is none of the other kinds, such as a kitchen thermometer or a thermostat. |
+| Remote control | good | synthetic recordings | - | A key fob, doorbell, light switch or gate opener, heard while somebody presses it. |
+| Tyre pressure sensor | good | synthetic recordings | - | A sensor inside a car tyre that reports pressure and temperature to the car. |
+| Weather sensor | good | synthetic recordings | - | A thermometer, rain gauge or wind sensor that reports to a display in a house nearby. |
+
+## sondes
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Graw DFM | good | synthetic recordings | - | A weather balloon transmitter made by Graw. |
+| InterMet iMet | good | synthetic recordings | - | A weather balloon transmitter made by InterMet, used in North America and for research. |
+| Lockheed Martin LMS6 | good | synthetic recordings | - | A weather balloon transmitter made by Lockheed Martin, used in the United States. |
+| Meteomodem M10 | good | synthetic recordings | - | A weather balloon transmitter made by Meteomodem, common in France. |
+| Meteomodem M20 | good | synthetic recordings | - | A small weather balloon transmitter made by Meteomodem. |
+| Meisei iMS-100 or RS-11G | good | synthetic recordings | - | A weather balloon transmitter made by Meisei, used in Japan. |
+| Vaisala RS41 | good | synthetic recordings | - | A weather balloon transmitter made by Vaisala, the most common kind in Europe. |
+
+## srd
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
+| On-off keyed device | misses some | synthetic recordings | - | A simple remote control, bell or sensor that sends data by switching its carrier on and off. |
+| Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
+| Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
+| Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. |
+
+## tetra
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| TETRA base station | good | real and synthetic recordings | - | The base station side of a TETRA radio network, used by emergency services, transport and industry. |
+| TETRA radio | good | synthetic recordings | - | A handheld or vehicle radio that sends short bursts to a TETRA base station. |
+
+## tones
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| CCIR five-tone call | good | synthetic recordings | - | A row of tones of 100 ms each that calls one radio or group on a shared voice channel. |
+| DTMF tones | good | synthetic recordings | - | The paired tones of a telephone keypad, sent over a voice channel to control a repeater or radio. |
+| EEA five-tone call | good | synthetic recordings | - | A very quick row of tones of 40 ms each that calls one radio or group on a shared voice channel. |
+| ZVEI five-tone call | good | synthetic recordings | - | A quick row of tones of 70 ms each that calls one radio or group on a shared voice channel. |
+
+## trunking
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| DMR tier III control channel | good | real and synthetic recordings | - | The channel that hands out calls in a large DMR radio system. |
+| EDACS control channel | good | synthetic recordings | - | The channel that hands out calls in an EDACS radio system, used mostly in North America. |
+| MPT 1327 control channel | good | real and synthetic recordings | - | The channel that hands out calls in an older analogue radio system, heard as a steady warble. |
+| P25 control channel | good | synthetic recordings | - | The channel that hands out calls in a P25 public safety radio system. |
+| SmartNet control channel | good | synthetic recordings | - | The channel that hands out calls in an older Motorola radio system. |
+
+## Known, but not recognised yet
+
+| Type | Why not | What it is |
+| --- | --- | --- |
+| AIS search beacons | They look the same as AIS until the message is read. | AIS transmitters in life jackets. |
+| Amateur television | No detector has been written. | Analogue or DVB-S pictures sent by radio amateurs. |
+| Analogue cordless phone | It looks the same as other narrow FM voice. | Older cordless phones near 31, 40 and 47 MHz. |
+| Analogue television | No detector has been written. | PAL, SECAM or NTSC pictures, now mostly from cameras and old senders. |
+| Argos | No detector has been written. | Trackers for animals and buoys at 401.6 MHz. |
+| ATSC | No detector has been written. | American digital television. |
+| Bluetooth | It is above the tuning range of the supported radios. | Short links at 2.4 GHz. |
+| CDMA2000 | They have closed almost everywhere. | American third-generation networks. |
+| DECT | It is above the tuning range of the supported radios. | Cordless phones and baby monitors at 1,880 to 1,900 MHz. |
+| DRM | It is below the tuning range of the supported radios. | Digital radio on short, medium and long wave. |
+| DVB-S and DVB-S2 | It is above the tuning range without a dish. | Satellite television. |
+| FreeDV | No detector has been written. | Digital voice for short wave. |
+| FRMCS | It is not on air yet. | The 5G system that will replace GSM-R. |
+| FT4 | No detector has been written. | A faster relative of FT8, used in contests. |
+| Globalstar | No detector has been written. | Satellite phones and trackers. |
+| GSM at 1,800 MHz | It is above the tuning range of the supported radios. | The same system as GSM, on a higher band. |
+| HD Radio | No detector has been written. | American digital radio beside FM stations. |
+| HFDL | It is below 24 MHz, where most of these radios need extra hardware. | Aircraft data link on short wave. |
+| Homematic, EnOcean and similar | Some are named by rtl_433. The rest show up as FSK devices. | Home automation at 868 MHz. |
+| HRIT | It needs a dish. | Pictures from weather satellites that stay in one place. |
+| HRPT | It needs a dish that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
+| iDEN | It is not used in Europe and has not been studied. | An older American trunked phone and radio system. |
+| ILS marker beacon | It is only heard straight above the beacon. | A beam at 75 MHz that aircraft pass over on approach. |
+| Inmarsat Aero | No detector has been written. | Aircraft messages by satellite. |
+| Inmarsat BGAN | No detector has been written. | Satellite internet at 1.5 GHz. |
+| ISDB-T | No detector has been written. | Japanese and South American digital television. |
+| JS8Call | No detector has been written. | Keyboard messages based on FT8. |
+| LTE-M | It is hidden inside LTE. | Mobile network service for devices, inside an LTE carrier. |
+| Mobile phone transmissions | Phones use only parts of the channel for short times, so the proof used for base stations does not work. | Phones sending to an LTE or NR network. |
+| Mode A and C replies | They have no check, so they cannot be told from noise pulses with certainty. | Older radar transponder replies. |
+| Navigation satellites | They are weaker than the noise and need a special aerial. | GPS, Galileo, GLONASS and BeiDou. |
+| NAVTEX | It is below the tuning range of the supported radios. | Safety messages for ships at 518 kHz and 490 kHz. |
+| NB-IoT | No detector has been written. | Narrow mobile network channel for meters and sensors. |
+| Non-directional beacon | It is below the tuning range of the supported radios. | Morse beacons on medium wave. |
+| Olivia and other MFSK | No detector has been written. | Keyboard modes with many tones. |
+| Orbcomm | No detector has been written. | Short messages from satellites at 137 MHz. |
+| ProVoice | No open description of it was found. | Digital voice on EDACS networks. |
+| RDS2 | No detector has been written. | More data carriers beside RDS on FM stations. |
+| Small satellite telemetry | Each satellite uses its own format. Most show up as packet radio or as unknown. | Many different formats, mostly at 145 and 435 MHz. |
+| Spread-spectrum links | Without the code they cannot be told from noise. | Signals spread so thin that they look like noise. |
+| TETRA direct mode | It is seen as a TETRA waveform but not told apart. | TETRA radios talking without a network. |
+| TETRAPOL | No detector has been written. | French trunked radio, used by some police and armies. |
+| Thuraya | No detector has been written. | Satellite phones over Europe, Africa and Asia. |
+| UHF RFID reader | No detector has been written. | Readers of goods tags at 865 to 868 MHz. |
+| UK smart meter long-range radio | No detector has been written. | Meters in the north of Great Britain at 412 to 424 MHz. |
+| UMTS (3G) | UK networks have closed. No detector has been written. | Third-generation mobile networks. |
+| VDES | No detector has been written. | The newer, faster relative of AIS. |
+| VDL mode 4 | No detector has been written. | Aircraft position link used in parts of Scandinavia. |
+| Weather satellite picture (NOAA APT) | NOAA switched off the last satellites that sent it in 2025 | Analogue pictures of the Earth from the older NOAA weather satellites. |
+| Wi-Fi | It is above the tuning range of the supported radios. | Wireless networks at 2.4, 5 and 6 GHz. |
+| Wi-SUN | No detector has been written. | Mesh networks for meters and street lights. |
+| Wind profiler and meteor radar | No detector has been written. | Wind profilers and meteor radars between 30 and 65 MHz. |
+| WSPR | Each transmission lasts almost two minutes, longer than a recording. | Very weak and slow amateur beacons. |
+| Zigbee and Thread | No detector has been written. | Smart home networks at 2.4 GHz and sometimes 868 MHz. |

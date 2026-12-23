@@ -1,0 +1,41 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[fsk-device]
+experimental = false
+weak = false
+floor = 0.73
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[ook-device]
+experimental = false
+weak = true
+floor = 0.32
+false_limit = 0.012
+tested = "synthetic"
+crosscheck = ""
+
+[sigfox]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[wmbus]
+experimental = false
+weak = false
+floor = 0.73
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[zwave]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

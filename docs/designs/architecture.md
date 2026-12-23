@@ -1,7 +1,7 @@
 ---
 kind: design
 reader: contributor
-design_status: approved
+design_status: built
 ---
 
 # airsweeper: architecture
@@ -13,6 +13,43 @@ This page records the design of airsweeper. It is updated in the same change whe
 *   **Date:** 2026-12-22
 
 --------------------------------------------------------------------------------
+
+## Where the build differs
+
+The rest of this page is the design as approved. Version 0.1 differs from it as follows.
+
+*   **Outside programs.** Only `rtl_433` is used. FLEX, the tone systems and the trunking channels have detectors of
+    their own instead of going through multimon-ng, so the image does not carry it.
+*   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
+    tuning.
+*   **More modules.** `examine.py` runs the detectors over one recording, `storage.py` watches the disk, `maintain.py` holds
+    import, cut, export and reanalyse, `merge.py` joins observations into signals, `report.py` lists the detectors,
+    `trial.py` is shared by the tests and the benchmark, `demo.py` runs the demo, and `reference.py` handles the register.
+*   **Burst search.** The threshold is set for 0.03 false patches in a recording, not one, with a saddle-point formula in
+    place of the chi-squared distribution: neighbouring bins behind a Hann window are not independent.
+*   **Weak lines.** A bin that stands 0.8 dB over its neighbours in the mean of the whole recording is a hit as well. It
+    finds Morse code, PSK31 and FT8 at 12 dB, which are far narrower than a bin.
+*   **Overload.** When a whole slice rises for a moment, the narrow signal that caused it is taken out as a candidate.
+    Without that, a strong device close by was lost in a candidate 8 MHz wide.
+*   **One signal, one name.** `Evidence.covers` lets a detector say which other candidates belong to its signal. Pieces that
+    are on air only when a stronger neighbour is are dropped as its companions, by a binomial test.
+*   **General types.** `data`, `fsk-device` and other types marked `general` give way to any exact one.
+*   **The band plan** suggests a name only where the band has a channel raster, the type is not general, and no detector
+    said anything.
+*   **Errors.** An analysis stores which detectors failed, and the page shows them.
+*   **One more artefact, `spill`:** the skirt beside a signal that is at least 30 dB stronger.
+*   **Weak unknowns.** An unknown signal under 10 dB is listed as "too weak to name", and is left out of the first view.
+*   **Quality** is stored for each family. Only a name given wrongly in more than 1% of trials makes a type
+    experimental. Finding fewer than 90% at 15 dB is a separate mark, "misses some", and does not lower the certainty of
+    the names that are given. CI compares wrong names with their limit by a binomial test, since its runs are short.
+*   **Several radios.** `run` tells its recorders what each radio can do, because one that is in use cannot be asked.
+*   **Benchmark.** `--trials`, `--type`, `--jobs` and `--shard` were added. CI runs four parts side by side.
+*   **Demo.** It keeps to `demo/` in the data folder, with its own settings. `--check` makes it a test, which CI runs in the
+    image on both processor types.
+*   **Register.** Only transmitters from 24 MHz to 6 GHz are kept. Licences held by a person are left out, and a name that
+    is not plainly an organisation's is blanked together with its position.
+*   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
+    `test_program.py`.
 
 ## Overview
 
@@ -530,10 +567,10 @@ band and channel, groups of unknowns, and the detector list with test status.
 
 It has no login. The documentation publishes the port on 127.0.0.1 and explains how to open it to a home network. The
 `Host` header must be `localhost`, an IP address or a name listed in the configuration; this stops a hostile web site
-from reaching the page through the user's browser. Raw samples hold whatever was on air, so `/api/cut` answers only when
-the `Host` header is `localhost` or `127.0.0.1`, unless `[web] share_samples = true`. The client's address is not
-checked, because in Docker it is always the bridge. This is a guard against accidents, not a lock: someone on the
-network can forge the header, so the documentation says not to open the port to a network that is not trusted. A cut is
+from reaching the page through the user's browser. Raw samples hold whatever was on air, so `/api/cut` answers only a
+connection from the same machine, unless `[web] share_samples = true`. The address of the connection decides, because
+anyone can write any `Host` header. In Docker that address can be the bridge for everybody, so there a cut always needs
+the setting. The documentation says not to open the port to a network that is not trusted. A cut is
 limited to 100 MB, one at a time. The page does not show the configured location.
 
 ### Benchmark
@@ -872,7 +909,7 @@ offset_hz = 0
 source = "Ofcom IR 2009"
 ```
 
-A recording is named `<UTC start as YYYYMMDDTHHMMSSZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
+A recording is named `<UTC start as YYYYMMDDTHHMMSSmmmZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
 SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
 `airsweeper:dropped`, `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
 `airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte

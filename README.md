@@ -1,3 +1,63 @@
-# uk-band-sweep
+# airsweeper
 
-In progress.
+airsweeper sweeps a wide stretch of radio spectrum with one or more software-defined radios. It keeps the samples, works out what each signal is, and shows the result on a web page that it serves itself.
+
+![The spectrum page of the built-in demo, with named signals listed under a chart](docs/images/spectrum.png)
+
+- **It names what it hears.** About 75 kinds of signal, from airband voice, DMR and TETRA to ships' AIS, pagers, weather balloons, LoRa, digital radio and mobile networks, and the interference that your own electronics make.
+- **It says how sure it is.** *Decoded* means that a checksum was right. *Measured* means that the waveform has the structure that defines the type. *Likely* means that it only fits. The rest is *unknown*, and stays easy to look into.
+- **It keeps every sample.** When a detector gets better, analyse the old recordings again. Nothing has to be received twice.
+- **It works without a radio.** The demo invents a small world of signals and analyses it for real.
+
+The picture shows invented signals, as does everything else in this repository.
+
+## Try it, without a radio
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/).
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/rknightion/airsweeper:latest demo
+```
+
+This takes a few minutes. When it says so, open <http://localhost:8080>. Press Ctrl+C to stop. The container and its results are then gone.
+
+## Use your radio
+
+```sh
+curl -O https://raw.githubusercontent.com/rknightion/airsweeper/main/compose.yml
+docker compose run --rm airsweeper doctor
+docker compose run --rm airsweeper plan --country uk
+docker compose up -d
+```
+
+`doctor` says which radios it can see. `plan` says how long the sweep takes and what it writes to disk, before anything is recorded. [Getting started](docs/getting-started.md) explains each step, and what to do when a radio is not found.
+
+| Radio | State |
+| --- | --- |
+| Airspy R2, Airspy Mini | written against the real driver library; not yet run with a radio by this version |
+| RTL-SDR sticks | written against the real program; not yet run with a radio |
+| Recordings from anything else | any [SigMF](https://sigmf.org) recording can be imported |
+
+## What it needs
+
+About 4 GB of memory while it analyses. A first pass from 24 MHz to 1.7 GHz with an Airspy takes about 50 minutes and 30 to 60 GB. airsweeper always leaves some of the disk free, 20 GB unless you change it.
+
+## Before you switch it on
+
+In the United Kingdom it is an offence to tell others what was in a message that was not meant for you, or who sent it. Other countries have their own rules. That is why airsweeper stores types, counts and measurements, and **not** what messages say, unless you turn that on. Read [Law and privacy](docs/law-and-privacy.md).
+
+## How good is it?
+
+Every detector is measured with generated signals at several strengths, in noise and among interference, and CI repeats a short form of that for every change. See the [benchmark](docs/benchmark.md) and [what each detector was tested against](docs/detectors.md). A few have also been run on real recordings, and the table says which.
+
+## More
+
+- [Getting started](docs/getting-started.md)
+- [Radios](docs/radios.md) and [settings](docs/configuration.md)
+- [Running it day to day](docs/operations.md)
+- [Add a detector](docs/adding-a-detector.md) and [add a country](docs/country-packs.md)
+- [How it is built](docs/designs/architecture.md)
+
+## Licence
+
+MIT. The container image also holds other programs with their own licences, listed in [THIRD_PARTY.md](THIRD_PARTY.md). The UK pack contains information from Ofcom's Wireless Telegraphy Register under the Open Government Licence v3.0.

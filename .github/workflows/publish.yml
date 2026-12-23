@@ -1,0 +1,51 @@
+name: publish
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  image:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: write # attaches the lists of contents to the release
+      packages: write # pushes the image
+      id-token: write # obtains keyless signing credentials
+      attestations: write # publishes provenance attestations
+      security-events: write # uploads container scan results
+    uses: rknightion/.github/.github/workflows/container-publish.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
+    with:
+      release-tag: ${{ inputs.release_tag }}
+      image-licenses: MIT AND GPL-2.0-or-later AND GPL-3.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND BSL-1.0
+      trivy-ignore-unfixed: true
+  sources:
+    name: attach the Debian source packages
+    needs: image
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attaches the file to the release
+      packages: read # pulls the image that was just pushed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ inputs.release_tag }}", persist-credentials: false}
+      - uses: rknightion/.github/.github/actions/setup-just@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          just image-sources "ghcr.io/${GITHUB_REPOSITORY}:${TAG#v}"
+          gh release upload "$TAG" dist/debian-sources.tar --clobber

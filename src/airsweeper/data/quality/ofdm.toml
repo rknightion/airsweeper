@@ -1,0 +1,25 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[dab]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[dvb-t]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[dvb-t2]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

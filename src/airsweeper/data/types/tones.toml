@@ -1,0 +1,31 @@
+[dtmf]
+label = "DTMF tones"
+kind = "signal"
+parent = "nfm-voice"
+description = "The paired tones of a telephone keypad, sent over a voice channel to control a repeater or radio."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]
+
+[zvei]
+label = "ZVEI five-tone call"
+kind = "signal"
+parent = "nfm-voice"
+description = "A quick row of tones of 70 ms each that calls one radio or group on a shared voice channel."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]
+
+[ccir]
+label = "CCIR five-tone call"
+kind = "signal"
+parent = "nfm-voice"
+description = "A row of tones of 100 ms each that calls one radio or group on a shared voice channel."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]
+
+[eea]
+label = "EEA five-tone call"
+kind = "signal"
+parent = "nfm-voice"
+description = "A very quick row of tones of 40 ms each that calls one radio or group on a shared voice channel."
+widths_hz = [4000, 20000]
+waveform = ["constant_envelope"]

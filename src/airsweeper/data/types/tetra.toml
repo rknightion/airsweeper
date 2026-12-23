@@ -1,0 +1,13 @@
+[tetra-down]
+label = "TETRA base station"
+kind = "signal"
+description = "The base station side of a TETRA radio network, used by emergency services, transport and industry."
+widths_hz = [16000, 30000]
+waveform = ["noise_like"]
+
+[tetra-up]
+label = "TETRA radio"
+kind = "signal"
+description = "A handheld or vehicle radio that sends short bursts to a TETRA base station."
+widths_hz = [16000, 30000]
+waveform = ["noise_like", "on_off"]

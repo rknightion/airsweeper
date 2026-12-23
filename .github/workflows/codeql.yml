@@ -1,0 +1,12 @@
+name: CodeQL
+on:
+  push: {branches: [main]}
+  schedule: [{cron: '23 3 * * 2'}]
+permissions: {}
+jobs:
+  codeql:
+    permissions: {security-events: write, packages: read, actions: read, contents: read}
+    uses: rknightion/.github/.github/workflows/codeql.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
+    with:
+      timeout-minutes: 30
+      languages: '[{"language":"python","build-mode":"none"},{"language":"actions","build-mode":"none"}]'

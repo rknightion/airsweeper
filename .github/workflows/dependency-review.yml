@@ -1,0 +1,8 @@
+name: Dependency review
+on:
+  pull_request: {branches: [main]}
+permissions: {}
+jobs:
+  dependency-review:
+    permissions: {contents: read, pull-requests: write}
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0

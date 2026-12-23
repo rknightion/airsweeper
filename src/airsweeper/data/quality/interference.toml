@@ -1,0 +1,33 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[carrier]
+experimental = false
+weak = false
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[comb-pulsed]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[comb-steady]
+experimental = false
+weak = false
+floor = 0.48
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[pulses]
+experimental = true
+weak = false
+floor = 0.9
+false_limit = 0.028
+tested = "synthetic"
+crosscheck = ""

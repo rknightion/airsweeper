@@ -1,0 +1,150 @@
+"""Wireless M-Bus, Z-Wave, Sigfox and the devices that are known only by their pulses."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from airsweeper.model import Certainty
+from airsweeper.synth import generators
+from airsweeper.synth.base import (
+    IQ,
+    Generator,
+    dibits_to_levels,
+    fm,
+    fsk4,
+    random_bits,
+    rrc_taps,
+    shape,
+    speech,
+    unit,
+)
+from airsweeper.synth.scene import Placement
+from airsweeper.synth.srd import sigfox, wmbus, zwave
+from tests import harness
+
+MINE = ["srd", "srd-split", "sigfox"]
+AUDIO = 48_000
+RATE = 1_200_000  # of a scene with one signal; less than usual, to save time
+
+
+def _fm_voice(rng: np.random.Generator, seconds: float) -> IQ:
+    return fm(speech(rng, round(seconds * AUDIO), AUDIO) * 2500, AUDIO)
+
+
+def _am_voice(rng: np.random.Generator, seconds: float) -> IQ:
+    return (0.7 + 0.5 * speech(rng, round(seconds * AUDIO), AUDIO)).astype(np.complex64)
+
+
+def _carrier(_: np.random.Generator, seconds: float) -> IQ:
+    return np.ones(round(seconds * AUDIO), np.complex64)
+
+
+def _noise(rng: np.random.Generator, seconds: float) -> IQ:
+    pairs = rng.standard_normal((round(seconds * 150_000), 2), np.float32)
+    return unit(pairs.view(np.complex64)[:, 0])
+
+
+def _psk(rng: np.random.Generator, seconds: float) -> IQ:
+    turns = np.cumsum(rng.choice([1, 3, 5, 7], round(seconds * 9600)))
+    return unit(shape(np.exp(1j * np.pi / 4 * turns), 8, rrc_taps(8, 0.35)))
+
+
+def _fsk4(rng: np.random.Generator, seconds: float) -> IQ:
+    levels = dibits_to_levels(random_bits(rng, 2 * round(seconds * 4800)))
+    return fsk4(levels, 10, AUDIO, 648, 0.2)
+
+
+PLAIN = (
+    Generator("fm-voice", AUDIO, 9_000, (0, 0), _fm_voice),
+    Generator("am-voice", AUDIO, 6_000, (0, 0), _am_voice),
+    Generator("bare-carrier", AUDIO, 1_000, (0, 0), _carrier),
+    Generator("noise", 150_000, 150_000, (0, 0), _noise),
+)
+
+
+def _found(wave: Generator, seconds: float) -> list[tuple[str, Certainty, dict[str, object]]]:
+    """What is reported, at the level it is reported, for one generated signal."""
+    seen = harness.analyse(
+        [Placement(wave, 868_300_000, 20.0)], 868_500_000, seconds, rate_hz=RATE, detectors=MINE
+    )
+    kept = [f.evidence for o in seen for f in o.findings if f.evidence]
+    return [(e.type, e.certainty, dict(e.facts)) for e in kept]
+
+
+@pytest.mark.parametrize(
+    ("type_id", "certainty"),
+    [
+        ("wmbus", Certainty.DECODED),
+        ("zwave", Certainty.DECODED),
+        ("sigfox", Certainty.MEASURED),
+        ("ook-device", Certainty.MEASURED),
+        ("fsk-device", Certainty.MEASURED),
+        ("data", Certainty.MEASURED),
+    ],
+)
+def test_named(type_id: str, certainty: Certainty) -> None:
+    seen = harness.assert_named(type_id, certainty, detectors=MINE, rate_hz=RATE)
+    assert seen.named.type == type_id
+
+
+@pytest.mark.parametrize("mode", ["S", "T", "C"])
+def test_wireless_mbus_mode_and_encryption(mode: str) -> None:
+    found = _found(wmbus((mode,)), 1.5)
+    assert found
+    assert {(kind, level) for kind, level, _ in found} == {("wmbus", Certainty.DECODED)}
+    assert {facts["mode"] for _, _, facts in found} == {mode}
+    assert any(facts.get("encrypted") is True for _, _, facts in found)
+
+
+@pytest.mark.parametrize(("mode", "rate"), [("R1", 19_200), ("R2", 40_000)])
+def test_zwave_slow_rates(mode: str, rate: int) -> None:
+    found = _found(zwave(mode), 1.5)
+    assert {(kind, level) for kind, level, _ in found} == {("zwave", Certainty.DECODED)}
+    for _, _, facts in found:
+        assert facts["mode"] == mode
+        assert facts["rate"] == pytest.approx(rate, rel=0.002)
+
+
+def test_sigfox_at_600_baud() -> None:
+    found = _found(sigfox(600, (0, 1, 2)), 2.0)
+    assert [(kind, facts["rate"]) for kind, _, facts in found] == [("sigfox", 600)]
+
+
+@pytest.mark.parametrize(
+    ("wave", "modulation", "rate"),
+    [
+        (Generator("data", 76_800, 13_000, (0, 0), _psk), "PSK", 9600),
+        (Generator("data", AUDIO, 8_600, (0, 0), _fsk4), "4-FSK", 4800),
+    ],
+)
+def test_unknown_data_link(wave: Generator, modulation: str, rate: int) -> None:
+    found = _found(wave, 2.0)
+    assert [(kind, facts["modulation"]) for kind, _, facts in found] == [("data", modulation)]
+    assert found[0][2]["rate"] == pytest.approx(rate, rel=0.002)
+
+
+def test_nothing_on_other_signals() -> None:
+    others = [generators()["lora"], generators()["meshtastic"], *PLAIN]
+    placed = [Placement(wave, 432_050_000 + 370_000 * n, 22.0) for n, wave in enumerate(others)]
+    seen = harness.analyse(placed, 433_000_000, 1.5, detectors=MINE)
+    assert len(seen) >= len(others)
+    kept = [f.evidence for o in seen for f in o.findings if f.evidence]
+    assert not [e for e in kept if e.certainty >= Certainty.MEASURED]
+    assert not [f.error for o in seen for f in o.findings if f.error]
+
+
+def test_devices_of_other_makers_are_no_mbus_or_zwave() -> None:
+    known = generators()
+    names = [f"sensor-{kind}" for kind in ("weather", "tyre", "remote", "alarm", "other")]
+    placed = [
+        Placement(known[name], 432_200_000 + 400_000 * n, 22.0) for n, name in enumerate(names)
+    ]
+    seen = harness.analyse(placed, 433_000_000, 1.5, detectors=MINE)
+    kinds = {f.evidence.type for o in seen for f in o.findings if f.evidence}
+    assert kinds <= {"ook-device", "fsk-device"}
+
+
+def test_nothing_on_noise() -> None:
+    seen = harness.analyse([], 868_000_000, 2.0, detectors=MINE)
+    assert not [f for o in seen for f in o.findings]

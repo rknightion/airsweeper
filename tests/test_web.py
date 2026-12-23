@@ -1,0 +1,151 @@
+"""Every path of the page's interface, and who is refused."""
+
+from __future__ import annotations
+
+import io
+import tarfile
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from airsweeper.analyse import Analyser
+from airsweeper.config import Config, Storage, Web
+from airsweeper.storage import Folder
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement
+from airsweeper.web import create_app
+from tests.helpers import record
+
+CONFIG = Config(storage=Storage(reserve_gb=0.001), web=Web(hosts=("radio.example",)))
+HERE = ("127.0.0.1", 50_000)
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory: pytest.TempPathFactory) -> Folder:
+    made = Folder(tmp_path_factory.mktemp("data"))
+    made.make()
+    placed = [
+        Placement(generators()[t], hz, 25.0)
+        for t, hz in (("carrier", 433_200_000), ("nfm-voice", 432_700_000))
+    ]
+    record(made.recordings, placed, 3.0)[1].close()
+    analyser = Analyser(made, CONFIG)
+    analyser.run(once=True)
+    analyser.close()
+    return made
+
+
+@pytest.fixture
+def client(folder: Folder) -> Iterator[TestClient]:
+    with TestClient(create_app(folder, CONFIG), base_url="http://localhost", client=HERE) as made:
+        yield made
+
+
+def test_signals(client: TestClient) -> None:
+    everything = client.get("/api/signals").json()
+    assert everything["total"] == 2
+    assert [s["type"]["id"] for s in everything["signals"]] == ["nfm-voice", "carrier"]
+    get = lambda **q: client.get("/api/signals", params=q).json()["total"]
+    assert get(low=433_000_000) == 1
+    assert get(high=433_000_000) == 1
+    assert get(type="analogue-voice") == 1  # a parent finds its children
+    assert get(kind="interference") == 1
+    assert get(limit=1) == 2
+
+
+def test_one_signal_with_its_evidence(client: TestClient) -> None:
+    one = client.get("/api/signals/1").json()
+    observation = one["observations"][0]
+    assert observation["evidence"]
+    assert observation["measurements"]["occupied_hz"] > 0
+    assert one["recordings"][0]["name"] == "scene"
+    assert client.get("/api/signals/999").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["status", "groups", "recordings", "bands", "slices", "detectors", "spectrum?points=200"],
+)
+def test_other_paths(client: TestClient, path: str) -> None:
+    answer = client.get(f"/api/{path}")
+    assert answer.status_code == 200
+    assert answer.json()
+
+
+def test_spectrum_shows_the_signal(client: TestClient) -> None:
+    query = {"low": 433_190_000, "high": 433_210_000, "points": 40}
+    levels = client.get("/api/spectrum", params=query).json()["radios"][0]["max_db"]
+    assert max(range(40), key=levels.__getitem__) in range(17, 23)
+
+
+def test_waterfall(client: TestClient) -> None:
+    made = client.get("/api/waterfall/1", params={"columns": 100}).json()
+    assert made["columns"] == 100
+    assert made["rows"] > 10
+
+
+@pytest.mark.parametrize(
+    "query", ["low=x", "limit=99999", "sort=name;drop", "certainty=sure", "low=-1", "low=nan"]
+)
+def test_bad_values_are_refused(client: TestClient, query: str) -> None:
+    answer = client.get(f"/api/signals?{query}")
+    assert answer.status_code == 400
+    assert "error" in answer.json()
+
+
+@pytest.mark.parametrize(
+    ("host", "status"),
+    [
+        ("localhost:8080", 200),
+        ("203.0.113.5:8080", 200),
+        ("[::1]:8080", 200),
+        ("radio.example", 200),
+        ("evil.example", 403),
+        ("localhost.evil.example", 403),
+    ],
+)
+def test_host_names(client: TestClient, host: str, status: int) -> None:
+    for path in ("/api/status", "/"):
+        assert client.get(path, headers={"host": host}).status_code == status
+
+
+CUT = {"recording": 1, "low": 433_190_000, "high": 433_210_000}
+
+
+def test_a_cut_is_a_sigmf_pair(client: TestClient) -> None:
+    answer = client.get("/api/cut", params=CUT)
+    assert answer.status_code == 200
+    with tarfile.open(fileobj=io.BytesIO(answer.content)) as tar:
+        assert sorted(Path(n).suffix for n in tar.getnames()) == [".sigmf-data", ".sigmf-meta"]
+
+
+def test_a_cut_needs_the_same_machine_or_a_setting(folder: Folder, client: TestClient) -> None:
+    assert client.get("/api/cut", params=CUT, headers={"host": "203.0.113.5"}).status_code == 403
+    # another computer that says it is this one
+    app, away = create_app(folder, CONFIG), ("203.0.113.9", 50_000)
+    with TestClient(app, base_url="http://localhost", client=away) as other:
+        assert other.get("/api/cut", params=CUT).status_code == 403
+        assert other.get("/api/status").status_code == 200
+    shared = replace(CONFIG, web=Web(share_samples=True))
+    with TestClient(create_app(folder, shared), base_url="http://203.0.113.5") as other:
+        assert other.get("/api/cut", params=CUT).status_code == 200
+
+
+def test_a_cut_of_nothing_is_refused(client: TestClient) -> None:
+    assert client.get("/api/cut", params=CUT | {"high": 0}).status_code == 400
+    assert client.get("/api/cut", params=CUT | {"recording": 9}).status_code == 404
+    assert client.get("/api/cut", params=CUT | {"low": 1, "high": 9000}).status_code == 400
+
+
+def test_the_page_loads_nothing_from_elsewhere(client: TestClient) -> None:
+    answer = client.get("/")
+    assert "default-src 'self'" in answer.headers["content-security-policy"]
+    static = Path(__file__).parents[1] / "src/airsweeper/web/static"
+    for path in static.iterdir():
+        text = path.read_text("utf-8").replace("http://www.w3.org/2000/svg", "")
+        assert "http://" not in text
+        assert "https://" not in text
+        assert "innerHTML" not in text

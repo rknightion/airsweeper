@@ -1,0 +1,49 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[acars]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[dme]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[ils]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[uat]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[vdl2]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[vor]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

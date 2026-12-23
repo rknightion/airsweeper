@@ -1,0 +1,50 @@
+[acars]
+label = "ACARS"
+kind = "signal"
+parent = "aviation"
+description = "Short text messages between airliners and the ground."
+widths_hz = [2400, 15000]
+waveform = ["carrier", "sidebands"]
+
+[vdl2]
+label = "VDL Mode 2"
+kind = "signal"
+parent = "aviation"
+description = "The faster digital link that is replacing ACARS between airliners and the ground."
+widths_hz = [9000, 25000]
+waveform = ["noise_like"]
+
+[vor]
+label = "VOR beacon"
+kind = "signal"
+parent = "aviation"
+description = "A ground beacon that tells aircraft in which direction they are from it."
+widths_hz = [1000, 27000]
+waveform = ["carrier", "sidebands"]
+
+[ils]
+label = "ILS landing aid"
+kind = "signal"
+parent = "aviation"
+description = "A beam at a runway that guides aircraft down to it."
+widths_hz = [300, 8000]
+waveform = ["carrier", "sidebands"]
+
+# Not as wide as 1 MHz, but its pulses break up into many narrow candidates that must be seen as parts of it.
+[dme]
+label = "DME"
+kind = "signal"
+parent = "aviation"
+description = "Pulses that aircraft use to measure their distance from a ground station."
+widths_hz = [200000, 700000]
+waveform = ["on_off"]
+wide = true
+
+[uat]
+label = "UAT"
+kind = "signal"
+parent = "aviation"
+description = "Position reports from light aircraft and weather from the ground on 978 MHz, used in the United States."
+widths_hz = [900000, 1800000]
+waveform = ["constant_envelope"]
+wide = true

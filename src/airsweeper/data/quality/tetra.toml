@@ -1,0 +1,17 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[tetra-down]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "real"
+crosscheck = ""
+
+[tetra-up]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

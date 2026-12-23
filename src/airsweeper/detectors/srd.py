@@ -1,0 +1,780 @@
+"""Low-power devices found with our own code: wireless M-Bus, Z-Wave, Sigfox, and devices known only by their pulses.
+
+Wireless M-Bus: EN 13757-4 as set out in Texas Instruments SWRA234 (modes S and T: chip rates with their tolerances,
+sync words, blocks, CRC) and SWRA522 (mode C sync words); the 3-of-6 table and frame format B were checked against the
+decoder in rtl_433. Z-Wave: ITU-T G.9959 (01/2015), clauses 7.1.2, 7.1.3 and 8.1.3. Sigfox: rates and modulation from
+draft-zuniga-lpwan-sigfox-system-description, frame types from the renard project. The last two types, and "data", have
+no standard: they are told by symbol rate, levels, and packets that come again unchanged.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import cache
+from typing import Literal
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy import fft, ndimage, signal
+
+from airsweeper.channel import Channel
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.model import (
+    Candidate,
+    Certainty,
+    Evidence,
+    Fact,
+    FactValue,
+    Span,
+    score_count,
+    score_db,
+)
+
+type Floats = NDArray[np.floating]
+type Bits = NDArray[np.uint8]
+
+BURSTS = 12  # looked at in one channel, the longest first
+BURST_S = 0.5  # of each
+TRACK = 32  # symbols over which the clock is averaged
+TWO_LEVEL = 0.36  # most spread of the distance from the middle, as a share of it, for two levels
+
+
+# Symbols from a frequency track
+
+
+@dataclass(frozen=True, slots=True)
+class _Rate:
+    baud: float
+    line_db: float
+
+
+def _box(values: Floats, length: float) -> Floats:
+    """Mean over a window of any length, also a broken number of samples."""
+    total = np.concatenate([[0.0], np.cumsum(values, dtype=np.float64)])
+    at = np.arange(values.size) + 0.5
+    grid = np.arange(total.size)
+    return (
+        np.interp(at + length / 2, grid, total) - np.interp(at - length / 2, grid, total)
+    ) / length
+
+
+def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
+    """Symbol rate from the regular spacing of the changes in a track that was smoothed."""
+    step = max(1, round(rate_hz / high / 4))
+    change = (track[2 * step :] - track[: -2 * step]) ** 2
+    change = change - change.mean()
+    size = fft.next_fast_len(max(4096, 2 * change.size))
+    power = np.abs(fft.rfft(change * np.hanning(change.size), size)) ** 2
+    hz = rate_hz / size
+    a, b = max(1, int(low / hz)), min(power.size, int(high / hz) + 2)
+    if b - a < 8:
+        return _Rate(low, 0.0)
+    band = power[a:b]
+    near = max(400, 4 * int(size / change.size))
+    line = band.max()
+    # changes that fall on a grid also give lines at two and three times the rate
+    strong = np.flatnonzero(band > line / 3)
+    top = int(strong[0])
+    top += int(np.argmax(band[top : top + 3 * max(1, size // change.size)]))
+    around = power[max(1, a + top - near) : a + top + near]
+    return _Rate((a + top) * hz, 10 * float(np.log10(band[top] / (np.median(around) + 1e-30))))
+
+
+def _symbols(track: Floats, rate_hz: float, baud: float) -> Floats:
+    """The track averaged over each symbol. The clock follows the energy of the averaged track."""
+    length = rate_hz / baud
+    smooth = _box(track, length)
+    middle = float(np.mean(np.percentile(smooth, [10, 90])))
+    n = np.arange(track.size)
+    beat = (smooth - middle) ** 2 * np.exp(-2j * np.pi * ((n / length) % 1.0))
+    window = min(track.size, round(TRACK * length))
+    slow = ndimage.uniform_filter1d(beat.real, window) + 1j * ndimage.uniform_filter1d(
+        beat.imag, window
+    )
+    clock = n / length + np.unwrap(np.angle(slow)) / (2 * np.pi)
+    clock = np.maximum.accumulate(clock)
+    ticks = np.arange(np.ceil(clock[0]), np.floor(clock[-1]) + 1)
+    return np.interp(np.interp(ticks, clock, n), n, smooth)
+
+
+def _middle(values: Floats) -> float:
+    middle = float(np.mean(values))
+    for _ in range(3):
+        above = values > middle
+        if above.all() or not above.any():
+            break
+        middle = float(values[above].mean() + values[~above].mean()) / 2
+    return middle
+
+
+@dataclass(frozen=True, slots=True)
+class _Burst:
+    """A stretch on air with steady strength."""
+
+    track: Floats  # frequency in Hz, without the wild values
+    seconds: float
+
+
+def _bursts(subject: Channel) -> list[_Burst]:
+    """The longest stretches on air whose envelope is steady enough for frequency modulation."""
+    rate = subject.rate_hz
+    out = []
+    runs: list[tuple[int, int]] = []
+    # Channel.active goes by the 98th percentile, which a meter that sends for 10 ms in a second never reaches.
+    power = ndimage.uniform_filter1d(subject.envelope**2, max(4, round(0.0005 * rate)))
+    top = float(np.partition(power, -max(1, round(0.002 * rate)))[-max(1, round(0.002 * rate))])
+    if top < 2.5 * subject.noise_power:
+        return []
+    active = power > subject.noise_power + 0.35 * (top - subject.noise_power)
+    for piece in subject.pieces:
+        on = active[piece].view(np.int8)
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], on, [0]]))).reshape(-1, 2)
+        for a, b in (edges + piece.start).tolist():
+            if runs and a - runs[-1][1] < 0.0003 * rate:
+                runs[-1] = (runs[-1][0], b)
+            else:
+                runs.append((a, b))
+    runs.sort(key=lambda r: r[0] - r[1])
+    for a, b in runs[:BURSTS]:
+        whole = (b - a) / rate
+        if whole < 0.001:
+            break
+        b = min(b, a + round(BURST_S * rate))
+        envelope = subject.envelope[a:b]
+        if envelope.std() > 0.5 * envelope.mean():
+            continue
+        track = subject.phase_step_hz[a : b - 1].astype(np.float64)
+        low, high = np.percentile(track, [5, 95])
+        out.append(_Burst(np.clip(track, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low), whole))
+    return out
+
+
+def _pack(bits: Bits) -> bytes:
+    return np.packbits(bits[: bits.size // 8 * 8]).tobytes()
+
+
+def _bits(pattern: str) -> Bits:
+    return np.array([int(c) for c in pattern], np.uint8)
+
+
+def _find(bits: Bits, pattern: Bits, errors: int) -> list[int]:
+    """Where the bits after each place that matches the pattern start."""
+    if bits.size < pattern.size:
+        return []
+    score = np.correlate(bits * 2.0 - 1.0, pattern * 2.0 - 1.0, "valid")
+    return (np.flatnonzero(score >= pattern.size - 2 * errors - 0.5) + pattern.size).tolist()
+
+
+@cache
+def _crc_table(polynomial: int) -> tuple[int, ...]:
+    out = []
+    for value in range(256):
+        value <<= 8
+        for _ in range(8):
+            value = (value << 1 ^ polynomial if value & 0x8000 else value << 1) & 0xFFFF
+        out.append(value)
+    return tuple(out)
+
+
+def _crc(data: bytes, polynomial: int, start: int) -> int:
+    table = _crc_table(polynomial)
+    for byte in data:
+        start = (start << 8 & 0xFFFF) ^ table[start >> 8 ^ byte]
+    return start
+
+
+# Frames with a checksum
+
+
+@dataclass(frozen=True, slots=True)
+class _Frame:
+    type: str
+    mode: str
+    checked: bool  # the checksum is right
+    encrypted: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Mode:
+    name: str
+    type: str
+    baud: float
+    tolerance: float
+    widths_hz: tuple[float, float]
+
+
+MODES = (
+    _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
+    _Mode("S", "wmbus", 32_768, 0.03, (60_000, 300_000)),
+    _Mode("R3", "zwave", 100_000, 0.01, (70_000, 260_000)),
+    _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000)),
+    _Mode("R1", "zwave", 19_200, 0.01, (35_000, 150_000)),
+)
+
+NIBBLES = np.full(64, 255, np.uint8)
+NIBBLES[[22, 13, 14, 11, 28, 25, 26, 19, 44, 37, 38, 35, 52, 49, 50, 41]] = np.arange(16)
+SYNC_TC = _bits("010101010000111101")
+SYNC_S = _bits("01010101000111011010010110")
+SYNC_CA = _bits(f"{0x54CD:016b}")
+SYNC_CB = _bits(f"{0x543D:016b}")
+SYNC_ZWAVE = _bits("01010101" * 4 + "11110000")
+
+
+def _mbus_good(data: bytes) -> bool:
+    return _crc(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
+
+
+def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
+    """Check a frame that starts at its length byte. Format A has a CRC for each block, B one for up to 128 bytes."""
+    if len(data) < 12 or data[0] < 10:
+        return None
+    length = data[0]
+    if layout == "B":
+        size = min(length + 1, 128)
+        good = len(data) >= size and _mbus_good(data[:size])
+        body = data[10 : size - 2]
+    else:
+        good = _mbus_good(data[:12])
+        second = data[12 : 12 + min(length - 9, 16) + 2]
+        body = second[:-2] if len(second) > 2 and _mbus_good(second) else b""
+    encrypted = None
+    # the short and the long header of the transport layer hold the security mode
+    for control, at in ((0x7A, 4), (0x72, 12)):
+        if good and len(body) > at and body[0] == control:
+            encrypted = body[at] & 0x1F != 0
+    return _Frame("wmbus", mode, good, encrypted)
+
+
+def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, SYNC_TC, 0):
+        rest = bits[at : at + 8 * 300]
+        for word, layout in ((SYNC_CA, "A"), (SYNC_CB, "B")):
+            if np.array_equal(rest[:16], word) and (f := _mbus(_pack(rest[16:]), "C", layout)):
+                yield f
+        # 12 chips a byte; stop at the first group that is not three out of six
+        groups = rest[: rest.size // 12 * 12].reshape(-1, 6)
+        nibbles = NIBBLES[groups @ np.array([32, 16, 8, 4, 2, 1], np.uint8)]
+        wrong = np.flatnonzero(nibbles > 15)
+        nibbles = nibbles[: int(wrong[0]) // 2 * 2 if wrong.size else nibbles.size]
+        if f := _mbus((nibbles[::2] << 4 | nibbles[1::2]).astype(np.uint8).tobytes(), "T", "A"):
+            yield f
+
+
+def _mbus_s(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, SYNC_S, 0):
+        halves = bits[at : at + 16 * 300]
+        halves = halves[: halves.size // 2 * 2].reshape(-1, 2)
+        wrong = np.flatnonzero(halves[:, 0] == halves[:, 1])
+        data = halves[: int(wrong[0]) if wrong.size else halves.shape[0], 1]
+        if f := _mbus(_pack(data), "S", "A"):
+            yield f
+
+
+def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
+    longest = 170 if mode == "R3" else 64
+    for at in _find(bits, SYNC_ZWAVE, 1):
+        data = _pack(bits[at : at + 8 * longest])
+        if len(data) < 10 or not 10 <= data[7] <= longest:
+            continue
+        frame = data[: data[7]]
+        if len(frame) < data[7]:
+            good = False
+        elif mode == "R3":
+            good = _crc(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
+        else:
+            total = 0xFF
+            for byte in frame:
+                total ^= byte
+            good = total == 0
+        yield _Frame("zwave", mode, good)
+
+
+def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
+    upper = (values > _middle(values)).astype(np.uint8)
+    for bits in (upper, 1 - upper):
+        if mode.name == "T/C":
+            yield from _mbus_tc(bits)
+        elif mode.name == "S":
+            yield from _mbus_s(bits)
+        elif mode.name == "R1":
+            for half in (bits[: bits.size // 2 * 2], bits[1 : (bits.size + 1) // 2 * 2 - 1]):
+                yield from _zwave(half[: half.size // 2 * 2 : 2], "R1")
+        else:
+            yield from _zwave(bits, mode.name)
+
+
+# Devices known only by their pulses
+
+
+def _groups(lengths: Floats) -> tuple[NDArray[np.int64], int, float]:
+    """Sort lengths into at most three clear sizes: the size of each (-1 for none), how many, and the share sorted."""
+    logs = np.sort(np.log(lengths))
+    left = np.ones(logs.size, bool)
+    middles: list[float] = []
+    for _ in range(3):
+        # the stretch of a third of an octave or so that holds the most lengths
+        counts = np.searchsorted(logs, logs + 0.25, "right") - np.arange(logs.size)
+        counts[~left] = 0
+        best = int(np.argmax(counts))
+        if counts[best] < max(3, 0.05 * logs.size):
+            break
+        middle = float(np.median(logs[best : best + counts[best]]))
+        middles.append(middle)
+        left &= np.abs(logs - middle) > 0.35
+    if not middles:
+        return np.full(lengths.size, -1), 0, 0.0
+    away = np.abs(np.log(lengths)[:, None] - np.array(sorted(middles)))
+    group = np.where(away.min(axis=1) < 0.2, np.argmin(away, axis=1), -1)
+    return group, len(middles), float(np.mean(group >= 0))
+
+
+def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats] | None:
+    """Lengths in seconds of the pulses and of the gaps after them, when the carrier is keyed on and off."""
+    rate = subject.rate_hz
+    iq = subject.iq[: round(10 * rate)]
+    size = max(1, round(smooth_s * rate))
+    power = np.abs(np.convolve(iq, np.full(size, 1 / size, np.float32), "same")) ** 2
+    # the quietest quarter of noise lies below 0.288 of its mean
+    noise = min(subject.noise_power, float(np.percentile(power, 25)) / 0.288)
+    strong = power[power > max(4 * noise, 0.25 * float(power.max()))]
+    if strong.size < 0.002 * rate:
+        return None
+    level, floor = np.sqrt(float(np.median(strong))), np.sqrt(noise)
+    if level < 2.5 * floor:
+        return None
+    envelope = np.sqrt(power)
+    on = envelope > floor + 0.45 * (level - floor)
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], on.view(np.int8), [0]]))).reshape(-1, 2)
+    # noise makes a few weak or very short pulses, and very short gaps
+    least = 0.3 * float(np.median(edges[:, 1] - edges[:, 0]))
+    tops = np.maximum.reduceat(envelope, edges[:, 0])
+    edges = edges[(edges[:, 1] - edges[:, 0] > least) & (tops > floor + 0.65 * (level - floor))]
+    if edges.shape[0] < 24:
+        return None
+    apart = np.flatnonzero(edges[1:, 0] - edges[:-1, 1] > least)
+    edges = np.stack(
+        [edges[np.append(0, apart + 1), 0], edges[np.append(apart, edges.shape[0] - 1), 1]], axis=1
+    )
+    if edges.shape[0] < 24:
+        return None
+    pulses = (edges[:, 1] - edges[:, 0]) / rate
+    gaps = np.append(edges[1:, 0] - edges[:-1, 1], round(rate)) / rate
+    return pulses, gaps
+
+
+def _ook(subject: Channel) -> Evidence | None:
+    best = None
+    for smooth_s in (60e-6, 150e-6, 300e-6):  # a weak signal needs more, short pulses bear less
+        found = _keying(subject, smooth_s)
+        if found and found.certainty == Certainty.MEASURED:
+            return found
+        best = best or found
+    return best
+
+
+def _keying(subject: Channel, smooth_s: float) -> Evidence | None:
+    found = _pulses(subject, smooth_s)
+    if found is None:
+        return None
+    pulses, gaps = found
+    typical = float(np.median(gaps))
+    inside = gaps < 6 * typical
+    if not 40e-6 < np.median(pulses) < 5e-3 or typical > 10e-3 or inside.mean() < 0.7:
+        return None
+    pulse_group, pulse_kinds, pulse_share = _groups(pulses)
+    gap_group, gap_kinds, gap_share = _groups(gaps[inside])
+    sorted_share = min(pulse_share, gap_share)
+    # pulses that are all alike with gaps that are all alike carry nothing: that is a clock, not a device
+    if sorted_share < 0.8 or pulse_kinds + gap_kinds < 3:
+        return None
+    word = np.full(gaps.size, -1)
+    word[inside] = gap_group
+    marks = list(zip(pulse_group.tolist(), word.tolist(), strict=True))
+    packets: list[tuple[tuple[int, int], ...]] = []
+    start = 0
+    for stop in np.flatnonzero(~inside).tolist():
+        packets.append(tuple(marks[start : stop + 1]))
+        start = stop + 1
+    same = sum(
+        len(a) == len(b) >= 12
+        and len(set(a[:-1])) > 1
+        and sum(x == y for x, y in zip(a, b, strict=True)) >= 0.9 * len(a)
+        for a, b in itertools.pairwise(packets)
+    )
+    facts: dict[str, FactValue] = {
+        "pulse": round(float(np.percentile(pulses, 20)) * 1e6),
+        "carries": "data",
+    }
+    if same:
+        return Evidence("ook-device", Certainty.MEASURED, score_count(same + 1, 2), facts)
+    if sorted_share < 0.95:
+        return None
+    return Evidence("ook-device", Certainty.LIKELY, 0.0, facts)
+
+
+@dataclass(frozen=True, slots=True)
+class _Keyed:
+    baud: float
+    levels: int
+    deviation_hz: float
+    line_db: float
+    bits: Bits
+
+
+def _keyed(track: Floats, rate_hz: float, least: int) -> _Keyed | None:
+    """Symbol rate and number of levels of a frequency-shift signal about which nothing is known."""
+    best = _Rate(0, 0)
+    for length in (1, 2, 4, 8, 16):
+        rate = _rate(_box(track, length), rate_hz, 600, rate_hz / max(2.2, 1.2 * length))
+        if rate.line_db > best.line_db:
+            best = rate
+    if best.line_db < 15 or track.size * best.baud / rate_hz < least:
+        return None
+    values = _symbols(track, rate_hz, best.baud)
+    if values.size < least:
+        return None
+    middle = _middle(values)
+    away = np.abs(values - middle)
+    bits = (values > middle).astype(np.uint8)
+    if not 0.25 < bits.mean() < 0.75:
+        return None
+    if away.std() < TWO_LEVEL * away.mean():
+        return _Keyed(best.baud, 2, float(away.mean()), best.line_db, bits)
+    outer = away > away.mean()
+    near, far = float(away[~outer].mean()), float(away[outer].mean())
+    spread = float(np.sqrt(np.mean((away - np.where(outer, far, near)) ** 2)))
+    if 0.2 < outer.mean() < 0.8 and 2.2 * near < far < 4.2 * near and spread < 0.2 * (far - near):
+        return _Keyed(best.baud, 4, far, best.line_db, bits)
+    return None
+
+
+def _only_lines(subject: Channel) -> bool:
+    """Whether nearly all the power sits in a few bare lines: carriers side by side, whose beat looks like symbols."""
+    iq = subject.iq[: round(BURST_S * subject.rate_hz)]
+    if subject.candidate.duty < 0.9 or iq.size < 0.2 * subject.rate_hz:
+        return False
+    power = np.abs(fft.fft(iq * np.hanning(iq.size))) ** 2
+    noise = float(np.median(power))
+    total = max(float(power.sum()) - noise * power.size, 1e-30)
+    held = 0.0
+    for _ in range(4):
+        top = int(np.argmax(power))
+        near = np.arange(top - 3, top + 4) % power.size
+        held += float(power[near].sum())
+        power[near] = 0
+    return held > 0.9 * total
+
+
+def _again(first: Bits, second: Bits) -> bool:
+    """Whether two packets carry the same bits, whatever is lost at the ends."""
+    short = min(first.size, second.size)
+    if short < 48 or np.mean(np.diff(first.astype(int)) != 0) > 0.9:
+        return False
+    match = signal.correlate(first * 2.0 - 1.0, second * 2.0 - 1.0, "full")
+    lags = signal.correlation_lags(first.size, second.size, "full")
+    shared = np.minimum(first.size, second.size + lags) - np.maximum(0, lags)
+    return bool(np.any((shared >= 0.8 * short) & (match >= 0.9 * shared)))
+
+
+def _phase_keyed(subject: Channel) -> tuple[float, float] | None:
+    """Symbol rate and strength of the rate's line of a phase-keyed signal, from half a second."""
+    rate = subject.rate_hz
+    iq = subject.active_iq[: round(BURST_S * rate)]
+    if iq.size < 4096 or subject.envelope.std() < 0.1 * subject.envelope.mean():
+        return None
+    window = np.hanning(iq.size)
+    power = np.abs(iq) ** 2
+    lines = np.abs(fft.rfft((power - power.mean()) * window)) ** 2
+    hz = rate / iq.size
+    a, b = int(1000 / hz), int(0.45 * rate / hz)
+    top = a + int(np.argmax(lines[a:b]))
+    height = 10 * float(np.log10(lines[top] / np.median(lines[max(a, top - 500) : top + 500])))
+    if height < 18:
+        return None
+    # phase keying with two or four steps leaves a bare line in the second or the fourth power; noise and voice do not
+    for order in (2, 4):
+        bent = np.abs(fft.fft((iq / np.sqrt(power.mean())) ** order * window)) ** 2
+        if 10 * float(np.log10(bent.max() / np.median(bent))) > 30:
+            plain = np.abs(fft.fft(iq * window)) ** 2
+            if plain.max() < 0.1 * plain.sum():  # a carrier would leave one as well
+                return top * hz, height
+    return None
+
+
+FACTS: Mapping[str, Fact] = {
+    "rate": Fact("Bd", 50, 300_000),
+    "deviation": Fact("Hz", 100, 200_000),
+    "mode": Fact(words=frozenset({"S", "T", "C", "R1", "R2", "R3"})),
+    "modulation": Fact(words=frozenset({"2-FSK", "4-FSK", "PSK"})),
+    "frames": Fact("", 1, 100_000),
+    "pulse": Fact("µs", 20, 10_000),
+}
+
+
+class ShortRange:
+    """Known frames first. Only when there are none does it fall back on describing the pulses."""
+
+    name = "srd"
+    version = 1
+    scope: Literal["channel"] = "channel"
+    types = ("wmbus", "zwave", "ook-device", "fsk-device", "data")
+    needs: tuple[str, ...] = ()
+    facts = FACTS
+
+    def wants(self, candidate: Candidate) -> bool:
+        return 1_500 <= candidate.width_hz <= 450_000 and candidate.snr_db > 3
+
+    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        bursts = _bursts(subject)
+        if named := self.named(subject, bursts):
+            return [named]
+        if _only_lines(subject):
+            return []
+        found = _ook(subject) or self._plain(subject, bursts)
+        return [found] if found else []
+
+    @staticmethod
+    def named(subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
+        frames: list[tuple[_Mode, _Frame, float]] = []
+        for mode in MODES:
+            if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
+                continue
+            for burst in bursts:
+                rate_hz = subject.rate_hz
+                if burst.track.size < 80 * rate_hz / mode.baud:
+                    continue
+                track = _box(burst.track, 0.6 * rate_hz / mode.baud)
+                low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
+                rate = _rate(track, rate_hz, low, high)
+                if rate.line_db < 8:
+                    continue
+                values = _symbols(burst.track, rate_hz, rate.baud)
+                frames += [(mode, frame, rate.baud) for frame in _frames(values, mode)]
+        good = [item for item in frames if item[1].checked]
+        # A sync word with a sensible length, twice, is the waveform of the standard even if the checksum fails.
+        kept = good or (frames if len(frames) > 1 else [])
+        if not kept:
+            return None
+        first = kept[0][1]
+        kept = [item for item in kept if item[1].type == first.type]
+        short_check = first.type == "zwave" and first.mode != "R3"
+        # 40 bits of sync, a length in range and an 8-bit checksum: noise does that less than once in 10^8 recordings.
+        # Another device with the same preamble is likelier, so the short checksum has to come right twice.
+        decoded = bool(good) and (len(kept) > 1 or not short_check)
+        facts: dict[str, FactValue] = {
+            "mode": first.mode,
+            "rate": round(float(np.median([item[2] for item in kept]))),
+            "frames": len(kept),
+            "carries": "data",
+        }
+        secret = [item[1].encrypted for item in kept if item[1].encrypted is not None]
+        if secret:
+            facts["encrypted"] = any(secret)
+        level = Certainty.DECODED if decoded else Certainty.MEASURED
+        c = subject.candidate  # one of the two tones may have become a candidate of its own
+        covers = (c.low_hz - 60_000, c.high_hz + 60_000)
+        return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
+
+    def _plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
+
+        if not bursts:
+            shifted = _phase_keyed(subject) if subject.candidate.longest_s >= BURST_S else None
+            return self._phase(*shifted) if shifted else None
+        steady = bursts[0].seconds >= BURST_S
+        # the turns of phase keying also look like levels of frequency, so it is tried first
+        if steady and (shifted := _phase_keyed(subject)):
+            return self._phase(*shifted)
+        keyed = []
+        for burst in bursts[:1] if steady else bursts:
+            if found := _keyed(burst.track, subject.rate_hz, 300 if steady else 40):
+                keyed.append(found)
+            elif not keyed:
+                break  # the longest burst shows no symbols, so the shorter ones will not either
+        if not keyed:
+            return None
+        best = keyed[0]
+        facts: dict[str, FactValue] = {
+            "rate": round(best.baud),
+            "deviation": round(best.deviation_hz),
+            "modulation": f"{best.levels}-FSK",
+            "carries": "data",
+        }
+        if steady:
+            return Evidence("data", Certainty.MEASURED, self._low(best.line_db - 15), facts)
+        if best.levels != 2:
+            return None
+        same = sum(_again(a.bits, b.bits) for a, b in itertools.combinations(keyed[:6], 2))
+        level = Certainty.MEASURED if same else Certainty.LIKELY
+        return Evidence("fsk-device", level, score_count(same, 1) if same else 0.0, facts)
+
+    def _phase(self, baud: float, line_db: float) -> Evidence:
+        facts: dict[str, FactValue] = {"rate": round(baud), "modulation": "PSK", "carries": "data"}
+        return Evidence("data", Certainty.MEASURED, self._low(line_db - 18), facts)
+
+    @staticmethod
+    def _low(margin_db: float) -> float:
+        """Any detector that knows the system must win, so the score of "data" stays near 0."""
+        return 0.1 * score_db(margin_db)
+
+
+class SplitShortRange:
+    """Finds wireless M-Bus and Z-Wave again when the candidate search cut them in two.
+
+    The two tones of these signals stand so far apart that a strong one shows two humps with a deep dip between them.
+    """
+
+    name = "srd-split"
+    version = 1
+    scope: Literal["slice"] = "slice"
+    types = ("wmbus", "zwave")
+    needs: tuple[str, ...] = ()
+    facts = FACTS
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            3_000 <= candidate.width_hz <= 150_000
+            and candidate.longest_s < BURST_S
+            and candidate.duty < 0.5
+            and candidate.snr_db > 6
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
+        joined = sorted(self._joined(subject.candidates), key=lambda c: -c.snr_db)
+        done: list[Candidate] = []
+        for whole in joined[:12]:
+            if any(whole.low_hz < c.high_hz and c.low_hz < whole.high_hz for c in done):
+                continue
+            rate = min(500_000, context.rate_hz)
+            width = min(1.4 * whole.width_hz, 0.9 * rate)
+            parts, times = [], []
+            for span in sorted(whole.spans, key=lambda s: -s.seconds)[:4]:
+                start = max(0.0, span.start - 0.005)
+                iq = subject.tune(
+                    whole.centre_hz, width, start, min(span.seconds, BURST_S) + 0.01, rate
+                )
+                parts.append(iq)
+                times.append(Span(start, start + iq.size / rate))
+            noise = subject.survey.noise_density(whole.low_hz, whole.high_hz) * width
+            channel = Channel(whole, rate, np.concatenate(parts), tuple(times), noise)
+            if named := ShortRange.named(channel, _bursts(channel)):
+                done.append(whole)
+                yield replace(named, candidate=whole)
+
+    @staticmethod
+    def _joined(candidates: Sequence[Candidate]) -> Iterator[Candidate]:
+        """Neighbours that are on air at the same times, as one candidate."""
+        for first, second in itertools.combinations(sorted(candidates, key=lambda c: c.low_hz), 2):
+            low, high = first.low_hz, max(first.high_hz, second.high_hz)
+            if not 60_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > 60_000:
+                continue
+            if any(
+                min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low) for c in candidates
+            ):
+                continue  # the search found it whole as well
+            shared = sum(
+                max(0.0, min(a.stop, b.stop) - max(a.start, b.start))
+                for a in first.spans[:50]
+                for b in second.spans[:50]
+            )
+            if shared < 0.5 * min(first.on_air_s, second.on_air_s):
+                continue
+            strong = max(first, second, key=lambda c: c.snr_db)
+            yield replace(strong, id=-1, low_hz=low, high_hz=high, centre_hz=(low + high) // 2)
+
+
+# Sigfox
+
+FRAME_TYPES = (
+    *(0x06B, 0x08D, 0x35F, 0x611, 0x94C),
+    *(0x6E0, 0x0D2, 0x598, 0x6BF, 0x971),
+    *(0x034, 0x302, 0x5A3, 0x72C, 0x997),
+)
+SIGFOX_STARTS = tuple(_bits("10" * 6 + f"{kind:012b}") for kind in FRAME_TYPES)
+
+
+class Sigfox:
+    """An uplink frame: a line 100 or 600 Hz wide whose phase turns by half a circle, with a known start."""
+
+    name = "sigfox"
+    version = 1
+    scope: Literal["channel"] = "channel"
+    types = ("sigfox",)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {"rate": Fact("Bd", 100, 600), "frames": Fact("", 1, 1000)}
+
+    def wants(self, candidate: Candidate) -> bool:
+        return candidate.width_hz <= 8_000
+
+    def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        for baud in (100, 600):
+            count, quality = self._count(subject, baud)
+            if count:
+                facts: dict[str, FactValue] = {"rate": baud, "frames": count, "carries": "data"}
+                yield Evidence("sigfox", Certainty.MEASURED, min(1.0, 2 * (quality - 0.5)), facts)
+                return
+
+    def _count(self, subject: Channel, baud: int) -> tuple[int, float]:
+        """How many frames start with a known frame type, and how clean the phase steps are."""
+        rate = subject.rate_hz
+        size = 1024 if baud == 100 else 256
+        _, _, waterfall = signal.stft(
+            subject.iq, rate, "hann", size, size // 2, return_onesided=False, boundary=None
+        )
+        rows = max(1, round(0.4 * 2 * rate / size * 100 / baud))
+        wide = max(1, round(baud * size / rate))
+        power = ndimage.uniform_filter(np.abs(waterfall) ** 2, (wide, rows), mode="wrap")
+        middle = float(np.median(power))
+        best = np.argmax(power, axis=0)
+        level = power[best, np.arange(best.size)]
+        frames, quality = 0, 0.0
+        for _ in range(6):
+            top = int(np.argmax(level))
+            if level[top] < 4 * middle:
+                break
+            reach = round(2.4 * 2 * rate / size * 100 / baud)
+            hz = float(np.fft.fftfreq(size, 1 / rate)[best[top]])
+            a = max(0, (top - reach) * size // 2)
+            part = subject.iq[a : (top + reach) * size // 2]
+            clean = self._starts_known(part, hz, rate, baud)
+            if clean > 0.5:
+                frames, quality = frames + 1, max(quality, clean)
+            level[max(0, top - reach // 2) : top + reach // 2] = 0
+        return frames, quality
+
+    @staticmethod
+    def _starts_known(iq: NDArray[np.complex64], hz: float, rate_hz: int, baud: int) -> float:
+        """How clean the phase steps are, 0 to 1, or 0 when no known start is found."""
+        n = np.arange(iq.size)
+        base = iq * np.exp(-2j * np.pi * ((hz / rate_hz * n) % 1.0))
+        # ten samples a symbol, which need not be a whole number of samples before
+        total = np.concatenate([[0], np.cumsum(base, dtype=np.complex128)])
+        edges = np.arange(0, base.size, rate_hz / (baud * 10))
+        base = np.diff(np.interp(edges, np.arange(total.size), total))
+        if base.size < 400:
+            return 0.0
+        strength = ndimage.uniform_filter1d(np.abs(base) ** 2, 100)
+        near = np.flatnonzero(strength > 0.5 * strength.max())
+        base = base[max(0, near[0] - 60) : near[-1] + 60]
+        # squaring takes the phase steps out and leaves a line at twice the remaining error in frequency
+        size = 1 << 15
+        spectrum = np.abs(fft.fft(base**2, size))
+        freqs = np.fft.fftfreq(size, 1 / (baud * 10))
+        spectrum[np.abs(freqs) > 0.7 * baud] = 0
+        error = float(freqs[int(np.argmax(spectrum))]) / 2
+        base = base * np.exp(-2j * np.pi * error / (baud * 10) * np.arange(base.size))
+        base = np.convolve(base, np.ones(8) / 8, "same")
+        turn = np.real(base[10:] * np.conj(base[:-10]))
+        turn = turn[: turn.size // 10 * 10].reshape(-1, 10)
+        phase = int(np.argmax(np.abs(turn).mean(axis=0)))
+        steps_ = turn[:, phase]
+        for bits in ((steps_ > 0).astype(np.uint8), (steps_ <= 0).astype(np.uint8)):
+            for start in SIGFOX_STARTS:
+                for at in _find(bits, start, 0):
+                    symbols = np.abs(steps_[at - start.size : at + 60])
+                    return float(max(0.0, 1 - symbols.std() / symbols.mean()))
+        return 0.0
+
+
+DETECTORS = (ShortRange(), SplitShortRange(), Sigfox())

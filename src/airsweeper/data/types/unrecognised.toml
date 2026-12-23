@@ -1,0 +1,425 @@
+# Types that are known to exist but that nothing here can recognise yet. "What it knows" on the page lists them.
+
+[hfdl]
+label = "HFDL"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Aircraft data link on short wave."
+reason = "It is below 24 MHz, where most of these radios need extra hardware."
+
+[navtex]
+label = "NAVTEX"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Safety messages for ships at 518 kHz and 490 kHz."
+reason = "It is below the tuning range of the supported radios."
+
+[drm]
+label = "DRM"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "Digital radio on short, medium and long wave."
+reason = "It is below the tuning range of the supported radios."
+
+[wspr]
+label = "WSPR"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "Very weak and slow amateur beacons."
+reason = "Each transmission lasts almost two minutes, longer than a recording."
+
+[ft4]
+label = "FT4"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "A faster relative of FT8, used in contests."
+reason = "No detector has been written."
+
+[js8]
+label = "JS8Call"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "Keyboard messages based on FT8."
+reason = "No detector has been written."
+
+[olivia]
+label = "Olivia and other MFSK"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "Keyboard modes with many tones."
+reason = "No detector has been written."
+
+[amateur-tv]
+label = "Amateur television"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "Analogue or DVB-S pictures sent by radio amateurs."
+reason = "No detector has been written."
+
+[freedv]
+label = "FreeDV"
+kind = "signal"
+parent = "amateur"
+recognition = "none"
+description = "Digital voice for short wave."
+reason = "No detector has been written."
+
+[tetrapol]
+label = "TETRAPOL"
+kind = "signal"
+parent = "digital-voice"
+recognition = "none"
+description = "French trunked radio, used by some police and armies."
+reason = "No detector has been written."
+
+[iden]
+label = "iDEN"
+kind = "signal"
+parent = "digital-voice"
+recognition = "none"
+description = "An older American trunked phone and radio system."
+reason = "It is not used in Europe and has not been studied."
+
+[provoice]
+label = "ProVoice"
+kind = "signal"
+parent = "digital-voice"
+recognition = "none"
+description = "Digital voice on EDACS networks."
+reason = "No open description of it was found."
+
+[tetra-dmo]
+label = "TETRA direct mode"
+kind = "signal"
+parent = "digital-voice"
+recognition = "none"
+description = "TETRA radios talking without a network."
+reason = "It is seen as a TETRA waveform but not told apart."
+
+[dect]
+label = "DECT"
+kind = "signal"
+parent = "digital-voice"
+recognition = "none"
+description = "Cordless phones and baby monitors at 1,880 to 1,900 MHz."
+reason = "It is above the tuning range of the supported radios."
+
+[cordless-analogue]
+label = "Analogue cordless phone"
+kind = "signal"
+parent = "analogue-voice"
+recognition = "none"
+description = "Older cordless phones near 31, 40 and 47 MHz."
+reason = "It looks the same as other narrow FM voice."
+
+[orbcomm]
+label = "Orbcomm"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Short messages from satellites at 137 MHz."
+reason = "No detector has been written."
+
+[inmarsat-aero]
+label = "Inmarsat Aero"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Aircraft messages by satellite."
+reason = "No detector has been written."
+
+[inmarsat-bgan]
+label = "Inmarsat BGAN"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Satellite internet at 1.5 GHz."
+reason = "No detector has been written."
+
+[thuraya]
+label = "Thuraya"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Satellite phones over Europe, Africa and Asia."
+reason = "No detector has been written."
+
+[globalstar]
+label = "Globalstar"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Satellite phones and trackers."
+reason = "No detector has been written."
+
+[argos]
+label = "Argos"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Trackers for animals and buoys at 401.6 MHz."
+reason = "No detector has been written."
+
+[hrpt]
+label = "HRPT"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Full-quality weather satellite pictures near 1.7 GHz."
+reason = "It needs a dish that follows the satellite."
+
+[goes-hrit]
+label = "HRIT"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Pictures from weather satellites that stay in one place."
+reason = "It needs a dish."
+
+[cubesat]
+label = "Small satellite telemetry"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "Many different formats, mostly at 145 and 435 MHz."
+reason = "Each satellite uses its own format. Most show up as packet radio or as unknown."
+
+[gnss]
+label = "Navigation satellites"
+kind = "signal"
+parent = "satellite"
+recognition = "none"
+description = "GPS, Galileo, GLONASS and BeiDou."
+reason = "They are weaker than the noise and need a special aerial."
+
+[nb-iot]
+label = "NB-IoT"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "Narrow mobile network channel for meters and sensors."
+reason = "No detector has been written."
+
+[lte-m]
+label = "LTE-M"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "Mobile network service for devices, inside an LTE carrier."
+reason = "It is hidden inside LTE."
+
+[umts]
+label = "UMTS (3G)"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "Third-generation mobile networks."
+reason = "UK networks have closed. No detector has been written."
+
+[cdma2000]
+label = "CDMA2000"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "American third-generation networks."
+reason = "They have closed almost everywhere."
+
+[mobile-uplink]
+label = "Mobile phone transmissions"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "Phones sending to an LTE or NR network."
+reason = "Phones use only parts of the channel for short times, so the proof used for base stations does not work."
+
+[gsm-1800]
+label = "GSM at 1,800 MHz"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "The same system as GSM, on a higher band."
+reason = "It is above the tuning range of the supported radios."
+
+[dvb-s]
+label = "DVB-S and DVB-S2"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "Satellite television."
+reason = "It is above the tuning range without a dish."
+
+[atsc]
+label = "ATSC"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "American digital television."
+reason = "No detector has been written."
+
+[isdb-t]
+label = "ISDB-T"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "Japanese and South American digital television."
+reason = "No detector has been written."
+
+[hd-radio]
+label = "HD Radio"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "American digital radio beside FM stations."
+reason = "No detector has been written."
+
+[analogue-tv]
+label = "Analogue television"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "PAL, SECAM or NTSC pictures, now mostly from cameras and old senders."
+reason = "No detector has been written."
+
+[wifi]
+label = "Wi-Fi"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Wireless networks at 2.4, 5 and 6 GHz."
+reason = "It is above the tuning range of the supported radios."
+
+[bluetooth]
+label = "Bluetooth"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Short links at 2.4 GHz."
+reason = "It is above the tuning range of the supported radios."
+
+[zigbee]
+label = "Zigbee and Thread"
+kind = "signal"
+parent = "short-range-device"
+recognition = "none"
+description = "Smart home networks at 2.4 GHz and sometimes 868 MHz."
+reason = "No detector has been written."
+
+[homematic]
+label = "Homematic, EnOcean and similar"
+kind = "signal"
+parent = "short-range-device"
+recognition = "none"
+description = "Home automation at 868 MHz."
+reason = "Some are named by rtl_433. The rest show up as FSK devices."
+
+[rfid-uhf]
+label = "UHF RFID reader"
+kind = "signal"
+parent = "short-range-device"
+recognition = "none"
+description = "Readers of goods tags at 865 to 868 MHz."
+reason = "No detector has been written."
+
+[wisun]
+label = "Wi-SUN"
+kind = "signal"
+parent = "short-range-device"
+recognition = "none"
+description = "Mesh networks for meters and street lights."
+reason = "No detector has been written."
+
+[smart-meter-uk]
+label = "UK smart meter long-range radio"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Meters in the north of Great Britain at 412 to 424 MHz."
+reason = "No detector has been written."
+
+[frmcs]
+label = "FRMCS"
+kind = "signal"
+parent = "mobile-network"
+recognition = "none"
+description = "The 5G system that will replace GSM-R."
+reason = "It is not on air yet."
+
+[mode-ac]
+label = "Mode A and C replies"
+kind = "signal"
+parent = "aviation"
+recognition = "none"
+description = "Older radar transponder replies."
+reason = "They have no check, so they cannot be told from noise pulses with certainty."
+
+[marker-beacon]
+label = "ILS marker beacon"
+kind = "signal"
+parent = "aviation"
+recognition = "none"
+description = "A beam at 75 MHz that aircraft pass over on approach."
+reason = "It is only heard straight above the beacon."
+
+[ndb]
+label = "Non-directional beacon"
+kind = "signal"
+parent = "aviation"
+recognition = "none"
+description = "Morse beacons on medium wave."
+reason = "It is below the tuning range of the supported radios."
+
+[vdl4]
+label = "VDL mode 4"
+kind = "signal"
+parent = "aviation"
+recognition = "none"
+description = "Aircraft position link used in parts of Scandinavia."
+reason = "No detector has been written."
+
+[wind-radar]
+label = "Wind profiler and meteor radar"
+kind = "signal"
+parent = "weather-balloon"
+recognition = "none"
+description = "Wind profilers and meteor radars between 30 and 65 MHz."
+reason = "No detector has been written."
+
+[vdes]
+label = "VDES"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "The newer, faster relative of AIS."
+reason = "No detector has been written."
+
+[epirb-ais]
+label = "AIS search beacons"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "AIS transmitters in life jackets."
+reason = "They look the same as AIS until the message is read."
+
+[rds2]
+label = "RDS2"
+kind = "signal"
+parent = "digital-broadcast"
+recognition = "none"
+description = "More data carriers beside RDS on FM stations."
+reason = "No detector has been written."
+
+[spread-spectrum]
+label = "Spread-spectrum links"
+kind = "signal"
+parent = "data"
+recognition = "none"
+description = "Signals spread so thin that they look like noise."
+reason = "Without the code they cannot be told from noise."
