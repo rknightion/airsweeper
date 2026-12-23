@@ -57,6 +57,14 @@ def _step(teeth: list[int]) -> float:
     return median(b - a for a, b in itertools.pairwise(teeth)) or 1.0
 
 
+def _elsewhere(row: sqlite3.Row, group: _Group) -> bool:
+    """Whether a hopper is another system: the lines of a comb go on past a recording, but a hopper has its own range."""
+    if row["type"] != "hopping":
+        return False
+    shared = min(group.high, row["high_hz"]) - max(group.low, row["low_hz"])
+    return shared < 0.5 * min(group.high - group.low, row["high_hz"] - row["low_hz"])
+
+
 def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
     narrow: list[_Group] = []
     wide: dict[str, list[_Group]] = {}
@@ -67,7 +75,8 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
             spacing = _spacing(row)
             for other, step, group in combs:
                 near = abs(step - spacing) <= 0.005 * spacing
-                if other == kind and near and abs(group.centre - row["centre_hz"]) < 5e6:
+                near = near and abs(group.centre - row["centre_hz"]) < 5e6
+                if other == kind and near and not _elsewhere(row, group):
                     group.add(row)
                     break
             else:

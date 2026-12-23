@@ -24,6 +24,7 @@ class SignalType:
     waveform: frozenset[str] = frozenset()
     wide: bool = False
     general: bool = False  # only says what kind of signal it is; any exact type is a better name
+    timing: bool = False  # only says when it is on air; any other type of signal is a better name
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +102,7 @@ def _parse(type_id: str, family: str, raw: dict[str, Any]) -> SignalType:
         waveform=frozenset(raw.get("waveform", ())),
         wide=raw.get("wide", False),
         general=raw.get("general", False),
+        timing=raw.get("timing", False),
     )
 
 

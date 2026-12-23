@@ -114,6 +114,9 @@ def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = No
         top_signal = max(entry[0] for key, entry in best.items() if key != NO_MODULATION)
         if top_signal >= min(best[NO_MODULATION][0], Certainty.MEASURED):
             del best[NO_MODULATION]
+    for key in [k for k in best if taxonomy[k].timing]:
+        if any(other != key for other in best):
+            del best[key]
     for key in [k for k in best if taxonomy[k].general]:
         if any(_better(best, key, other, taxonomy) for other in best if other != key):
             del best[key]

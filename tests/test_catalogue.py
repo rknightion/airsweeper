@@ -113,6 +113,22 @@ def test_combs_with_the_same_spacing_are_one_signal(catalogue: Catalogue) -> Non
     assert len(catalogue.rows("SELECT * FROM signal")) == 1
 
 
+def test_hoppers_with_one_spacing_stay_apart_unless_they_share_a_range(
+    catalogue: Catalogue,
+) -> None:
+    def hopper(low: int, places: range) -> Observed:
+        teeth = tuple(low + n * 50_000 for n in places)
+        middle, width = (teeth[0] + teeth[-1]) // 2, teeth[-1] - teeth[0]
+        return heard(middle, "hopping", width=width, teeth=teeth)
+
+    # the second visit misses the channels at one end, and the last hopper is another system
+    visits = ((865_000_000, range(24)), (865_000_000, range(6, 24)), (868_000_000, range(24)))
+    for number, (low, places) in enumerate(visits, 1):
+        catalogue.store(recording(catalogue, number), analysed(hopper(low, places)))
+    rows = catalogue.rows("SELECT visits FROM signal ORDER BY centre_hz")
+    assert [r["visits"] for r in rows] == [2, 1]
+
+
 def test_unknown_signals_that_look_alike_are_grouped(catalogue: Catalogue) -> None:
     places = [heard(446_000_000 + n * 100_000) for n in range(3)]
     other = heard(446_700_000, width=60_000)

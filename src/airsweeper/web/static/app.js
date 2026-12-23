@@ -194,7 +194,7 @@ async function signal(mine, id) {
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
     o.examined ? null : el("p", { class: "warning" }, "There was not enough time to examine this one."),
-    facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], ["Teeth", o.teeth && o.teeth.length], ...measured(o.measurements)]),
+    facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ...measured(o.measurements)]),
     o.evidence.length ? table([["Detector"], ["Says"], ["Certainty"], ["Score", { num: true }], ["Facts"]], o.evidence.map((e) => ({ cells: [
       e.detector, e.error ? `problem: ${e.error}` : e.type?.label || "", e.certainty ? level(e.certainty) : "", e.score === null ? "" : e.score.toFixed(2),
       Object.entries(e.facts).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", ")] }))) : el("p", { class: "quiet" }, "No detector recognised anything here."),

@@ -46,6 +46,7 @@ class Example:
 - **Decoded** needs a checksum or an error-correcting code that noise passes less than once in a million recordings. A sync word alone is **measured** at best. What only fits is **likely**.
 - **Never look at the band plan.** A detector must find a signal where nobody expects it.
 - **Facts are measurements.** Only those declared in `facts` are kept. A call sign, address, number or position is never a fact. Message text goes in `content`, which is dropped unless the user asked for it.
+- **A type that only says when a signal is on air** gets `timing = true` in its types file. Any other type is then a better name.
 - **Never log.**
 - **A program that fails is an error**, never "nothing heard". `context.run_tool` sees to that.
 - **Take constants from the standard**, and name it at the top of the module. If all you have is another decoder, say so.

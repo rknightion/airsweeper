@@ -158,3 +158,17 @@ def test_survey_survives_a_round_trip(tmp_path: Path) -> None:
     assert again.bursts is None
     assert np.array_equal(again.floor_db, survey.floor_db)
     assert np.abs(again.waterfall_db - survey.waterfall_db).max() < 0.5
+
+
+def _piece(id_: int, low_hz: int, width_hz: int, snr_db: float) -> Candidate:
+    spans = tuple(Span(t, t + 0.007) for t in (0.05, 0.38, 0.83))
+    middle = low_hz + width_hz // 2
+    return Candidate(id_, low_hz, low_hz + width_hz, middle, snr_db, snr_db - 80, 0.02, spans)
+
+
+@pytest.mark.parametrize(("wide_db", "hidden"), [(20.0, set()), (-1.0, {0})])
+def test_a_signal_is_no_piece_of_its_own_tone(wide_db: float, hidden: set[int]) -> None:
+    # the search often splits the upper tone of a two-tone signal off; a splash is far weaker than its burst
+    wide = _piece(0, 868_897_000, 94_000, wide_db)
+    upper = _piece(1, 868_993_500, 9_000, 24.0)
+    assert finding.companions([wide, upper], 0.0017) == hidden

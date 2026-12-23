@@ -38,6 +38,18 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
     same moment, so a change of gain cancels out. Each bin is first divided by its median over the recording. The scan
     leaves out what the other two searches found, wants more beside a steady line, and drops the skirts of a much
     stronger signal. Peak hold, a 99.9% level and spectral kurtosis were tried on real recordings and were worse.
+*   **Timing.** `folding.py` looks for a clock in the times of bursts, and `detectors/timing.py` reports what it finds. For
+    repeats it takes the strongest 1.5% of the moments of every column of the burst map, whatever their level, and asks
+    whether they fall on one interval. That finds bursts far weaker than the search can. A hopper is found by five
+    or more channels that repeat at one interval, or else by strong bursts that come back to the same channel. Then the
+    whole recording is folded on that cycle, which shows the weak channels, the slots and the order. A cycle without
+    slots is no hopper: several devices of one model share an interval too. The channels of a hopper are listed as one
+    signal. Each result must be one that scattered bursts would give in fewer than 1 recording in 100. A type marked
+    `timing` gives way to any other.
+*   **Rare signals.** A signal that is on air for less than 5% of the time, but is clear when it is, sets the level from its
+    strongest moments. Before, noise around it counted as many short bursts.
+*   **Two tones.** A signal that is much wider than a stronger neighbour, but within 10 dB of it, is not a piece of it. The
+    search often splits one tone off a two-tone signal, and wireless M-Bus was then hidden behind its own tone.
 *   **Floor.** The wide neighbourhood decides only where the raised part begins or ends with a step. Without that rule, a
     floor that slopes counted as a wide signal and swallowed the narrow ones on it.
 *   **Weak lines.** A bin that stands 0.8 dB over its neighbours in the mean of the whole recording is a hit as well. It
@@ -853,6 +865,8 @@ local profile, and every change goes with a benchmark run.
 | Channeliser | overlap-save with blocks of about one million samples and 10% overlap, pass band 1.4 times the candidate's width with raised-cosine edges, phase continuous across blocks. At most 512 MB of channels at a time |
 | Steady comb | 8 or more steady narrow candidates (under 60 kHz, on air over 85%) at one spacing between 20 and 320 kHz, each within 4 kHz of its place, no two missing in a row. Spacings within 125 Hz of 6.25, 12.5, 25, 50, 100 or 200 kHz are left alone |
 | Pulsed comb | 8 or more candidates whose on-air patterns match (correlation 0.8* or more) over at least 1 MHz, with three or more bursts |
+| Repeats | at least 5 bursts and half of those expected, 0.25 s or more apart, in boxes of 3 to 55 ms and 5 to 40 kHz. The chance is binomial, times the number of pairs, columns and boxes tried. Bursts that come in bunches, or at a faster rate, do not count |
+| Hopping | 5 or more channels with repeats at one interval (within 0.5%), or 12 or more bursts of about one length on 5 or more channels. For those bursts the cycle is the lag at which they return to their channel more often than if the channels were dealt out at random (Poisson). A channel must show in the even and in the odd cycles, and the channels must share slots. If there is no cycle, a shared clock is enough (Rayleigh test) |
 | Merge | centres within a quarter of the smaller width or 1.5 kHz, whichever is larger, and widths within a factor of two. Wide types join across slices when their edges meet within 200 kHz. Combs join when spacings agree within 0.5% |
 | Unknown groups | equal `levels` and `waveform`; width, burst length and deviation within a factor of 1.5; repeat within 1.2; envelope variation within 0.1; line within 1%. A value missing on both sides matches |
 | Gain | five settings spread over the radio's range, 0.4 seconds each; clipping under 1 in 10,000; the lowest within 1 dB of the best ratio on the 40 strongest bins; the middle setting if nothing is heard |
@@ -1016,6 +1030,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 
 | Family | Types | Constants and source | Rule | Facts |
 | --- | --- | --- | --- | --- |
+| timing | hopping, repeating | no standard; the clock is measured | measured: see "Core methods" | cycle, hop time, slots, channels, spacing, order; interval, bursts heard and expected |
 | interference | comb-steady, comb-pulsed, pulses, carrier | see "Core methods" | as there; carrier: over 85% on air, and no modulation: 99% of power within 10 Hz of the centre over 1 second, no line in the envelope within 30 dB of the carrier | spacing, teeth, repeat rate |
 | artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: the mirror of a signal 25 dB stronger with matching bursts; overload: clipping over 1 in 1,000 | level |
 | analogue | am-voice, nfm-voice, ssb-voice, with tones | CTCSS list and DCS 134.4 bit/s, 23-bit Golay (ETSI TS 103 236) | AM: carrier with matching sidebands and speech-like envelope over 300 to 3,000 Hz; FM: constant envelope with speech-like audio; a tone held for 0.7 s confirms | tone, code, deviation |
