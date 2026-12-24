@@ -208,14 +208,29 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
             (SELECT FROM import_source i WHERE i.uid=gone.uid AND i.source<>%s)""",
             (source, source),
         ).rowcount
+        calls_changed = False
         if counts[1] or counts[2]:
             if pg.execute("""SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
                          WHERE i.event_key<>e.event_key)""").fetchone()[0]:
                 raise ValueError("event key collision")
             pg.execute("INSERT INTO changed SELECT uid FROM incoming")
+            calls_changed = pg.execute("""SELECT EXISTS(SELECT FROM incoming WHERE kind='call')
+                OR EXISTS(SELECT FROM changed JOIN event USING(uid) WHERE kind='call')""").fetchone()[
+                0
+            ]
             pg.execute(_sql("fill"), prepare=False)
         if pg.execute("SELECT to_regclass('radio.event_uid')").fetchone()[0] is None:
             pg.execute(_sql("indexes"), prepare=False)
+        from airsweeper.listen_conversations import VERSION, rebuild
+
+        # Keep the idle sync loop read-only for an up-to-date conversation index.
+        if (
+            calls_changed
+            or pg.execute("SELECT to_regclass('radio.conversations')").fetchone()[0] is None
+            or pg.execute("SELECT version FROM conversations LIMIT 1").fetchone()
+            not in (None, (VERSION,))
+        ):
+            rebuild(pg, replica=True)
     return counts
 
 

@@ -136,6 +136,7 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
         pg.execute("select count(*) from radio.position where ST_X(geog::geometry)=0").fetchone()[0]
         == 2
     )
+    assert pg.execute("select count(*) from radio.conversation_parts").fetchone() == (2,)
     assert pg.execute("select count(*) from radio.event_party").fetchone()[0] == 4
     assert (
         pg.execute("""select count(*) from radio.measurement m join radio.party p on m.party_id=p.id join radio.event e on e.id=m.event_id join radio.decoder d on e.decoder_id=d.id
@@ -208,6 +209,7 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
         pass
     assert cli.main(args) == 0
     assert pg.execute("select count(*) from radio.document").fetchone()[0] == 0
+    assert pg.execute("select count(*) from radio.conversation_parts").fetchone() == (1,)
     assert pg.execute("select count(*) from radio.signal_shape").fetchone()[0] == 1
     for table in ("party", "event_party", "measurement", "embedding"):
         assert pg.execute("select count(*) from radio." + table).fetchone()[0] == 0
