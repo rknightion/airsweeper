@@ -453,21 +453,27 @@ def _r2_retry(burst: _Burst, rate: int) -> _Frame | None:
     filtered = signal.fftconvolve(shifted, signal.firwin(77, 39000, fs=rate), mode="same")
     step = rate / 40000
     delay = round(step / 2)
-    track = ndimage.uniform_filter1d((filtered[delay:] * filtered[:-delay].conj()).imag, delay)
-    votes: Counter[bytes] = Counter()
-    for phase in range(10):
-        indices = np.arange(phase * step / 10, len(track) - 1, step).round().astype(int)
-        bits = (track[indices] < 0).astype(np.uint8)
-        for at in _find(bits, SYNC_ZWAVE, 1):
-            if at < 88 or np.count_nonzero(np.diff(bits[at - 88 : at - 8])) < 69:
-                continue
-            checked = _zwave_frame(bits[at:], "R2")
-            if checked and checked[0].checked:
-                frame, word = checked
-                votes[word] += 1
-                if votes[word] >= 2:
-                    return frame
-                break
+    # Keep the original phase grid first. For fractional samples per
+    # symbol also integrate over the remaining part of a full symbol.
+    products = (filtered[delay:] * filtered[:-delay].conj()).imag
+    for width, phases in ((delay, 10), (int(np.ceil(step - delay)), 25)):
+        if phases == 25 and width == delay:
+            break
+        track = ndimage.uniform_filter1d(products, width)
+        votes: Counter[bytes] = Counter()
+        for phase in range(phases):
+            indices = np.arange(phase * step / phases, len(track) - 1, step).round().astype(int)
+            bits = (track[indices] < 0).astype(np.uint8)
+            for at in _find(bits, SYNC_ZWAVE, 1):
+                if at < 88 or np.count_nonzero(np.diff(bits[at - 88 : at - 8])) < 69:
+                    continue
+                checked = _zwave_frame(bits[at:], "R2")
+                if checked and checked[0].checked:
+                    frame, word = checked
+                    votes[word] += 1
+                    if votes[word] >= 2:
+                        return frame
+                    break
     return None
 
 

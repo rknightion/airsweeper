@@ -766,3 +766,24 @@ def test_r2_timing_votes_are_not_extra_frames() -> None:
     assert not read(noise)
     (mixed,) = read(np.concatenate([wave, bad]))
     assert mixed.certainty == Certainty.DECODED and mixed.facts["frames"] == 2
+
+
+def test_r2_fractional_samples() -> None:
+    from scipy import signal
+
+    from airsweeper.channel import Channel
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import zwave_burst
+
+    rate = 250000
+    rng = np.random.default_rng(10)
+    wave = signal.resample_poly(np.pad(zwave_burst(rng, "R2"), (4000, 4000)), 5, 8)
+    noise = rng.normal(size=wave.size) + 1j * rng.normal(size=wave.size)
+    iq = (wave * np.exp(2j * np.pi * 8100 * np.arange(wave.size) / rate) + 0.45 * noise).astype(
+        "c8"
+    )
+    spans = (Span(0, len(iq) / rate),)
+    channel = Channel(
+        Candidate(0, -60000, 60000, 0, 20, -30, 1, spans), rate, iq, spans, 2 * 0.45**2
+    )
+    assert sum(srd._r2_retry(b, rate) is not None for b in srd._bursts(channel)) == 2
