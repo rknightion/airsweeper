@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import wave
 from collections import defaultdict
@@ -99,8 +100,31 @@ def decode(
                     np.clip(fm * (decoder.rate * 4 / np.pi), -32767, 32767).astype("<i2").tobytes()
                 )
             out.writeframes(bytes(decoder.rate))
-    execute = getattr(decoder, "execute", run)
-    execute(decoder.command(tx.mode, name), folder, data.size / decoder.rate)
+    seconds = data.size / decoder.rate
+    if tx.mode == "ysf" and isinstance(decoder, Dsd) and (neo := shutil.which("dsd-neo")):
+        # Neo retains short Fusion fragments lost by FME. Its command must not
+        # go through the resident FME pool, which ignores the executable name.
+        (folder / "calls").mkdir()
+        run(
+            [
+                str(Path(neo).absolute()),
+                "-J",
+                "events",
+                "-o",
+                "null",
+                "-fy",
+                "-7",
+                "./calls",
+                "-P",
+                "-i",
+                str(name),
+            ],
+            folder,
+            seconds,
+        )
+    else:
+        execute = getattr(decoder, "execute", run)
+        execute(decoder.command(tx.mode, name), folder, seconds)
     calls, fixes = decoder.read(folder, tx)
     if isinstance(decoder, Dsd) and (
         fixes or (calls and tx.mode == "dmr" and tx.stop - tx.first > RATE)
