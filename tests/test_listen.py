@@ -809,3 +809,32 @@ def test_carrier_before_m17():
     iq = np.r_[np.ones(4 * RATE, np.complex64), burst]
     [tx] = transmissions(iq, "m17")
     assert tx.onset == pytest.approx(4 * RATE, abs=RATE // 2)
+
+
+@pytest.mark.parametrize(
+    ("mode", "neo", "expected"), [("ysf", True, 2), ("auto", True, 2), ("ysf", False, 1)]
+)
+def test_fusion_short_fragments(programs, monkeypatch, mode, neo, expected):
+    """The FME writer can omit a playable short fragment that Neo retains."""
+    body = """import sys, wave
+from pathlib import Path
+assert "-fy" in sys.argv and "-P" in sys.argv
+Path("events").touch()
+calls = Path(sys.argv[sys.argv.index("-7")+1])
+calls.mkdir(exist_ok=True)
+with wave.open("input.wav","rb") as source:
+    for i in range(COUNT):
+        with wave.open(str(calls / f"{i}_TGT_2_SRC_1.wav"),"wb") as out:
+            out.setparams((1,2,8000,0,"NONE",""))
+            out.writeframes(source.readframes(800*(i+1)))
+"""
+    _tool(programs, "dsd-fme", body.replace("COUNT", "1"))
+    monkeypatch.setenv("PATH", str(programs))
+    if neo:
+        _tool(programs, "dsd-neo", body.replace("COUNT", "2"))
+    iq = _continuous("ysf", 2, 7)
+    write_scene(Folder(programs).recordings, "demo", iq, HZ, RATE)
+    out = programs / "result"
+    args = ["listen", "440", "--mode", mode, "--data", str(programs), "--out", str(out)]
+    assert cli.main(args) == 0
+    assert len(list(out.glob("*.mp3"))) == expected
