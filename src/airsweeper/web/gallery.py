@@ -9,7 +9,15 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from airsweeper.web.collection import LEVELS, example, identifier, policy, resolve, safe_slug
+from airsweeper.web.collection import (
+    LEVELS,
+    add_media,
+    example,
+    identifier,
+    policy,
+    resolve,
+    safe_slug,
+)
 
 ROLES = {
     "iq": ".sigmf-data",
@@ -45,13 +53,43 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
         original = safe_slug(entry["slug"])
         name = entry["name"]
         rule = policy(name)
+        event = identifier("legacy", original)
+        previous = db.execute("SELECT certainty FROM sightings WHERE id=?", (event,)).fetchone()
+        level = LEVELS.index(entry["certainty"])
+        if rule == "keep" and previous and level < previous["certainty"]:
+            prior_name = db.execute(
+                "SELECT name FROM entries WHERE slug=?", (original,)
+            ).fetchone()[0]
+            rule = policy(prior_name)
+        # Keep the original owner across manual merges. A later snapshot can
+        # withdraw media without listing any of the old files.
+        db.executemany(
+            "INSERT OR IGNORE INTO legacy_examples VALUES(?,?)",
+            (
+                (identifier(original, item["iq"]), original)
+                for item in entry.get("examples", [])
+                if item.get("iq")
+            ),
+        )
+        if rule != "keep":
+            db.execute(
+                "DELETE FROM examples WHERE id IN (SELECT id FROM legacy_examples WHERE original=?)",
+                (original,),
+            )
         if rule == "omit":
+            db.execute("DELETE FROM sightings WHERE id=?", (event,))
             db.execute("INSERT OR IGNORE INTO omitted VALUES(?)", (original,))
             continue
         db.execute(
             "INSERT OR IGNORE INTO entries(slug,name,category,band) VALUES(?,?,?,?)",
             (original, name, entry["category"], ", ".join(entry["bands"])),
         )
+        db.execute("DELETE FROM omitted WHERE slug=?", (original,))
+        if not previous or level >= previous["certainty"]:
+            db.execute(
+                "UPDATE entries SET name=?,category=?,band=? WHERE slug=?",
+                (name, entry["category"], ", ".join(entry["bands"]), original),
+            )
         slug = resolve(db, original)
         method = " · ".join(" / ".join(str(v) for v in m[:3] if v) for m in entry["methods"])
         facts = {
@@ -61,15 +99,21 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
             "Alternatives": ", ".join(entry["alternatives"]),
         }
         db.execute(
-            "INSERT OR REPLACE INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            """INSERT INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET first=min(first,excluded.first),last=max(last,excluded.last),
+            count=max(count,excluded.count),quality=max(quality,excluded.quality),
+            certainty=max(certainty,excluded.certainty),
+            hz=CASE WHEN excluded.certainty>=certainty THEN excluded.hz ELSE hz END,
+            method=CASE WHEN excluded.certainty>=certainty THEN excluded.method ELSE method END,
+            measurements=CASE WHEN excluded.certainty>=certainty THEN excluded.measurements ELSE measurements END""",
             (
-                identifier("legacy", original),
+                event,
                 slug,
                 entry["first"],
                 entry["last"],
                 entry["count"],
                 round(entry["frequencies"][0][0] * 1e6) if entry["frequencies"] else 0,
-                LEVELS.index(entry["certainty"]),
+                level,
                 entry["strength"],
                 "Imported",
                 method,
@@ -81,6 +125,13 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
         for item in entry["examples"]:
             key = identifier(original, item["iq"])
             if db.execute("SELECT 1 FROM examples WHERE id=?", (key,)).fetchone():
+                if item.get("encrypted"):
+                    db.execute("DELETE FROM media WHERE example=? AND role='audio'", (key,))
+                present = {
+                    r[0] for r in db.execute("SELECT role FROM media WHERE example=?", (key,))
+                }
+                missing = {role: value for role, value in item.items() if role not in present}
+                add_media(db, key, legacy_media(root, missing))
                 continue
             details = {k: item.get(k) for k in ("f", "start", "snr", "burst_ms", "source")}
             example(
@@ -120,6 +171,7 @@ def plates(
     ):
         key = safe_slug(row["id"])
         info = json.loads(row["details"])
+        marker = info.pop("_preview", None)
         info.update(id=key, pinned=bool(row["pinned"]))
         parts = [
             f"<article><h3>{'Pinned' if row['pinned'] else 'Example'} <code>{key}</code></h3>",
@@ -157,6 +209,9 @@ def plates(
             used.add(path)
             info[role] = path
             if role == "audio":
+                if digest == marker:
+                    info["preview"] = True
+                    parts.append("<p>Generated audio preview</p>")
                 parts.append(f'<audio controls preload="none" src="../{path}"></audio>')
             elif role in ("long", "burst", "eye"):
                 label = {"long": "Whole channel", "burst": "Burst detail", "eye": "Eye diagram"}[

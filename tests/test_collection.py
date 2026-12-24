@@ -69,7 +69,7 @@ def test_static_import_and_edit(tmp_path: Path):
         "strength": 12,
         "examples": [{"iq": "test.sigmf-data"}],
     }
-    entries = [
+    entries: list[dict] = [
         {**common, "name": name, "slug": key}
         for key, name in (("old", "Test"), ("skip", "VDL Mode 2"), ("no", "DAB"))
     ]
@@ -87,6 +87,23 @@ def test_static_import_and_edit(tmp_path: Path):
     assert items["old"]["count"] == 5
     (sample,) = items["old"]["examples"]
     assert sample["pinned"] and (site / sample["iqmeta"]).read_bytes() == b"fixture"
+    (old / "test.mp3").write_bytes(b"original")
+    (old / "test.sigmf-data").write_bytes(b"changed")
+    entries[0]["examples"][0]["audio"] = "test.mp3"
+    entries[0].update(first="2026", last="2027", count=4)
+    (old / "index.json").write_text(json.dumps({"entries": entries}))
+    main([*cmd, "legacy", str(old)])
+    updated = next(
+        e for e in json.loads((site / "index.json").read_text())["entries"] if e["slug"] == "old"
+    )
+    (richer,) = updated["examples"]
+    assert "audio" in richer and (site / richer["audio"]).read_bytes() == b"original"
+    assert (site / richer["iq"]).read_bytes() == b"fixture"
+    assert (updated["first"], updated["last"], updated["count"]) == ("2025", "2027", 5)
+    entries[0]["examples"][0]["encrypted"] = True
+    (old / "index.json").write_text(json.dumps({"entries": entries}))
+    main([*cmd, "legacy", str(old)])
+    assert not (site / richer["audio"]).exists()
 
 
 @pytest.mark.parametrize("name", ["ACARS", "VDL2", "VDL Mode 2", "ADS-B", "adsb", "Mode S", "AIS"])
@@ -103,3 +120,54 @@ def test_metadata(name: str):
     from airsweeper.web.collection import policy
 
     assert policy(name) == "metadata"
+
+
+@pytest.mark.parametrize("new_name", ["DAB", "AIS", "Better identification"])
+def test_reclassified_legacy_snapshot(tmp_path: Path, new_name: str):
+    import json
+
+    from airsweeper.web.collection import main
+
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    old = tmp_path / "old"
+    old.mkdir()
+    for suffix in ("data", "meta"):
+        (old / ("test.sigmf-" + suffix)).write_bytes(b"fixture")
+    entry = {
+        "slug": "item",
+        "name": "Original",
+        "category": "signal",
+        "bands": ["VHF"],
+        "methods": [],
+        "measurements": {},
+        "where": "VHF",
+        "frequencies": [],
+        "alternatives": [],
+        "first": "2025",
+        "last": "2025",
+        "count": 1,
+        "certainty": "likely",
+        "strength": 12,
+        "examples": [{"iq": "test.sigmf-data"}],
+    }
+
+    def build():
+        (old / "index.json").write_text(json.dumps({"entries": [entry]}))
+        main(["--config", str(config), "legacy", str(old)])
+        return json.loads((tmp_path / "private/site/index.json").read_text())["entries"]
+
+    (original,) = build()
+    iq = tmp_path / "private/site" / original["examples"][0]["iq"]
+    entry.update(name=new_name, certainty="measured", examples=[])
+    updated = build()
+    if new_name == "AIS":
+        assert updated == [] and not iq.exists()
+    else:
+        (current,) = updated
+        assert current["name"] == new_name
+        assert iq.exists() == (new_name != "DAB")
+        if new_name == "DAB":
+            entry.update(name="Original", certainty="likely", examples=[{"iq": "test.sigmf-data"}])
+            (replayed,) = build()
+            assert replayed["name"] == "DAB" and not replayed["examples"]

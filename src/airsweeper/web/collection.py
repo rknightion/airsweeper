@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS media(
  example TEXT REFERENCES examples(id) ON DELETE CASCADE, role TEXT, extension TEXT,
  digest TEXT, data BLOB, PRIMARY KEY(example,role));
 CREATE TABLE IF NOT EXISTS reidentified(slug TEXT PRIMARY KEY, destination TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS legacy_examples(id TEXT PRIMARY KEY, original TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS omitted(slug TEXT PRIMARY KEY);
 """
 LEVELS = ("unidentified", "likely", "measured", "decoded")
@@ -126,12 +127,17 @@ def example(
     db.execute(
         "INSERT INTO examples VALUES(?,?,?,?,?)", (key, slug, quality, pinned, json.dumps(details))
     )
+    add_media(db, key, media)
+    trim(db, slug)
+
+
+def add_media(db: sqlite3.Connection, key: str, media: dict[str, tuple[str, bytes]]) -> None:
+    """Fill missing roles without overwriting clips the owner already has."""
     for role, (ext, data) in media.items():
         db.execute(
-            "INSERT INTO media VALUES(?,?,?,?,?)",
+            "INSERT INTO media VALUES(?,?,?,?,?) ON CONFLICT(example,role) DO NOTHING",
             (key, role, ext, hashlib.sha256(data).hexdigest(), data),
         )
-    trim(db, slug)
 
 
 def checksum(path: Path) -> str:
