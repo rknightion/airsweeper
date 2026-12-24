@@ -233,7 +233,7 @@ def _packets(
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
 
-    from airsweeper import listen_fields, listen_store
+    from airsweeper import listen_fields
 
     from .decode import MODULES
 
@@ -260,6 +260,10 @@ def _packets(
             raw = read(samples, target, mode)
         else:
             raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+    elif mode == "iridium":
+        raw = listen_fields.packets(
+            channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
+        )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode)
         if history is not None and mode in ("pocsag", "flex"):
@@ -276,6 +280,13 @@ def _packets(
             if mode in SHORT_PACKET_RATES
             else reader(channel.iq, channel.rate_hz, mode)
         )
+    return packet_events(meta, channel, decoder, retain, raw), counts
+
+
+def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
+    from airsweeper import listen_store
+
+    mode = decoder.removeprefix("packet-")
     output: list[Event] = []
     copies: dict[tuple[int, str], int] = {}
     for index, (delay, check, decoded) in enumerate(raw):
@@ -346,7 +357,7 @@ def _packets(
             output.append(("positions", item))
         else:
             output.append(("messages", item))
-    return output, counts
+    return output
 
 
 def metadata(meta: Meta, channel: Channel, decoder: str, evidence: Evidence) -> Event:

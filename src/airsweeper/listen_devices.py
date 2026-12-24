@@ -145,6 +145,8 @@ def packets(iq, rate, mode, **context):
     module = import_module("airsweeper.listen_" + family)
     if family in ("amateur", "sondes", "space"):
         options = context if family == "amateur" else {}
+        if mode == "iridium" and context.get("hz"):
+            options = {"centre": context["hz"]}
         for delay, check, data in module.read(iq, rate, mode, **options):
             yield delay, check, data, module.NAME, module.VERSION
         return
