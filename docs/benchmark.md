@@ -213,7 +213,7 @@ types in which this name appeared. A dash means that nothing was measured.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | DMR tier III control channel | 0% (100%) | 0% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 | EDACS control channel | 0% (100%) | 92% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
-| MPT 1327 control channel | 0% (100%) | 48% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
+| MPT 1327 signalling | 0% (100%) | 48% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 | P25 control channel | 0% (100%) | 18% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 | SmartNet control channel | 0% (100%) | 98% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | 100% (100%) | decoded | 0.0% |
 

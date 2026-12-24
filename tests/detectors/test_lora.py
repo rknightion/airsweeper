@@ -149,3 +149,42 @@ def test_nothing_on_other_signals() -> None:
 def test_nothing_on_noise() -> None:
     seen = harness.analyse([], 868_000_000, 2.0, detectors=MINE)
     assert not [f for o in seen for f in o.findings]
+
+
+@pytest.mark.parametrize("factor", [5, 6, 7, 9, 12])
+@pytest.mark.parametrize("damaged", [False, True])
+def test_explicit_header(factor: int, damaged: bool) -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.lora import LoRa
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.lora import packet
+
+    rng = np.random.default_rng(21)
+    iq = packet(list(range(19)), factor, 125000, 0x12, preamble=12, code_rate=3)
+    if damaged:
+        start = (16 if factor >= 7 else 18) * (2 << factor) + (1 << (factor - 1))
+        iq[start : start + (8 << factor)] = 0
+    iq *= np.exp(2j * np.pi * 2350 * np.arange(iq.size) / 250000)
+    iq += 0.12 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 250000),)
+    candidate = Candidate(0, -62500, 62500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 250000, iq, spans, 0.01)
+    (hit,) = LoRa().examine(channel, Context(0, 250000, 1))
+    assert hit.certainty == Certainty.MEASURED
+    if damaged:
+        assert "payload_bytes" not in hit.facts
+    else:
+        assert hit.facts["payload_bytes"] == 19
+        assert hit.facts["coding_rate"] == "4/7"
+
+
+def test_header_repairs_only_one_chirp() -> None:
+    from airsweeper.detectors.lora import _header
+    from airsweeper.synth.lora import symbols
+
+    lines = np.array(symbols(list(range(9)), 7, 125000, 2)[:8])
+    lines[1] ^= 4
+    assert _header(lines, 7) == (9, 2, True)
+    lines[2] ^= 4
+    assert _header(lines, 7) is None

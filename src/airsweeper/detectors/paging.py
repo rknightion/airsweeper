@@ -15,7 +15,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import signal
+from scipy import ndimage, signal
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
@@ -157,7 +157,7 @@ def _spaced(hits: list[_Hit], gaps: tuple[float, ...], slack: float) -> int:
 
 class Pocsag:
     name = "pocsag"
-    version = 4
+    version = 5
     scope: Literal["channel"] = "channel"
     types = ("pocsag",)
     needs: tuple[str, ...] = ()
@@ -182,7 +182,70 @@ class Pocsag:
             self._at_rate(frequency, baud, subject.candidate.longest_s)
             for baud in (512, 1200, 2400)
         ]
+        if not any(hit and hit.certainty == Certainty.DECODED for hit in found) and (
+            weak := self._tone_batch(subject)
+        ):
+            yield weak
+            return
         yield from (evidence for evidence in found if evidence)
+
+    def _tone_batch(self, channel: Channel) -> Evidence | None:
+        """Compare tone energies when phase differences are lost in noise at 512 bit/s."""
+        if channel.rate_hz < 12000 or channel.iq.size < channel.rate_hz * self.BATCH / 512:
+            return None
+        rate = 48000
+        iq = channel.resampled(rate)
+        period = rate / 512
+        if iq.size < self.BATCH * period:
+            return None
+        sync = np.array([int(c) for c in self.SYNC], np.int8) * 2 - 1
+        times = np.arange(rate) / rate
+        clock = np.arange(0, iq.size, period)
+        batches: dict[int, int] = {}
+        # Integrate a little under half a bit on each tone, then smooth the energy.
+        # A single sampling phase has to explain sync and every word in a batch.
+        for deviation in (3800, 3300, 4000):
+            mixer = np.resize(np.exp(2j * np.pi * deviation * times).astype(np.complex64), iq.size)
+            high, low = (
+                np.abs(ndimage.uniform_filter1d(iq * m, 35)) ** 2 for m in (mixer.conj(), mixer)
+            )
+            hard = (ndimage.uniform_filter1d(high - low, 32) > 0).astype(np.int8) * 2 - 1
+            for phase in range(0, round(period), 3):
+                indices = np.rint(clock + phase).astype(np.int64)
+                bits = hard[indices[indices < hard.size]]
+                if bits.size < self.BATCH:
+                    continue
+                score = np.correlate(bits, sync)[: bits.size - self.BATCH + 1]
+                for start in np.flatnonzero(np.abs(score) >= 30)[:MAX_HITS]:
+                    at = int(indices[start])
+                    raw = bits[start + 32 : start + self.BATCH]
+                    words = (raw * np.sign(score[start]) > 0).astype(np.uint8).reshape(16, 32)
+                    fixed, valid = _repair(words)
+                    good = valid & (fixed == words).all(axis=1)
+                    count = int(good.sum())
+                    if count < (4 if abs(score[start]) == 32 else 5):
+                        continue
+                    if channel.candidate.longest_s < 576 / 512 and not _has_run(good[None], 4)[0]:
+                        continue
+                    if np.unique(words[good], axis=0).shape[0] < 2:
+                        continue
+                    # Reject a neighbour heard through the sidelobes of both filters.
+                    part = slice(at, at + round(period * self.BATCH))
+                    if min(high[part].mean(), low[part].mean()) < 0.02 * np.mean(
+                        np.abs(iq[part]) ** 2
+                    ):
+                        continue
+                    key = next((k for k in batches if abs(at - k) < period), at)
+                    batches[key] = max(count, batches.get(key, 0))
+        if not batches:
+            return None
+        total = sum(batches.values())
+        return Evidence(
+            "pocsag",
+            Certainty.DECODED,
+            score_count(total, 4),
+            {"rate": 512, "checked_words": total, "batches": len(batches), "carries": "paging"},
+        )
 
     def _at_rate(self, frequency: _Frequency, baud: int, longest_s: float) -> Evidence | None:
         hits = frequency.search(self.SYNC, baud, 0.8)

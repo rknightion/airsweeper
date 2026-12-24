@@ -19,11 +19,11 @@ widths_hz = [5500, 13500]
 waveform = ["constant_envelope"]
 
 [mpt1327]
-label = "MPT 1327 control channel"
+label = "MPT 1327 signalling"
 kind = "signal"
 told_by = "marker"
 parent = "trunking"
-description = "The channel that hands out calls in an older analogue radio system, heard as a steady warble."
+description = "Control and traffic channel signalling in an older analogue radio system."
 widths_hz = [3500, 13000]
 waveform = ["constant_envelope"]
 

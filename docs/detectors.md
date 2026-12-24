@@ -145,7 +145,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | ERMES pager | good | synthetic recordings | - | Pager messages in the European ERMES system, now almost out of use. |
 | FLEX pager | good | real and synthetic recordings | - | Pager messages in the faster FLEX system, sent in frames on a fixed clock. |
-| POCSAG pager | good | synthetic recordings | - | Short text and number messages sent to pagers, often in hospitals and by fire services. |
+| POCSAG pager | good | real and synthetic recordings | - | Short text and number messages sent to pagers, often in hospitals and by fire services. |
 
 ## radar
 
@@ -247,7 +247,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | DMR tier III control channel | good | real and synthetic recordings | - | The channel that hands out calls in a large DMR radio system. |
 | EDACS control channel | good | synthetic recordings | - | The channel that hands out calls in an EDACS radio system, used mostly in North America. |
-| MPT 1327 control channel | good | real and synthetic recordings | - | The channel that hands out calls in an older analogue radio system, heard as a steady warble. |
+| MPT 1327 signalling | good | real and synthetic recordings | - | Control and traffic channel signalling in an older analogue radio system. |
 | P25 control channel | good | synthetic recordings | - | The channel that hands out calls in a P25 public safety radio system. |
 | SmartNet control channel | good | synthetic recordings | - | The channel that hands out calls in an older Motorola radio system. |
 

@@ -160,7 +160,21 @@ def _mpt1327(bank: Bank) -> tuple[Evidence, ...] | None:
     symbols, deviation = _tones(bank)
     # Upside down it is the sync word of traffic channels. Up and down are not in doubt here, because
     # turning the radio signal over does not change the tones; a 1 is always the lower one.
-    hits = [hit for hit in symbols.hits(_signs(MPT_SYNC, 16), 0.8) if hit.inner < 0]
+    syncs = symbols.hits(_signs(MPT_SYNC, 16), 0.8)
+    # On a traffic channel only the sync is inverted. Signalling can be
+    # intermittent, so insist on three separate checked words, never sync alone.
+    passed = 0
+    until = 0.0
+    for hit in syncs:
+        if hit.inner <= 0 or hit.at < until:
+            continue
+        levels = symbols.read(hit, 16, 64)
+        if levels is not None and _mpt_passes(int.from_bytes(np.packbits(levels < 0), "big")):
+            passed += 1
+            until = hit.at + 79 * symbols.sps
+    if passed >= 3:
+        return _named("mpt1327", passed, 3, 1200, deviation)
+    hits = [hit for hit in syncs if hit.inner < 0]
     hits = evenly(hits, 128 * symbols.sps, 1.5 * symbols.sps)
     if len(hits) < 3:
         return None
@@ -259,10 +273,10 @@ FACTS = {
 
 
 class Trunking:
-    """Control channels only: a call on a trunked system is named by the voice detector."""
+    """Signalling only. A call on a trunked system is named by the voice detector."""
 
     name = "trunking"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("dmr-tier3", "p25-control", "mpt1327", "edacs", "smartnet")
     needs = ()
