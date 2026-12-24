@@ -658,6 +658,8 @@ POSITION_CHECKS = {
     "m17": "LSF CRC16",
     "dstar-dprs": "DPRS CRC16",
     "dmr-gps": "embedded link control sum",
+    "dmr-udt": "UDT CRC-16",
+    "dmr-lip": "USBD CRC-16",
 }
 
 

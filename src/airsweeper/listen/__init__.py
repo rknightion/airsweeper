@@ -252,7 +252,7 @@ def decode_channel(
     if iq.ndim != 1 or iq.dtype != np.complex64:
         raise ValueError("expected one complex64 channel at 48000 samples a second")
     mode = _canonical(mode)
-    if mode not in FLAGS and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk"):
+    if mode not in FLAGS and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk", "dmr-data"):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
         raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
@@ -263,6 +263,35 @@ def decode_channel(
     batch = Batch()
     calls, positions = batch.calls, batch.positions
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
+        return batch
+
+    if mode == "dmr-data":
+        from airsweeper import listen_dmr
+
+        for delay, check, fields in listen_dmr.read(iq, RATE)[0]:
+            if "position_format" in fields:
+                positions.append(
+                    dict(
+                        fields,
+                        format=fields["position_format"],
+                        frequency_hz=hz,
+                        utc=(start_utc + timedelta(seconds=delay)).isoformat(),
+                        sample_offset=cut.first + round(delay * cut.rate),
+                    )
+                )
+            batch.messages.append(
+                {
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "frequency_hz": hz,
+                    "mode": "dmr",
+                    "check": check,
+                    "passed": True,
+                    "decoder": listen_dmr.NAME,
+                    "decoder_version": listen_dmr.VERSION,
+                    "decoded": fields,
+                }
+            )
         return batch
 
     if mode in ("mpt", "telemetry-4fsk"):
@@ -494,7 +523,7 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if mode in ("mpt", "telemetry-4fsk") and not save_data:
+    if mode in ("mpt", "telemetry-4fsk", "dmr-data") and not save_data:
         raise ValueError("packet mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
@@ -510,7 +539,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in ("aprs", "mpt", "telemetry-4fsk"):
+        if mode not in ("aprs", "mpt", "telemetry-4fsk", "dmr-data"):
             for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
                 if not shutil.which(program):
                     raise ValueError(f"{program} is required for digital voice export")

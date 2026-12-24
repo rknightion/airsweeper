@@ -81,6 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         choices=(
             "auto",
             "dmr",
+            "dmr-data",
             "dpmr",
             "nxdn48",
             "nxdn96",

@@ -20,6 +20,38 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
 
+## Read DMR data without exporting voice
+
+For recordings you may decode, run
+`airsweeper listen 440 --mode dmr-data --database calls/listen.db --save-data`.
+This mode needs neither a vocoder nor FFmpeg. It timestamps each checked burst
+at sync. The reader checks the slot type and CRC before saving control, data
+headers and status. Protected blocks, unrecognised manufacturer extensions and unknown
+single-block services supply header fields only. A checked packet header
+alone gives no assurance about the following data blocks.
+
+The reader follows each slot and colour separately. A complete clear packet
+needs a message CRC, plus the serial and CRC of each confirmed block.
+The checked blocks stay in `blocks_hex`. Short data can carry text, binary
+data or a status code. The reader also recognises IPv4 endpoints, LRRP,
+UDT NMEA and single-block LIP positions. A missing or damaged block leaves
+the checked header. Tests generate all three coding rates and both delivery
+modes. A real replay checked Capacity Plus controls and ARS packets.
+The reader also handles selected Tier III and Connect Plus grants, registration,
+status, call alerts, radio checks, Hytera XPT activity and UDP text services.
+It keeps the network indices in compressed IP headers. Their local mappings
+are unknown. An address hash never identifies a radio.
+
+For embedded positions and talker aliases, include the preceding clear call
+link control in the cut. The reader validates four embedded signalling words,
+the product code and the link control sum. A gap or privacy indication stops
+assembly. Tests use generated calls. A slot or party absent from the signalling
+is null.
+
+An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
+or cut. It returns rows with offsets in seconds and separate CRC pass and
+failure totals. The decoder name and version travel with each row.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.
