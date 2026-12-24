@@ -779,3 +779,33 @@ def test_database_replaces_changed_input_only_after_success(tmp_path, monkeypatc
     assert len(attempts) == 4 and attempts[-1] != attempts[0]
     assert not values()
     assert cli.main(args) == 0 and len(attempts) == 4
+
+
+def test_dsd_frames_on_recording_clock(monkeypatch):
+    from airsweeper import listen_dmr
+    from airsweeper.listen.decoder import Call, _locate
+    from airsweeper.listen.positions import Fix
+    from airsweeper.listen.sync import Transmission
+
+    iq = np.ones(20 * RATE, np.complex64)
+    tx = Transmission(2 * RATE, 19 * RATE, 3 * RATE, "dmr")
+    header = {"type": "voice link header", "source": 1, "destination": 2}
+    point = {"latitude": 0.0, "longitude": 0.0}
+    rows = [(4, "RS", header), (4.36, "RS", header), (7, "CRC", point), (9, "CRC", point)]
+    monkeypatch.setattr(listen_dmr, "read", lambda data, rate: (rows, None))
+    calls, fixes = _locate(
+        tx,
+        iq,
+        [Call(None, tx.onset, 2, 1, "2", "1")],
+        [Fix("dmr-lrrp", 0, 0), Fix("dmr-lrrp", 1, 1)],
+    )
+    assert calls[0].sample == 6 * RATE and calls[0].basis == "link"
+    assert [tx.onset + v.sample for v in fixes[:2]] == [9 * RATE, 11 * RATE]
+    assert fixes[2].window == 16
+
+
+def test_carrier_before_m17():
+    burst = f.make_m17(np.random.default_rng(2), 3)
+    iq = np.r_[np.ones(4 * RATE, np.complex64), burst]
+    [tx] = transmissions(iq, "m17")
+    assert tx.onset == pytest.approx(4 * RATE, abs=RATE // 2)

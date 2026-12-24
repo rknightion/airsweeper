@@ -292,6 +292,9 @@ def crossing_pages(speed: int) -> IQ:
     burst = fm(wave, RATE)
     iq = np.zeros(63 * RATE, np.complex64)
     for second in (30, 60):
+        if not speed and second == 60:
+            # Same recipient and text, a different frame number 16 frames later.
+            burst = fm(_flex_frame(np.random.default_rng(11), 0x78F3, 1, 18), RATE)
         at = round((second - middle) * RATE)
         iq[at : at + len(burst)] = burst
     return iq

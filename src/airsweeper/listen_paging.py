@@ -91,9 +91,12 @@ def _resample(x, up_rate, down_rate):
     return signal.resample_poly(x, r.numerator, r.denominator)
 
 
-def _audio(part, chunk, rate):
+def _audio(part, chunk, rate, clock_map):
     """Correct the clock before sending audio to the fixed-rate pager demodulators."""
     pieces = []
+    fitted, real = clock_map
+    origin, source = fitted[-1], real[-1]
+    shift = 0
     last = 0
     for a, b in windows(chunk, rate, 100, rate / 3200):
         # Choose one clock by transition energy, without trying multiple decodes.
@@ -112,13 +115,18 @@ def _audio(part, chunk, rate):
         if abs(ratio - 1) >= 0.0001:
             pieces.append(part[last:a])
             pieces.append(np.interp(np.arange(0, b - a, 1 / ratio), np.arange(b - a), part[a:b]))
+            fitted.append(origin + (a + shift) / rate)
+            real.append(source + a / rate)
+            shift += len(pieces[-1]) - (b - a)
+            fitted.append(origin + (b + shift) / rate)
+            real.append(source + b / rate)
             last = b
     if pieces:
         part = np.concatenate([*pieces, part[last:]])
     return _resample(part, AUDIO_RATE, rate)
 
 
-def _segments(iq, fs):
+def _segments(iq, fs, clock_map):
     """Filter with a guard on either side. Retain silence and the phase step across joins."""
     rate = 50_000
     taps = signal.firwin(201, CHANNEL_HZ, fs=rate).astype(np.float32)
@@ -138,8 +146,12 @@ def _segments(iq, fs):
             continue
         chunk = x[:-1]
         power = (np.abs(chunk[: len(chunk) // step * step]) ** 2).reshape(-1, step).mean(1)
+        fitted_time, real_time = clock_map
+        origin = fitted_time[-1]
         if not power.size or not power.max():
             silence = np.zeros(round(len(part) * AUDIO_RATE / rate), "<i2")
+            fitted_time.append(origin + len(silence) / AUDIO_RATE)
+            real_time.append(pos / fs + len(part) / rate)
             yield silence, silence
             continue
         loud = power >= np.percentile(
@@ -151,7 +163,9 @@ def _segments(iq, fs):
         centered = part - offset
         audio = _resample(centered, AUDIO_RATE, rate)
         pcm = np.clip(audio / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
-        clocked = _audio(centered, chunk, rate)
+        clocked = _audio(centered, chunk, rate, clock_map)
+        fitted_time.append(origin + len(clocked) / AUDIO_RATE)
+        real_time.append(pos / fs + len(part) / rate)
         fitted = np.clip(clocked / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
         yield fitted, pcm
 
@@ -176,7 +190,7 @@ def _pager_window(speed):
     return taps
 
 
-def pager_words(pcm, emit, limit=None):
+def pager_words(pcm, emit, limit=None, anchors=None, base=0):
     """Require an exact sync and select the phase with most exact BCH + parity words per batch."""
     source = pcm.astype("f4")
     for speed in (512, 1200, 2400):
@@ -196,11 +210,18 @@ def pager_words(pcm, emit, limit=None):
                         w not in (0, 0xFFFFFFFF) and codeword(w >> 11) == w for w in map(int, words)
                     )
                     j = next((k for k in batches if abs(k - i) <= 1), i)
-                    batches[j] = max(batches.get(j, (0, 0)), (good, n - good))
-        for at, (good, bad) in batches.items():
+                    if j not in batches or good > batches[j][0]:
+                        batches[j] = good, n - good, words
+        for at, (good, bad, words) in batches.items():
             if limit is not None and at - 32 >= limit * speed:
                 continue
             emit(0, None, "words", valid=good, invalid=bad, speed=speed)
+            if anchors is not None:
+                for slot, w in enumerate(map(int, words)):
+                    if w >> 31 or w in (0, 0x7A89C197) or codeword(w >> 11) != w:
+                        continue
+                    address = (w >> 13) * 8 + slot // 2
+                    anchors[speed, address, w >> 11 & 3].append(base + (at + slot * 32) / speed)
 
 
 _FLEX = re.compile(
@@ -209,7 +230,59 @@ _FLEX = re.compile(
 _STATS = re.compile(r"^FLEX_NEXT\|(\d+)/\d+\|[^|]+\|BCH\|[^|]+\|0:(\d+)\|1:(\d+)\|2:(\d+)\|U:(\d+)")
 
 
-def _read(pcm, mode, stream=None):
+def _flex_times(pcm, limit):
+    """FLEX sync A and exact BCH frame information. Match by cycle and frame."""
+    samples = signal.resample_poly(pcm.astype("f4"), 6400, AUDIO_RATE)
+    bits = (ndimage.uniform_filter1d(samples, 4) > 0).astype("u1")
+    marker = np.unpackbits(np.frombuffer(bytes.fromhex("59395555"), "u1"))
+    seen = set()
+    for phase in range(4):
+        hard = bits[phase::4]
+        for inv in (0, 1):
+            for match in re.finditer((marker ^ inv).tobytes(), hard.tobytes()):
+                # After A come inverse mode (16), reversals (16), then FIW.
+                at = match.start()
+                start = match.end() + 32
+                if at >= limit * 1600 or start + 32 > len(hard):
+                    continue
+                word = int.from_bytes(np.packbits(hard[start : start + 32] ^ inv).tobytes())
+                if codeword(word >> 11) != word:
+                    continue
+                value = int(f"{word >> 11:021b}"[::-1], 2)
+                if sum(value >> k & 15 for k in range(0, 21, 4)) % 16 != 15:
+                    continue
+                key = (value >> 4 & 15, value >> 8 & 127)
+                if not any((key, at + d) in seen for d in (-1, 0, 1)):
+                    seen.add((key, at))
+                    yield key, at / 1600
+
+
+def _place(items, anchors, clock_map):
+    """Use only unambiguous matches. A FLEX phase can carry multiple pages."""
+    groups = defaultdict(list)
+    for item in items:
+        if "function" in item:
+            key = (item["speed"], item["address"], item["function"])
+        elif route := re.fullmatch(r"(\d+)\.(\d+)\..+", item.get("routing", "")):
+            key = (int(route[1]), int(route[2]))
+        else:
+            continue
+        groups[key].append(item)
+    for key, group in groups.items():
+        times = sorted(anchors.get(key, []))
+        if len(key) == 2:
+            # A single frame can contain all the pages. Identical counts
+            # cannot disambiguate a cycle/frame number after it wraps.
+            if len(times) != 1:
+                continue
+            times *= len(group)
+        if len(times) != len(group):
+            continue
+        for item, t in zip(group, times, strict=True):
+            item["at"] = float(np.interp(t, *clock_map)) if clock_map else t
+
+
+def _read(pcm, mode, stream=None, clock_map=None):
     pages = defaultdict(list)
     words = defaultdict(lambda: [0, 0])
 
@@ -217,11 +290,27 @@ def _read(pcm, mode, stream=None):
         words[speed][0] += valid
         words[speed][1] += invalid
 
+    anchors = defaultdict(list)
     if mode == "pocsag":
         # Look ahead through a complete 512 baud batch, counting syncs only in the core.
         step = CHUNK_SECONDS * AUDIO_RATE
         for start in range(0, len(pcm), step):
-            pager_words(pcm[start : start + step + 2 * AUDIO_RATE], count, CHUNK_SECONDS)
+            pager_words(
+                pcm[start : start + step + 2 * AUDIO_RATE],
+                count,
+                CHUNK_SECONDS,
+                anchors,
+                start / AUDIO_RATE,
+            )
+    else:
+        step = CHUNK_SECONDS * AUDIO_RATE
+        for start in range(0, len(pcm), step):
+            left = max(0, start - AUDIO_RATE // 10)
+            for key, t in _flex_times(
+                pcm[left : start + step + AUDIO_RATE], (start + step - left) / AUDIO_RATE
+            ):
+                if t * AUDIO_RATE >= start - left:
+                    anchors[key].append(t + left / AUDIO_RATE)
     if stream is not None:
         stream.seek(0)
         source = {"stdin": stream}
@@ -264,13 +353,16 @@ def _read(pcm, mode, stream=None):
             count(0, 0, "words", speed=baud, valid=exact + one + two, invalid=bad)
         elif m := _FLEX.match(line):
             pages[int(m[1])].append(page(line))
+    for items in pages.values():
+        _place(items, anchors, clock_map)
     return pages, words
 
 
 def _variants(iq, rate, mode):
+    clock_map = ([0.0], [0.0])
     if len(iq) <= rate * CHUNK_SECONDS:
-        for fitted, fixed in _segments(iq, rate):
-            yield _read(fitted, mode)
+        for fitted, fixed in _segments(iq, rate, clock_map):
+            yield _read(fitted, mode, clock_map=clock_map)
             if not np.array_equal(fitted, fixed):
                 yield _read(fixed, mode)
         return
@@ -282,7 +374,7 @@ def _variants(iq, rate, mode):
         for stream in streams:
             stream.write(pad)
         distinct = False
-        for fitted, fixed in _segments(iq, rate):
+        for fitted, fixed in _segments(iq, rate, clock_map):
             distinct |= not np.array_equal(fitted, fixed)
             fitted_file.write(fitted)
             fixed_file.write(fixed)
@@ -292,11 +384,11 @@ def _variants(iq, rate, mode):
                 stream.write(pad)
                 stream.flush()
                 pcm = np.memmap(stream, dtype="<i2", mode="r", offset=len(pad), shape=(count,))
-                yield _read(pcm, mode, stream)
+                yield _read(pcm, mode, stream, clock_map if stream is fitted_file else None)
 
 
 def read(iq, rate, mode):
-    """One time window for the contiguous input. multimon-ng gives no sample offsets."""
+    """Locate addresses and frame markers independently of decoder output buffering."""
     if mode not in MODES or rate <= 0:
         raise ValueError("expected paging mode and positive sample rate")
     rows = []
@@ -311,5 +403,22 @@ def read(iq, rate, mode):
         # Never validate a page with the other clock's word count.
         eligible = [a[speed] for a, counts in variants if counts[speed][0] >= 3]
         for item in max(eligible, key=len, default=[]):
-            rows.append((0.0, "multimon-ng BCH", dict(item, time_window_s=len(iq) / rate)))
+            at = item.pop("at", None)
+            if at is None or not 0 <= at < len(iq) / rate:
+                rows.append(
+                    (
+                        0.0,
+                        "multimon-ng BCH",
+                        dict(item, time_window_s=len(iq) / rate, time_basis="range"),
+                    )
+                )
+            else:
+                basis = "address" if mode == "pocsag" else "frame"
+                rows.append(
+                    (
+                        at,
+                        "multimon-ng BCH",
+                        dict(item, time_window_s=min(1.0, len(iq) / rate - at), time_basis=basis),
+                    )
+                )
     return rows, (good, bad)

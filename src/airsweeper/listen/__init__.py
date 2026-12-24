@@ -37,6 +37,8 @@ from airsweeper.storage import Folder
 FIELDS = (
     "utc",
     "onset_utc",
+    "time_basis",
+    "time_window_s",
     "mhz",
     "mode",
     "status",
@@ -500,6 +502,11 @@ def decode_channel(
                 "utc": when.isoformat(),
                 "frequency_hz": hz,
                 "format": fix.protocol,
+                **(
+                    {"time_basis": "range", "time_window_s": fix.window}
+                    if fix.window is not None
+                    else {}
+                ),
                 "latitude": fix.latitude,
                 "longitude": fix.longitude,
             }
@@ -588,6 +595,13 @@ def decode_channel(
                         details.update(
                             level_db=round(10 * np.log10(max(power, 1e-15)), 2),
                             sample_offset=cut.first + round(call.sample * cut.rate / fs),
+                        )
+                    else:
+                        details.update(
+                            time_basis=call.basis,
+                            time_window_s=(tx.stop - tx.onset) / fs
+                            if call.basis == "elapsed"
+                            else None,
                         )
                     calls.append(
                         {
@@ -699,7 +713,11 @@ def _publish(work: Path, out: Path, batches: dict[str, Batch]) -> None:
         {
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [fix["longitude"], fix["latitude"]]},
-            "properties": {k: fix[k] for k in ("utc", "frequency_hz", "format")},
+            "properties": {
+                k: fix[k]
+                for k in ("utc", "frequency_hz", "format", "time_basis", "time_window_s")
+                if k in fix
+            },
         }
         for fix in positions
     ]

@@ -1,12 +1,13 @@
-"""Explicit LoRa headers only. A radio preset does not identify an application."""
+"""Explicit LoRa headers and CRC-checked frames. A radio preset does not identify an application."""
 
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper import lora_body
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 1
+VERSION = 2
 MODES = ("lora", "meshtastic", "meshcore")
 
 
@@ -38,10 +39,10 @@ def read(iq, rate, mode):
                 for samples in (part, part.conj()):
                     hit = lora._preamble(samples, bw, sf)
                     if hit and hit.header:
-                        options.append(hit)
+                        options.append((hit, samples is not part))
         if not options:
             continue
-        best = max(options, key=lambda h: h.share)
+        best, inverted = max(options, key=lambda pair: pair[0].share)
         bw, sf = best.bandwidth_hz, best.factor
         profile = "lora"
         if best.sync == lora.MESHTASTIC_SYNC and (bw, sf) in lora.MESHTASTIC_PRESETS:
@@ -52,11 +53,17 @@ def read(iq, rate, mode):
             continue
         assert best.header is not None
         length, code, flag = best.header
+        chips = signal.resample_poly(
+            iq[a : min(len(iq), b + round(rate / bw * 4))], 2 * bw, rate
+        ).astype(np.complex64)
+        body = lora_body.payload(chips.conj() if inverted else chips, best)
+        info = lora_body.public(body, best.sync) if body is not None else {}
         yield (
             float(a / rate),
-            "LoRa explicit header parity only",
+            "LoRa PHY CRC-16" if body is not None else "LoRa explicit header parity only",
             {
-                "type": "PHY header",
+                "type": "PHY frame" if body is not None else "PHY header",
+                **info,
                 "profile_hint": profile,
                 "bandwidth_hz": bw,
                 "factor": sf,
@@ -64,7 +71,7 @@ def read(iq, rate, mode):
                 "coding_rate": f"4/{4 + code}",
                 "payload_bytes": length,
                 "payload_crc_present": flag,
-                "payload_checked": False,
+                "payload_checked": body is not None,
                 "symbol_rate": bw / (1 << sf),
             },
         )
