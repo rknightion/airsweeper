@@ -1528,10 +1528,11 @@ def _check_picture(tmp_path: Path, profile: str, rate: int, checked: bool) -> No
     from airsweeper.harvest import EXTRA, decode, parse, store
 
     name = "listen-" + profile
+    hz = 437000000 if checked else 144500000
     blob = b"P6\n1 1\n255\n" + bytes(3)
     digest = hashlib.sha256(blob).hexdigest()
     filename = digest + ".ppm"
-    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=1000000)
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=hz - 31000, rate_hz=1000000)
     reader.close()
     path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
 
@@ -1559,9 +1560,9 @@ def _check_picture(tmp_path: Path, profile: str, rate: int, checked: bool) -> No
     ):
         for protected in (False, True):
             dest = tmp_path / str(protected)
-            requested = [f"{ACTIVE}:{150000 if checked else 15000}:{name}"]
+            requested = [f"{hz}:{150000 if checked else 15000}:{name}:detector"]
             if protected:
-                requested.append(f"{ACTIVE}:18000:metadata-wfm")
+                requested.append(f"{hz}:18000:metadata-wfm")
             with store.connect(dest, {}) as (db, ident):
                 work = store.claim(db, path, parse(requested), 0, False, False, dest, True, False)
                 assert work
@@ -1590,6 +1591,7 @@ def test_frame_end_owns_crossing_packet_and_replay(tmp_path: Path) -> None:
     from airsweeper.synth.scene import write_scene
 
     rate = 12000
+    CENTRE = 144800000
     write_scene(tmp_path, "frames", np.zeros(138 * rate, "complex64"), CENTRE, rate)
     source = tmp_path / "frames.sigmf-meta"
     name = "listen-packet-300"
@@ -1619,7 +1621,7 @@ def test_frame_end_owns_crossing_packet_and_replay(tmp_path: Path) -> None:
         patch.object(decode.events, "voice", side_effect=receiver),
         store.connect(tmp_path, {}) as (db, ident),
     ):
-        requests = parse([f"{CENTRE}:8000:{name}"])
+        requests = parse([f"{CENTRE}:8000:{name}:detector"])
         job = store.claim(db, source, requests, 0, False, True, tmp_path, True, False)
         assert job
         output = decode.scan(job, None)

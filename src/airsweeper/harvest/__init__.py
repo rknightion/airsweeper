@@ -15,7 +15,7 @@ from pathlib import Path
 from airsweeper import telemetry
 from airsweeper.sigmf import RecordingError
 
-from . import amateur, store
+from . import amateur, amateur_policy, store
 from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
 from .stream import Tuning
 
@@ -25,7 +25,7 @@ def parse(channels: Sequence[str]) -> tuple[Request, ...]:
     plan = []
     for text in channels:
         try:
-            centre, width, name = text.split(":")
+            centre, width, name, *why = text.split(":")
             tune = Tuning(int(centre), int(width))
         except ValueError as exc:
             raise ValueError("expected HZ:WIDTH:DETECTOR") from exc
@@ -38,7 +38,11 @@ def parse(channels: Sequence[str]) -> tuple[Request, ...]:
             raise ValueError("word counts require a narrow channel up to 25000 Hz")
         if name.startswith("listen-") and name[7:] in amateur.FUTURE and tune.width > 25000:
             raise ValueError("long slots require a narrow channel up to 25000 Hz")
-        plan.append(Request(tune, name, reader_version(name)))
+        is_amateur = name.startswith("listen-") and name[7:] in amateur.AMATEUR
+        if why and (not is_amateur or len(why) != 1 or why[0] not in amateur_policy.REASONS):
+            raise ValueError("expected an amateur admission reason")
+        reason = why[0] if why else "band-plan" if is_amateur else None
+        plan.append(Request(tune, name, reader_version(name), reason))
     requests = tuple(dict.fromkeys(plan))
     if len({(r.tuning.centre, r.decoder) for r in requests}) != len(requests):
         raise ValueError("use one width per frequency and decoder")

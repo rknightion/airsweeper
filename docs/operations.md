@@ -103,8 +103,9 @@ than the overlap can be missed. The default keeps summaries only.
 
 ### Reader selection
 
-The command requires an explicit channel plan. It runs every requested
-reader on every covered window unless you opt into the gate. It adds no
+The command requires an explicit channel plan. It runs the requested
+readers on covered windows, subject to service restrictions, amateur
+admission and the optional signal gate. It adds no
 readers by default. A frequency alone cannot distinguish a voice call,
 a control channel and a packet burst. Repeat `--channel` to request all
 applicable readers in the same pass. A voice reader alone can miss data.
@@ -131,6 +132,28 @@ readers. The harvest excludes broadcast FM audio by design. Use
 ### Amateur slots and pictures
 
 With the amateur listen family installed, prefix its mode with `listen-`.
+For example, use `--retain --channel 145662500:15000:listen-cw-fm`. The
+default reason is `band-plan`. It selects only listed mode and frequency
+pairs. You can add a fourth field to the channel option for amateur modes.
+For example, `144144000:15000:listen-psk63:rsid` means an independent
+Reed-Solomon identifier has already identified PSK63 on that channel.
+
+Use `detector` only for an independent detection of that mode on the
+requested channel, or `checked-frame` for a previous checked message in
+a checked mode. These are assertions from the channel planner. Use
+`manual` for a targeted trial inside a supported amateur band. Neither
+manual selection nor a band-plan entry suffices for fldigi text. Only
+`detector` or `rsid` can enable it. The native Morse reader looks for
+keying first. RTTY and PSK31 require their own framing or phase evidence.
+The harvest rejects unchecked text if the reader also produces text from
+a frequency-shifted copy. It never stores the control output.
+
+The work settings and accepted events include `admission_reason`.
+The `amateur_rejections` table records counts by channel, reader, minute,
+source, reason and refusal. A rejected interval has state `rejected`.
+An `empty` interval ran the reader without a result. A rejected attempt
+cannot erase an earlier accepted message.
+
 Use the USB dial frequency for WSJT-X modes. A channel of up to 25 kHz
 can read complete UTC slots across decoder boundaries. SSTV takes up to
 296 seconds of following samples to finish a picture whose header starts

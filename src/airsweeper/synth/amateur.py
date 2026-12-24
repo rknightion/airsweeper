@@ -339,3 +339,9 @@ def datv_tables():
     pat = bytes.fromhex("474000120000b00d0001c100000001f0002ab104b2").ljust(188, b"\xff")
     pmt = bytes.fromhex("475000120002b0120001c10000e100f00002e100f0009e8b23d1").ljust(188, b"\xff")
     return pat, pmt
+
+
+def filtered_noise(seed: int, seconds: int):
+    """A narrow 1100 Hz low-pass interferer with no modulation or text."""
+    x = np.random.default_rng(seed).standard_normal(96000 * seconds, dtype="f4").view("c8")
+    return signal.sosfilt(signal.butter(6, 1100, fs=48000, output="sos"), x).astype("c8")

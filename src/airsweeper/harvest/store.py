@@ -46,6 +46,11 @@ create table if not exists interval_work(
  primary key(path,hz,width,first,decoder,version,build)
 ) without rowid;
 create table if not exists replay_times(decoder text,build text,seconds real,wall real);
+create table if not exists amateur_rejections(
+ path text,hz integer,width integer,decoder text,minute integer,from_cache integer,
+ reason text,refusal text,attempts integer,
+ primary key(path,hz,width,decoder,minute,from_cache,refusal)
+) without rowid;
 create table if not exists packet_checks(
  path text,hz integer,width integer,decoder text,minute integer,from_cache integer,
  passed integer,failed integer,frames integer,
@@ -154,7 +159,8 @@ def cached(
         if (
             not repeat
             and prior
-            and tuple(prior) == (request.version, fingerprint(items, request.decoder))
+            and tuple(prior)
+            == (request.version, fingerprint(items, request.decoder, request.reason))
         ):
             continue
         for record, item in zip(records, items, strict=True):
@@ -180,10 +186,13 @@ def cached(
     )
 
 
-def fingerprint(cuts: list[dict], name: str) -> str:
+def fingerprint(cuts: list[dict], name: str, reason: str | None = None) -> str:
     import hashlib
 
-    return hashlib.sha256(json.dumps([build(name), cuts], sort_keys=True).encode()).hexdigest()
+    fields = [build(name), cuts]
+    if reason:
+        fields.append(reason)
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 def key(path: Path, request: Request) -> tuple[str, int, int, str]:
@@ -247,7 +256,13 @@ def claim(
             if not request.tuning.covered(meta):
                 continue
             identity = key(path, request)
-            settings = json.dumps({**source, "build": build(request.decoder)})
+            settings = json.dumps(
+                {
+                    **source,
+                    "build": build(request.decoder),
+                    **({"admission_reason": request.reason} if request.reason else {}),
+                }
+            )
             prior = db.execute(
                 "select version,settings,state from work where path=? and hz=? and width=? and decoder=?",
                 identity,
@@ -283,9 +298,12 @@ def claim(
 
 def ranges(cuts: list[dict], rate: int) -> list[tuple[int, int]]:
     """Replace overlapping saved windows once and leave unsearched gaps alone."""
+    return _merged([(round(c["start"] * rate), round(c["stop"] * rate)) for c in cuts])
+
+
+def _merged(bounds: list[tuple[int, int]]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    for cut in cuts:
-        start, stop = round(cut["start"] * rate), round(cut["stop"] * rate)
+    for start, stop in sorted(bounds):
         if spans and start <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(stop, spans[-1][1]))
         else:
@@ -329,6 +347,7 @@ def finish(
                     "interval_work",
                     "replays",
                     "packet_checks",
+                    "amateur_rejections",
                     "metadata_only",
                 ):
                     db.execute(f"delete from {table} where path=?", (path,))
@@ -347,6 +366,27 @@ def finish(
         for request in work.requests:
             identity = key(work.path, request)
             error = errors.get(request)
+            if not error and request.reason:
+                if not work.saved:
+                    db.execute(
+                        "delete from amateur_rejections where path=? and hz=? and width=? and decoder=?",
+                        identity,
+                    )
+                for (r, minute), value in rows.items():
+                    if r != request:
+                        continue
+                    if work.saved:
+                        db.execute(
+                            "delete from amateur_rejections where path=? and hz=? and width=? and decoder=? and minute=? and from_cache=1",
+                            (*identity, minute),
+                        )
+                    db.executemany(
+                        "insert into amateur_rejections values(?,?,?,?,?,?,?,?,?)",
+                        [
+                            (*identity, minute, bool(work.saved), request.reason, why, count)
+                            for why, count in value.rejections.items()
+                        ],
+                    )
             if not error and work.retain:
                 events = [
                     event
@@ -356,6 +396,17 @@ def finish(
                 ]
                 cuts = [c for c in work.saved if (c["hz"], c["width"]) == identity[1:3]]
                 bounds = ranges(cuts, m.rate_hz) if work.saved else [(0, 2**63 - 1)]
+                if request.reason:
+                    # A policy refusal says nothing about a previous accepted read.
+                    bounds = _merged(
+                        [
+                            (a, b)
+                            for (r, _), v in rows.items()
+                            if r == request
+                            for a, b, _, state in v.attempts
+                            if state in {"found", "empty"}
+                        ]
+                    )
                 written = 0
                 for start, stop in bounds:
                     selected = [
@@ -401,7 +452,11 @@ def finish(
                 if work.saved:
                     db.execute(
                         "insert or replace into replays values(?,?,?,?,?,?)",
-                        (*identity, request.version, fingerprint(cuts, request.decoder)),
+                        (
+                            *identity,
+                            request.version,
+                            fingerprint(cuts, request.decoder, request.reason),
+                        ),
                     )
                 else:
                     for (r, _), value in rows.items():
