@@ -666,8 +666,19 @@ For managed runs, the pinned worker count remains the ceiling.
 `service.control` accepts an optional `worker_limit` on start or
 resume. Pause before changing the limit on a live run. When it thaws,
 active recordings finish normally and new work waits for a free slot
-below the limit. A lower limit persists across stop and resume. Changes
-to the pinned code, command or settings still require a fresh run.
+below the limit. A lower limit persists across stop and resume. Ordinary
+resume checks the pinned code, command and settings.
+
+To change a reader during a managed harvest, stop the unit and keep
+both releases. Call the new package's `service.upgrade` with its launch
+arguments and the previous package directory, command, source list and
+`decode.build` values for the readers already in the database. The plan,
+tools and settings must match. Approval records the change in the launch
+manifest and leaves the service stopped. Resume with the new command.
+Completed inputs stay in place. Open inputs start again with a separate
+checkpoint directory. Join the `run` column of messages, calls and
+observations to `harvest_releases.run` for their launch pin. The rows
+also keep their individual reader builds.
 
 Each harvest worker has its own result pipe and reports completed windows
 on a shared monotonic clock. This lets the parent stop a stalled worker

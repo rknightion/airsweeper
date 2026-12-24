@@ -6,22 +6,91 @@ import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .progress import read, write
 
 
-def identity(command, settings, sources):
+def identity(command, settings, sources, *, package=None):
     digest = hashlib.sha256(json.dumps([command, settings], sort_keys=True).encode())
-    package = Path(__file__).resolve().parent.parent
+    package = package or Path(__file__).resolve().parent.parent
     for path in sorted([*package.rglob("*.py"), *sources]):
         digest.update(
             os.fsencode(path.relative_to(package) if path.is_relative_to(package) else path)
         )
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
+
+
+def upgrade(
+    folder,
+    unit,
+    command,
+    settings,
+    sources,
+    *,
+    previous_package,
+    previous_builds,
+    previous_command=None,
+    previous_sources=None,
+):
+    """Explicitly approve a replacement while stopped. This never starts a unit."""
+    from . import store
+
+    manifest = folder / "launch.json"
+    path = folder / "harvest.db"
+    with (
+        (folder / "control.lock").open("a") as control_lock,
+        (folder / "harvest.lock").open("a") as writer_lock,
+    ):
+        for lock in (control_lock, writer_lock):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = system("show", unit, "-p", "ActiveState")
+        if (
+            "ActiveState=inactive" not in state.splitlines()
+            or read(folder / "progress.json").get("state") != "stopped"
+        ):
+            raise ValueError("upgrade requires a stopped service")
+        launch = read(manifest)
+        old_sources = sources if previous_sources is None else previous_sources
+        prior = identity(
+            previous_command or command, settings, old_sources, package=previous_package
+        )
+        if launch.get("sha256") != prior:
+            raise ValueError("previous launch does not match")
+
+        def assets(paths):
+            return sorted(
+                (p.name, hashlib.sha256(p.read_bytes()).digest())
+                for p in paths
+                if p.suffix != ".py"
+            )
+
+        if assets(old_sources) != assets(sources):
+            raise ValueError("input plan or external tools changed")
+        current = identity(command, settings, sources)
+        if current == prior:
+            raise ValueError("no change to the pinned reader")
+        history = launch.get("history", [])
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            last = db.execute("select max(id) from runs").fetchone()[0]
+            names = {r[0] for r in db.execute("select distinct decoder from work")}
+        if not last or not names or not names <= previous_builds.keys():
+            raise ValueError("missing previous reader builds")
+        history.append(
+            {
+                "pin": prior,
+                "through": last,
+                "builds": {name: previous_builds[name] for name in names},
+            }
+        )
+        store.compatible(path, names, history, previous_only=True)
+        write(manifest, {"sha256": current, "history": history})
+        return current
 
 
 def system(*args, timeout=60):
@@ -118,7 +187,10 @@ def control(
                     write(clock, snapshot)
                     system("thaw", unit)
                 return {**state, "state": "running"}
-            write(manifest, {"sha256": pin})
+            if not manifest.exists():
+                write(manifest, {"sha256": pin})
+            if read(manifest).get("history"):
+                env = {**(env or {}), "AIRSWEEPER_HARVEST_PIN": pin}
             # Keep a lowered limit over a stop, but reset the monotonic clock.
             fresh = {"offset": 0}
             if "worker_limit" in snapshot:

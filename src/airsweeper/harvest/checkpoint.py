@@ -20,7 +20,10 @@ _current: ContextVar[tuple[sqlite3.Connection, Path] | None] = ContextVar(
 
 
 def path(work):
-    return work.folder / ".unfinished" / hashlib.sha256(os.fsencode(work.path)).hexdigest()
+    root = work.folder / ".unfinished"
+    if pin := os.environ.get("AIRSWEEPER_HARVEST_PIN"):
+        root = root / hashlib.sha256(pin.encode()).hexdigest()
+    return root / hashlib.sha256(os.fsencode(work.path)).hexdigest()
 
 
 def discard(work):
@@ -37,6 +40,10 @@ def staging(work):
     from .decode import build
 
     root = path(work)
+    base = work.folder / ".unfinished"
+    base.mkdir(mode=0o700, exist_ok=True)
+    if base.is_symlink():
+        raise ValueError("unexpected checkpoint link")
     root.parent.mkdir(mode=0o700, exist_ok=True)
     root.mkdir(mode=0o700, exist_ok=True)
     if root.is_symlink() or root.parent.is_symlink():
