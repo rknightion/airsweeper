@@ -1,0 +1,9 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[cc-50000]
+experimental = false
+weak = false
+floor = 0.48
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

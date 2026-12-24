@@ -56,6 +56,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Broadcast FM with RDS | misses some | synthetic recordings | - | A radio station on FM that also sends its name and other data to the radio. |
 | Broadcast FM | good | real and synthetic recordings | - | A radio station on FM, in mono or stereo. |
 
+## cc50
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| CC1101-style packet at 50000 baud | good | synthetic recordings | - | Two coherent tones, alternating training, repeated sync, PN9 whitening and CRC-16/CMS. The sync and payload are discarded. |
+
 ## cellular
 
 | Type | Status | Tested against | Also checked with | What it is |
