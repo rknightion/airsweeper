@@ -1,0 +1,17 @@
+[il2p]
+label = "IL2P"
+parent = "amateur"
+kind = "signal"
+told_by = "marker"
+description = "Packet radio with independently protected header and payload blocks."
+widths_hz = [3500, 50000]
+waveform = ["constant_envelope"]
+
+[fx25]
+label = "FX.25"
+parent = "amateur"
+kind = "signal"
+told_by = "marker"
+description = "An AX.25 frame inside a Reed-Solomon codeword. Both checks must pass."
+widths_hz = [3500, 50000]
+waveform = ["constant_envelope"]

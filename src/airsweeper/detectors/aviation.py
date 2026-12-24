@@ -19,6 +19,7 @@ from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.detectors.reed_solomon import ReedSolomon
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
 from airsweeper.survey import Survey
 
@@ -193,90 +194,7 @@ def _acars_text(base: Complex, place: int, phase: float, known: int) -> str | No
 # Reed-Solomon code of VDL Mode 2 and UAT ----------------------------------------------------------
 
 
-def _field() -> tuple[list[int], list[int]]:
-    exp, log = [1] * 512, [0] * 256
-    for power in range(1, 512):
-        value = exp[power - 1] << 1
-        exp[power] = value ^ 0x187 if value & 0x100 else value
-    for power in range(255):
-        log[exp[power]] = power
-    return exp, log
-
-
-_EXP, _LOG = _field()
-_FIRST_ROOT = 120
-
-
-def _mul(a: int, b: int) -> int:
-    return _EXP[_LOG[a] + _LOG[b]] if a and b else 0
-
-
-def _at(poly: list[int], power: int) -> int:
-    """The value of a polynomial, lowest term first, at a power of the field's generator."""
-    total = 0
-    for i, c in enumerate(poly):
-        if c:
-            total ^= _EXP[(_LOG[c] + i * power) % 255]
-    return total
-
-
-def rs_correct(block: bytes, checks: int, lost: tuple[int, ...] = ()) -> bytes | None:
-    """The block with its errors put right, or None. lost lists places known to be wrong."""
-    word = list(block)
-    size = len(word)
-
-    def syndromes() -> list[int]:
-        backwards = word[::-1]
-        return [_at(backwards, _FIRST_ROOT + i) for i in range(checks)]
-
-    found = syndromes()
-    if not any(found):
-        return bytes(word)
-    locator = [1]
-    for place in lost:
-        root = _EXP[size - 1 - place]
-        locator = [a ^ _mul(root, b) for a, b in zip([*locator, 0], [0, *locator], strict=True)]
-    before, length = list(locator), len(lost)
-    for step in range(len(lost), checks):  # Berlekamp and Massey, started from the lost places
-        gap = 0
-        for i, c in enumerate(locator):
-            if i <= step:
-                gap ^= _mul(c, found[step - i])
-        before = [0, *before]
-        if not gap:
-            continue
-        wide = max(len(locator), len(before))
-        old = locator + [0] * (wide - len(locator))
-        new = [
-            a ^ _mul(gap, b) for a, b in zip(old, before + [0] * (wide - len(before)), strict=True)
-        ]
-        if 2 * length <= step + len(lost):
-            length = step + 1 + len(lost) - length
-            inverse = _EXP[255 - _LOG[gap]]
-            before = [_mul(inverse, c) for c in locator]
-        locator = new
-    while len(locator) > 1 and not locator[-1]:
-        locator.pop()
-    errors = len(locator) - 1
-    if 2 * errors - len(lost) > checks:
-        return None
-    places = [p for p in range(size) if not _at(locator, 255 - (size - 1 - p))]
-    if len(places) != errors:
-        return None
-    value = [0] * checks
-    for i, a in enumerate(found):
-        for j, b in enumerate(locator):
-            if i + j < checks:
-                value[i + j] ^= _mul(a, b)
-    slope = [c if i % 2 == 0 else 0 for i, c in enumerate(locator[1:])]
-    for place in places:
-        power = size - 1 - place
-        below = _at(slope, 255 - power)
-        if not below:
-            return None
-        above = _mul(_at(value, 255 - power), _EXP[(power * (1 - _FIRST_ROOT)) % 255])
-        word[place] ^= _mul(above, _EXP[255 - _LOG[below]])
-    return None if any(syndromes()) else bytes(word)
+rs_correct = ReedSolomon(0x187, 120).correct
 
 
 # VDL Mode 2 ---------------------------------------------------------------------------------------
