@@ -18,9 +18,9 @@ from typing import LiteralString
 from airsweeper import listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
-from . import Incomplete, amateur, parse, slices, store
+from . import Incomplete, parse, slices, store
 from .calls import MAX_SAMPLES, RATE
-from .decode import Work, build, scan
+from .decode import Work, build, reader_context, scan
 
 
 def where(args: argparse.Namespace) -> tuple[LiteralString, list]:
@@ -216,18 +216,12 @@ def history(
     work: Work, db: sqlite3.Connection, args: argparse.Namespace, plan: Plan
 ) -> Work | None:
     """Load contiguous context once. Only the requested windows may be replaced."""
-    if args.reader.startswith("listen-") and args.reader[7:] in amateur.FUTURE:
-        return following(work, db, args, plan, amateur.FUTURE[args.reader[7:]])
-    packet = args.reader.removeprefix("listen-")
-    if packet in amateur.HISTORY:
-        seconds = amateur.HISTORY[packet]
-    elif args.reader in ("packet-dme", "packet-nav-ident"):
-        module = import_module("airsweeper.listen_" + args.reader[7:].replace("-", "_"))
-        seconds = getattr(module, "HISTORY_SECONDS", 0)
-    else:
-        return work
+    ctx = reader_context(args.reader)
+    seconds = ctx.before
+    # A replay follows the owned call up to the part limit.
+    ahead = MAX_SAMPLES / RATE if ctx.adjacent else ctx.ahead
     if not seconds:
-        return work
+        return following(work, db, args, plan, ahead) if ahead else work
     rate = work.meta.rate_hz
     path = str(work.path)
     targets = {round(c["start"] * rate): c for c in work.saved}
@@ -258,11 +252,7 @@ def history(
             cuts[offset] = previous
             start = offset
     expanded = replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
-    if packet in amateur.HISTORY:
-        return following(
-            expanded, db, args, plan, MAX_SAMPLES / RATE if packet in amateur.CALLS else 1
-        )
-    return expanded
+    return following(expanded, db, args, plan, ahead) if ahead else expanded
 
 
 def select(
@@ -442,7 +432,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                         raise Incomplete
                     job.phase("write")
                     writing = time.monotonic()
-                    if args.reader.removeprefix("listen-") in amateur.HISTORY:
+                    if reader_context(args.reader).owns_overlap:
                         # Replace only the owned time range. The bank overlap
                         # can contain a frame from an earlier completed cut.
                         previous = {

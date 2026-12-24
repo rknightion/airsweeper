@@ -9,6 +9,7 @@ import pytest
 from scipy import signal
 
 from airsweeper import cli
+from airsweeper.listen_devices import DEVICES, packets
 from airsweeper.synth import lora, srd, telemetry
 from airsweeper.synth.scene import write_scene
 
@@ -222,8 +223,6 @@ def test_coherent_and_observations(tmp_path, mode):
 
 @pytest.mark.parametrize("continuous", [True, False])
 def test_packets_after_survey_limit(continuous):
-    from airsweeper.listen_devices import packets
-
     rate = 240000
     frame = srd.e9ca(np.random.default_rng(11))
     iq = np.zeros(2 * rate, "c8")
@@ -237,7 +236,7 @@ def test_packets_after_survey_limit(continuous):
     assert times == pytest.approx([0.6, 0.99, 1.35], abs=0.0003)
 
 
-@pytest.mark.parametrize("mode", ["sensor-rtl433", "pocsag"])
+@pytest.mark.parametrize("mode", ["sensor-rtl433", "flex"])
 @pytest.mark.parametrize("timeout", [True, False])
 def test_external_retry(tmp_path, monkeypatch, mode, timeout):
     import subprocess
@@ -255,8 +254,8 @@ def test_external_retry(tmp_path, monkeypatch, mode, timeout):
         return subprocess.CompletedProcess(cmd, 0, b"")
 
     monkeypatch.setattr(subprocess, "run", external)
-    if mode == "pocsag":
-        iq, rate = paging.make_pocsag(np.random.default_rng(1), 6), 48000
+    if mode == "flex":
+        iq, rate = paging.make_flex(np.random.default_rng(1), 6), 48000
     else:
         iq, rate = np.ones(100000, "c8"), 1000000
     for i in range(2):
@@ -297,7 +296,6 @@ def test_external_retry(tmp_path, monkeypatch, mode, timeout):
 @pytest.mark.parametrize("shift", [0, 1, 7])
 def test_wmbus_clock_after_channel_bank(tmp_path, shift):
     from airsweeper.listen import bank, recordings
-    from airsweeper.listen_devices import packets
     from airsweeper.storage import Folder
 
     iq, rate = generated("wmbus")
@@ -314,7 +312,6 @@ def test_wmbus_clock_after_channel_bank(tmp_path, shift):
 @pytest.mark.parametrize("variant", ["T", "C", "S"])
 @pytest.mark.parametrize("clock", [495000, 500000, 505000])
 def test_wmbus_repeats_with_clock_error(variant, clock):
-    from airsweeper.listen_devices import packets
     from airsweeper.synth.scene import resample
 
     baud, sps = (32768, 24) if variant == "S" else (100000, 8)
@@ -324,3 +321,97 @@ def test_wmbus_repeats_with_clock_error(variant, clock):
     first, second = rows
     assert second[0] - first[0] == pytest.approx(len(iq) / 500000, abs=2 / baud)
     assert all(row[2]["variant"] == variant and row[2]["complete"] for row in rows)
+
+
+def window_probe(mode):
+    from airsweeper.synth import cc50, pulses, sensors
+
+    rng = np.random.default_rng(7)
+    if mode == "cc-50000":
+        g = cc50.GENERATORS[0]
+        return g.make(rng, 1.0), int(g.rate_hz)
+    if mode == "repeated-ppm":
+        return pulses.ppm(rng, 36, 3)
+    if mode == "fsk-30000":
+        return pulses.fsk(rng, 25)
+    if mode == "tyre-rtl433":
+        return generated("toyota-tpms")
+    if mode == "sensor-rtl433":
+        return np.pad(sensors.weather(rng), 10000), sensors.RATE
+    if mode == "eurochron":
+        # Repetition alone cannot certify data. This is an unrelated OOK train.
+        return pulses.ppm(rng, 36, 3)
+    if mode == "meshcore":
+        return np.pad(lora.packet(list(range(20)), 8, 62500, 18), 5000), 125000
+    return generated("lora" if mode == "meshtastic" else mode)
+
+
+# The amateur modems bypass the device window loop in listen_devices.packets.
+@pytest.mark.parametrize(
+    "mode", sorted(m for m, (family, _) in DEVICES.items() if family != "amateur")
+)
+def test_packet_windows(mode):
+    """Same checked identities, including repeats, after moving the file boundary."""
+    import shutil
+    from collections import Counter
+
+    from scipy.signal import resample_poly
+
+    if mode in {
+        "eurochron",
+        "sensor-rtl433",
+        "toyota-tpms",
+        "tyre-rtl433",
+        "x3d",
+    } and not shutil.which("rtl_433"):
+        pytest.skip("requires rtl_433")
+    samples, rate = window_probe(mode)
+    target = DEVICES[mode][1]
+    iq = resample_poly(np.asarray(samples, "c8"), target, rate)
+    # A small background makes the burst boundaries independent of exact zeros.
+    if mode in {"toyota-tpms", "x3d", "sensor-rtl433"}:
+        rng = np.random.default_rng(19)
+        iq += 0.001 * (rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq)))
+
+    def checked(y):
+        result = Counter()
+        for _, check, d, *_ in packets(y, target, mode):
+            if not check:
+                assert d["certainty"] == "measured"
+                result[("measured", d.get("modulation"))] += 1
+                continue
+            identity = d.get("frame_hex") or json.dumps(
+                {
+                    k: v
+                    for k, v in d.items()
+                    if k not in ("symbol_rate", "offset_hz", "snr_db", "level_db")
+                },
+                sort_keys=True,
+            )
+            result[check, identity] += 1
+        return result
+
+    expected = checked(iq)
+    if mode == "eurochron":
+        assert not expected
+    else:
+        assert expected
+    third = len(iq) // 3
+    for lead, tail in [(third, 0), (0, third), (7, 1)]:
+        assert checked(np.pad(iq, (lead, tail))) == expected
+
+
+def test_weak_transmissions_beside_a_louder_key_up():
+    from scipy.signal import resample_poly
+
+    rate = DEVICES["e9ca"][1]
+    rng = np.random.default_rng(342)
+    frame = resample_poly(srd.e9ca(rng), rate, 240000)
+    iq = (0.001 * (rng.normal(size=rate) + 1j * rng.normal(size=rate))).astype("c8")
+    for start in [rate // 5, rate * 4 // 5]:
+        iq[start : start + len(frame)] += frame * 0.05
+    iq[rate // 2 : rate // 2 + rate // 20] += 1
+    for shift in [0, rate // 3, 7]:
+        rows = list(packets(np.pad(iq, (shift, 0)), rate, "e9ca"))
+        assert [t - shift / rate for t, *_ in rows] == pytest.approx([0.2, 0.8], abs=0.001)
+        assert rows[0][2]["frame_hex"] == rows[1][2]["frame_hex"]

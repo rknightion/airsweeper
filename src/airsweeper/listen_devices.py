@@ -141,8 +141,13 @@ def packets(iq, rate, mode, **context):
     slow = family in ("mesh", "sigfox")
     step = rate * (8 if slow else 1)
     pad = rate * {"mesh": 10, "sigfox": 3}.get(family, 1)
+    lead = rate // 20
+    if mode in ("e9ca", "x3d", "toyota-tpms"):
+        # Burst readers set gain and timing locally. Bound the worst case
+        # (an uninterrupted carrier) without restarting every second.
+        step, lead, pad = rate * 8, rate, rate
     for pos in range(0, len(iq), step):
-        start = max(0, pos - rate // 20)
+        start = max(0, pos - lead)
         part = iq[start : pos + step + pad]
         for delay, check, data in module.read(part, rate, mode):
             at = start + round(delay * rate)

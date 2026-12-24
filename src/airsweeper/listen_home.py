@@ -5,7 +5,7 @@ from airsweeper.listen_sensors import external
 from airsweeper.listen_srd import frames
 
 NAME = "listen_home"
-VERSION = 1
+VERSION = 2
 MODES = ("zwave", "ramses2", "x3d")
 
 

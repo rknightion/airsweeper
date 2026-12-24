@@ -8,11 +8,12 @@ from scipy import ndimage, signal
 
 from airsweeper.detectors import sensors
 from airsweeper.diagnostics import run_program
+from airsweeper.listen_bursts import spans
 from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 2
+VERSION = 3
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -64,6 +65,15 @@ def typed(event):
 
 
 def external(iq, rate, model=None):
+    if model in ("Toyota", "DeltaDore-X3D"):
+        for a, b in spans(iq, rate):
+            for at, check, data in _external(iq[a:b], rate, model):
+                yield a / rate + at, check, data
+        return
+    yield from _external(iq, rate, model)
+
+
+def _external(iq, rate, model):
     if len(iq) == 0 or not (peak := float(np.max(np.abs(iq)))):
         return
     repeated = model == "Eurochron-TH"
@@ -81,7 +91,7 @@ def external(iq, rate, model=None):
         rate = 1000000
         peak = float(np.max(abs(iq)))
     samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
-    pad = int(0.6 * rate)
+    pad = int((0.05 if model in ("Toyota", "DeltaDore-X3D") else 0.6) * rate)
     pcm = np.pad((samples * (28000 / peak)).astype("<i2"), 2 * pad)
     cmd = [
         "rtl_433",
