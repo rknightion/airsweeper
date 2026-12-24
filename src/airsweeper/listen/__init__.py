@@ -376,8 +376,8 @@ def decode_channel(
         rate = DEVICES[mode][1] if channel_rate is None else channel_rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
-        for delay, check, fields, name, version in device_packets(
-            iq, rate, mode, start=start_utc, hz=hz, work=work
+        for index, (delay, check, fields, name, version) in enumerate(
+            device_packets(iq, rate, mode, start=start_utc, hz=hz, work=work)
         ):
             row = {
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
@@ -397,8 +397,26 @@ def decode_channel(
                 row["event_index"] = fields["frame_index"]
             if "slot_utc" in fields:
                 row["event_index"] = fields["slot_index"]
+            elif fields.get("timing") == "window":
+                row["event_index"] = index
             if check:
-                batch.messages.append(row)
+                if (
+                    mode in ("beacon-406", "beacon-406-sgb", "rs41", "dfm", "m10", "m20")
+                    and "latitude" in fields
+                ):
+                    batch.positions.append(
+                        dict(
+                            row,
+                            format=mode,
+                            latitude=fields["latitude"],
+                            longitude=fields["longitude"],
+                            **(
+                                {"altitude": fields["altitude_m"]} if "altitude_m" in fields else {}
+                            ),
+                        )
+                    )
+                else:
+                    batch.messages.append(row)
             else:
                 for key in ("modulation", "sync", "symbol_rate", "layout"):
                     if key in fields:
