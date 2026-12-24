@@ -137,8 +137,11 @@ lock = "/opt/speech/batch.lock"
 
 Use the pinned GPU interpreter described below and expose the device to the service.
 A worker loads Cohere for one batch, processes up to six clips at once and exits before
-the GPU lock is released. Longer calls use successive 28 second pieces. The ATC server
-takes one MP3 per request. Its lifetime belongs to the server operator.
+the GPU lock is released. The automatic watcher queues behind other GPU users so
+it gets a turn even when the card is continuously busy. A one-off command defers
+immediately on contention. Longer calls use successive 28 second pieces. The ATC server
+takes one MP3 per request. The watcher starts no further requests in a turn after
+15 seconds or one configured batch. The server operator controls its lifetime.
 
 Each call, model and version has its own row in `automatic_transcripts`. Change the
 version when replacing weights or changing a model's settings. A new version adds a

@@ -15,6 +15,7 @@ import tomllib
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -274,12 +275,12 @@ CREATE VIEW IF NOT EXISTS transcript_document AS
 
 
 @contextmanager
-def _gpu(lock):
+def _gpu(lock, *, wait=False):
     if not lock:
         yield
         return
     with Path(lock).open("a") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(stream, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         free = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], timeout=5
         )
@@ -463,7 +464,14 @@ def command(argv: list[str]) -> int:
                 try:
                     with job.reader("transcribe"):
                         if isinstance(config, Automatic):
-                            process(db, run, config, args.call, counts, lock)
+                            process(
+                                db,
+                                run,
+                                config,
+                                args.call,
+                                counts,
+                                partial(_gpu, lock, wait=args.watch),
+                            )
                         else:
                             _process(db, run, config, args.call, counts, lock)
                         if args.call is None:

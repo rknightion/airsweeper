@@ -200,3 +200,30 @@ def test_search_replica_indexes_both_readings(postgres, automatic, tmp_path):
                 )
                 == 1
             )
+
+
+def test_watcher_waits_its_turn_then_releases_card(automatic, monkeypatch):
+    import fcntl
+    import threading
+
+    path, file, args = automatic
+
+    class EndPass(Exception):
+        pass
+
+    def finish(_):
+        raise EndPass
+
+    monkeypatch.setattr(listen_transcribe.time, "sleep", finish)
+    with (file.parent / "card").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        timer = threading.Timer(0.25, fcntl.flock, args=(owner, fcntl.LOCK_UN))
+        timer.start()
+        try:
+            with pytest.raises(EndPass):
+                cli.main([*args, "--watch"])
+        finally:
+            timer.join()
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("select count(*) from automatic_transcripts").fetchone() == (5,)
