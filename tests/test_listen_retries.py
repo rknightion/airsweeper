@@ -325,13 +325,68 @@ def test_gpu_batch_isolates_one_recording(queue, monkeypatch, oom):
 
     from types import SimpleNamespace
 
+    stamps = []
+    monkeypatch.setattr(reader.telemetry, "enabled", lambda: True)
+    monkeypatch.setattr(reader.telemetry, "oldest", stamps.append)
     monkeypatch.setattr(reader.Cohere, "decode", decode)
     monkeypatch.setattr(reader.Parakeet, "_decode", lambda *a: SimpleNamespace(text="one two"))
     with listen_store.run(dbpath, {}, "transcribe") as (db, run):
         counts = Counter()
         reader._process(db, run, reader.Cohere("python", "weights", "a", "cpu", "b"), None, counts)
         assert counts["deferred"] == int(oom)
+        assert stamps[0] is not None and stamps[-1] == stamps[0]
         assert [tuple(r) for r in db.execute("select call,reason from transcript_failures")] == (
             [] if oom else [(1, "timeout")]
         )
         assert db.execute("select call from call_transcripts").fetchone()[0] == 2
+
+
+def test_age_uses_the_oldest_eligible_producer(queue, monkeypatch):
+    dbpath, config, args = queue
+    with closing(sqlite3.connect(dbpath)) as db, db:
+        db.execute("UPDATE runs SET ended=datetime(1000000000, 'unixepoch')")
+    stamps = []
+    monkeypatch.setattr(reader.telemetry, "enabled", lambda: True)
+    monkeypatch.setattr(reader.telemetry, "oldest", stamps.append)
+    monkeypatch.setattr(reader, "_read_one", lambda *_: "timeout")
+    for _ in range(reader.MAX_ATTEMPTS):
+        assert cli.main(args) == 1
+    assert stamps == [1000000000] * (2 * reader.MAX_ATTEMPTS - 1) + [None]
+    stamps.clear()
+    assert cli.main(args) == 0
+    assert stamps == [None]
+    config.write_text(config.read_text().replace('"a"', '"new"'))
+    monkeypatch.setattr(reader, "_read_one", lambda *_: ("no_speech", None, None, "[]", 0.0))
+    assert cli.main(args) == 0
+    assert stamps[-2:] == [1000000000, None]
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_age_excludes_calls_handled_by_newer_watcher(queue, monkeypatch, failed):
+    dbpath, _, _ = queue
+    config = reader.Settings("http://127.0.0.1:9000/transcribe", "one", "a", "two", "b")
+    stamps = []
+    monkeypatch.setattr(reader.telemetry, "enabled", lambda: True)
+    monkeypatch.setattr(reader.telemetry, "oldest", stamps.append)
+    with listen_store.run(dbpath, {}, "transcribe") as (db, older):
+        with listen_store.run(dbpath, {}, "transcribe") as (other, newer):
+            with other:
+                other.execute("UPDATE runs SET ended=datetime(1000000000, 'unixepoch')")
+                other.execute(
+                    "UPDATE runs SET ended=datetime(1000000100, 'unixepoch') WHERE id=?", (older,)
+                )
+                other.execute("UPDATE calls SET run=? WHERE id=2", (older,))
+            result = "timeout" if failed else ("no_speech", None, None, "[]", 0.0)
+            monkeypatch.setattr(reader, "_read_one", lambda *_: result)
+            reader._process(other, newer, replace(config, version="new"), 1, Counter())
+        stamps.clear()
+        seen = []
+
+        def read(row, config):
+            seen.append(row["id"])
+            return ("no_speech", None, None, "[]", 0.0)
+
+        monkeypatch.setattr(reader, "_read_one", read)
+        reader._process(db, older, config, None, Counter())
+        assert seen == [2]
+        assert stamps == [1000000100, None]

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import resample_poly
 
+from airsweeper import diagnostics
 from airsweeper.listen_parakeet import Parakeet
 
 
@@ -51,7 +52,7 @@ class Cohere:
         payload = (json.dumps(list(map(len, samples))) + "\n").encode() + np.concatenate(
             samples
         ).astype("<f4").tobytes()
-        result = subprocess.run(
+        result = diagnostics.run_program(
             [self.python, "-I", str(Path(__file__).with_name("cohere_batch.py")), self.directory],
             input=payload,
             stdout=subprocess.PIPE,
