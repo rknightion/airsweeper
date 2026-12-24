@@ -59,3 +59,63 @@ def test_unchecked_pulses(monkeypatch):
     assert check is None and fields["certainty"] == "measured"
     [(_, row)] = listen_sensors.observations(samples, 250000)
     assert not row["passed"] and row["decoded"]["measurements"][0]["unit"] == "°C"
+
+
+def test_telemetry_with_louder_short_bursts():
+    from scipy import signal
+
+    rng = np.random.default_rng(107)
+    rate = 150000
+    wave = signal.resample_poly(srd.telemetry(rng, sequence=5), rate, 387240)
+    noise = 0.035 * (rng.normal(size=rate) + 1j * rng.normal(size=rate))
+    for start in (0.251, 0.551):
+        i = round(rate * start)
+        noise[i : i + 900] += np.exp(2j * np.pi * 10000 * np.arange(900) / rate)
+
+    def read(samples):
+        return list(listen_sensors.read(samples, rate, "telemetry-crc8"))
+
+    x = noise.copy()
+    i = rate // 4
+    x[i : i + len(wave)] += 0.15 * wave
+    [row] = read(x)
+    assert row[2]["sequence"] == 5
+    assert row[0] == pytest.approx(0.278, abs=0.002)
+    assert not read(noise)
+    assert not read(rng.permutation(x))
+    assert not read(x * np.exp(2j * np.pi * 0.41 * np.arange(len(x))))
+    assert read(wave)[0][2]["frame_hex"] == row[2]["frame_hex"]
+    bad = signal.resample_poly(srd.telemetry(rng, bad=True), rate, 387240)
+    assert not read(bad)
+
+
+def test_tyre_pass_keeps_only_checked_unprotected_tyres(monkeypatch):
+    class Result:
+        stdout = b"""
+{"model":"BMW-GEN5","mic":"CRC"}
+{"model":"Toyota","mic":"CRC"}
+{"model":"Toyota"}
+{"model":"Toyota","mic":"CRC","encrypted":1}
+{"model":"BMW-GEN5","mic":"CRC","protected":1}
+{"model":"Citroen","mic":"CRC"}
+{"model":"Schrader-Motorcycle","mic":"CRC"}
+{"model":"Elster-PowerMeter","mic":"CRC"}
+"""
+
+    monkeypatch.setattr(listen_sensors.subprocess, "run", lambda *_, **kw: Result())
+    samples = np.ones(10000, complex)
+
+    def models(mode):
+        return [v["model"] for _, _, v in listen_sensors.read(samples, 250000, mode)]
+
+    assert models("sensor-rtl433") == [
+        "BMW-GEN5",
+        "Toyota",
+        "Schrader-Motorcycle",
+        "Elster-PowerMeter",
+    ]
+    assert models("tyre-rtl433") == ["Toyota"]
+    samples[2500:3875] = 10
+    rows = list(listen_sensors.read(samples, 250000, "tyre-rtl433"))
+    assert [row[2]["model"] for row in rows] == ["Toyota", "BMW-GEN5"]
+    assert rows[1][0] == pytest.approx(0.010)

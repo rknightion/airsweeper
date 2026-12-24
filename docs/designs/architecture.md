@@ -330,10 +330,20 @@ The packet reader estimates one symbol period per burst from the spacing of tone
 within the format's clock tolerance before reading any frame. The reader tries at most four sampling
 phases at that period, so clock recovery adds no checksum attempts.
 
+On mixed channels, the harvest can add a 95 kHz pass at the measured centre with
+`packet-tyre-rtl433` alongside the broad `packet-sensor-rtl433` pass. The separate key lets the
+harvest keep both widths. The narrow pass accepts only Toyota and BMW-GEN5, with the same
+integrity and protection checks as the broad pass. Toyota uses the whole window. The reader
+scales short BMW bursts separately at 500 ksample/s so a louder neighbour cannot set their level.
+
 The short-range detectors share their burst search across X3D, RAMSES II, Toyota-type tyre sensors,
 Si443x packets and the unnamed CRC-8 sensor. The same search supplies the following packet formats.
 These checks run in process and have synthetic tests. None needs another program.
 
+*   For offline CRC-8 telemetry the reader estimates background power in quarter-millisecond
+    blocks. A louder short transmission can otherwise hide the sensor. Only spans long enough
+    for the carrier, preamble and Manchester data reach clock recovery. The reader checks the
+    tone spacing and centre to reject shifted copies that wrap around the sampling band.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
