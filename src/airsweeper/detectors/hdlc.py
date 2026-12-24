@@ -142,6 +142,13 @@ def frames(levels: Bits, shortest: int, longest: int) -> Iterator[tuple[int, Bit
     reads the same.
     """
     bits = np.concatenate([[0], 1 - (levels[1:] ^ levels[:-1])]).astype(np.uint8)
+    yield from checked_frames(bits, shortest, longest)
+
+
+def checked_frames(bits: Bits, shortest: int, longest: int) -> Iterator[tuple[int, Bits, bytes]]:
+    """Check flags, bit stuffing and FCS on the bit stream after line decoding."""
+    if bits.size < 16:
+        return
     # byte[n] holds the eight bits that end at n, the newest on top, as HDLC sends them
     window = np.zeros(bits.size, np.uint8)
     for age in range(8):
@@ -156,6 +163,7 @@ def frames(levels: Bits, shortest: int, longest: int) -> Iterator[tuple[int, Bit
     size = stop - start - (zeros[stop] - zeros[start])
     good = (stop > start) & (size % 8 == 0) & (size >= 8 * shortest) & (size <= 8 * longest)
     good &= six[flags[1:] - 2] == six[start]
+    good &= ~stuffed[stop + 1]  # The first zero of the closing flag belongs to the flag.
     for a, b in zip(start[good].tolist(), stop[good].tolist(), strict=True):
         kept = bits[a + 1 : b + 1][~stuffed[a + 1 : b + 1]]
         data = np.packbits(kept, bitorder="little").tobytes()
@@ -266,7 +274,7 @@ def ais_bits(iq: NDArray[np.complex64]) -> Iterator[Bits]:
 
 class Ais:
     name = "ais"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ais",)
     needs = ()
@@ -409,7 +417,7 @@ def tones(hz: Floats, rate: float, one_hz: float, zero_hz: float, baud: float) -
 
 class Packet1200:
     name = "ax25-1200"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ax25-1200", "aprs")
     needs = ()
@@ -437,7 +445,7 @@ class Packet1200:
 
 class Packet9600:
     name = "ax25-9600"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ax25-9600",)
     needs = ()

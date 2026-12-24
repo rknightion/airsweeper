@@ -145,3 +145,113 @@ def test_truncated_beacon_and_comb(seconds: float) -> None:
     rng = np.random.default_rng(1)
     assert ethernet(rng, seconds).size == round(seconds * 4_800_000)
     assert dmr_beacon(rng, seconds).size == round(seconds * 48_000)
+
+
+LOCAL = ["envelope-timing", "drifting-harmonics"]
+
+
+@pytest.mark.parametrize("name", ["drifting-harmonics", "mains-pulses", "display-timing"])
+def test_local_timing_does_not_hide_a_beacon(name: str) -> None:
+    from dataclasses import replace
+
+    from airsweeper.synth.fourfsk import dmr_beacon
+
+    waves = generators()
+    hz, centre, radio = (
+        (40_200_000, 40_125_000, 40_000_000)
+        if name == "drifting-harmonics"
+        else (150_143_000, 150_000_000, 150_143_000)
+    )
+    beacon = replace(waves["dmr"], make=dmr_beacon)
+    found = analyse(
+        [Placement(waves[name], hz, 12), Placement(beacon, radio, 42)],
+        centre,
+        1,
+        rate_hz=1_200_000,
+        detectors=[*LOCAL, "fourfsk"],
+    )
+    (pattern,) = [o for o in found if o.named.type == name]
+    (signal,) = [o for o in found if o.named.type == "dmr"]
+    assert signal.named.certainty == pattern.named.certainty == Certainty.MEASURED
+    assert not signal.inside and not pattern.inside
+    assert signal.candidate.low_hz <= radio <= signal.candidate.high_hz
+    assert signal.candidate.centre_hz in pattern.candidate.teeth
+    evidence = pattern.findings[0].evidence
+    assert evidence
+    if name == "drifting-harmonics":
+        assert evidence.facts["fundamental"] == pytest.approx(400_000, abs=50)
+        assert -3.6e6 < float(evidence.facts["slope"]) < -2.4e6
+    elif name == "mains-pulses":
+        assert evidence.facts["rate"] == pytest.approx(50, abs=0.15)
+    else:
+        assert evidence.facts["rate"] == pytest.approx(60, abs=0.15)
+        assert evidence.facts["line_rate"] == pytest.approx(67_500, abs=5)
+
+
+@pytest.mark.parametrize(("rate", "line"), [(60, 0), (50, 56_250), (59.94, 67_432.5)])
+def test_other_envelope_rates(rate: float, line: float) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import display, mains
+
+    name = "display-timing" if line else "mains-pulses"
+    make = partial(display, frame_hz=rate, line_hz=line) if line else partial(mains, rate=rate)
+    wave = replace(generators()[name], make=make)
+    found = analyse(
+        [Placement(wave, 150_143_000, 16)], 150_000_000, 1, rate_hz=1_200_000, detectors=LOCAL
+    )
+    (pattern,) = [o for o in found if o.named.type == name]
+    evidence = pattern.findings[0].evidence
+    assert evidence and evidence.facts["rate"] == pytest.approx(rate, abs=0.15)
+    if line:
+        assert evidence.facts["line_rate"] == pytest.approx(line, abs=5)
+
+
+def test_three_sweeps_make_one_row() -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import harmonics
+
+    wave = replace(generators()["drifting-harmonics"], make=partial(harmonics, count=3))
+    found = analyse(
+        [Placement(wave, 40_400_000, 24)], 40_350_000, 1, rate_hz=1_200_000, detectors=LOCAL
+    )
+    (pattern,) = [o for o in found if o.named.type == "drifting-harmonics"]
+    assert len(pattern.candidate.teeth) == 3
+
+
+@pytest.mark.parametrize("fault", ["single", "flat", "opposite", "slower", "unrelated", "late"])
+def test_sweeps_need_one_common_clock(fault: str) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import harmonics
+
+    wave = replace(generators()["drifting-harmonics"], make=partial(harmonics, fault=fault))
+    found = analyse(
+        [Placement(wave, 40_200_000, 20)], 40_125_000, 1, rate_hz=1_200_000, detectors=LOCAL
+    )
+    assert found
+    assert not any(o.findings for o in found)
+
+
+def test_no_timing_on_hum_wrong_clocks_or_noise() -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import display, mains
+
+    waves = generators()
+    wrong = [
+        replace(waves["mains-pulses"], make=partial(mains, rate=62.5)),
+        replace(waves["mains-pulses"], make=partial(mains, smooth=True)),
+        replace(waves["display-timing"], make=partial(display, line_hz=64_100)),
+        replace(waves["display-timing"], make=partial(display, frame_hz=57)),
+        None,
+    ]
+    for wave in wrong:
+        places = [Placement(wave, 150_143_000, 20)] if wave else []
+        found = analyse(places, 150_000_000, 1, rate_hz=1_200_000, detectors=LOCAL)
+        assert not any(o.findings for o in found)

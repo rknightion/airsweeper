@@ -161,7 +161,7 @@ class _Burst:
     start_s: float
 
 
-def _bursts(subject: Channel, *, slow: bool = False) -> list[_Burst]:
+def _bursts(subject: Channel, *, slow: bool = False, limit_s: float = SLOW_S) -> list[_Burst]:
     """The longest stretches on air whose envelope is steady enough for frequency modulation."""
     rate = subject.rate_hz
     if subject.seconds < 0.002:
@@ -190,7 +190,7 @@ def _bursts(subject: Channel, *, slow: bool = False) -> list[_Burst]:
         whole = (b - a) / rate
         if whole < 0.001:
             break
-        b = min(b, a + round((SLOW_S if slow else BURST_S) * rate))
+        b = min(b, a + round((limit_s if slow else BURST_S) * rate))
         envelope = subject.envelope[a:b]
         if envelope.std() > 0.5 * envelope.mean():
             continue

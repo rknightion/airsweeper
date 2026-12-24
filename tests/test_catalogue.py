@@ -290,3 +290,14 @@ def test_a_newer_catalogue_is_refused(tmp_path: Path) -> None:
     catalogue.close()
     with pytest.raises(RuntimeError, match="newer"):
         Catalogue(tmp_path / "c.db")
+
+
+def test_mains_pulses_keep_a_separate_row_from_the_radio(catalogue: Catalogue) -> None:
+    hz = 150_143_000
+    for visit in (1, 2):
+        catalogue.store(
+            recording(catalogue, visit),
+            analysed(heard(hz, "mains-pulses", teeth=(hz,)), heard(hz, "dmr")),
+        )
+    rows = catalogue.rows("SELECT type, visits FROM signal ORDER BY type")
+    assert [tuple(r) for r in rows] == [("dmr", 2), ("mains-pulses", 2)]

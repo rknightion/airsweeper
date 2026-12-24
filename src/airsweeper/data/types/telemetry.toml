@@ -1,0 +1,23 @@
+[wize-ld1200]
+label = "Wize LD1200"
+kind = "signal"
+told_by = "marker"
+description = "Low-power meter radio. The receiver checks the physical frame, its parity blocks and CRC-8. It keeps no meter identifiers or readings."
+widths_hz = [1500, 10000]
+waveform = ["constant_envelope"]
+
+[pn9-2400]
+label = "Long PN9 test sequence"
+kind = "signal"
+told_by = "marker"
+description = "A fixed test pattern at 2400 baud. The receiver checks the start marker and 5360 following bits. There is no packet checksum."
+widths_hz = [4000, 16000]
+waveform = ["constant_envelope"]
+
+[telemetry-4fsk]
+label = "4FSK telemetry"
+kind = "signal"
+told_by = "marker"
+description = "Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence."
+widths_hz = [3500, 18000]
+waveform = ["constant_envelope"]

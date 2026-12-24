@@ -112,6 +112,13 @@ All four checks run in process and have synthetic tests. None needs another prog
     each remaining block separately, including a short last block. Missing blocks count towards
     the expected total.
 
+The telemetry reader uses the same clock estimate on longer bursts. For Wize LD1200 it checks every
+parity block before the frame CRC. It makes no error corrections. A run of idle flags distinguishes
+the continuous four-level telemetry channel from a chance HDLC checksum match. The HDLC reader takes
+bits after line decoding, so packet radio and telemetry can share the stuffing and checksum checks.
+The PN9 test pattern shares its marker with mode N. Only a match across the long sequence earns a
+measured name. None of these readers reports readings or identities.
+
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general
 guesses about those tones from the names. Repeated FSK bits also outweigh a guess from pulse lengths.
@@ -119,6 +126,12 @@ guesses about those tones from the names. Repeated FSK bits also outweigh a gues
 The steady comb detector compares the line powers in the survey with the calculated 100BASE-TX idle
 spectrum. An Ethernet trial needs a wider slice than the usual 2.4 MS/s. A generator can set
 `min_rate_hz` for this, and the trial raises its sampling rate to match.
+
+The burst map resolves frame and mains rates. Display timing also needs a line rate in the power
+of the tuned samples that gives a recognised number of lines per frame. Mains pulses need harmonics
+and a short duty cycle to distinguish them from hum. Drifting harmonics need simultaneous sweeps
+with matching fractional slopes at integer multiples of a common frequency. The catalogue keeps
+even a single pulsing line separate from a radio observation at the same frequency.
 
 ## Overview
 

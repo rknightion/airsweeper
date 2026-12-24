@@ -24,7 +24,31 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[display-timing]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[drifting-harmonics]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [ethernet-100tx]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[mains-pulses]
 experimental = false
 weak = false
 floor = 0.9

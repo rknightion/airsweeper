@@ -1,21 +1,25 @@
 """Local interference: combs of lines, pulses across the whole slice, and carriers with nothing on them.
 
-Idle 100BASE-TX follows ANSI X3.263 and IEEE 802.3 clause 25. No standard describes the other
-sources. The rules come from watching what real interference has in common.
+Idle 100BASE-TX follows ANSI X3.263 and IEEE 802.3 clause 25. Video line totals follow CTA-861.
+The other rules describe measured patterns without identifying their sources.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from fractions import Fraction
 from functools import cache
+from itertools import islice
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, stats
 
+from airsweeper.candidates import band_power
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context, SliceSubject
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count, score_db
+from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
 
 SPACING_HZ = (20_000, 320_000)
 TEETH = 8
@@ -289,6 +293,261 @@ class Pulses:
             yield Evidence("pulses", Certainty.MEASURED, score_count(len(c.spans), 3), facts, c)
 
 
+VIDEO_LINES = (525, 625, 750, 1125, 2250)
+
+
+def _periodic(subject: SliceSubject, c: Candidate) -> tuple[float, bool] | None:
+    """Look for a coherent envelope clock. Clip isolated strong transmissions."""
+    survey = subject.survey
+    step = survey.burst_row_s
+    power = band_power(survey, c.low_hz, c.high_hz)[: round(4 / step)]
+    if power.size * step < 0.5 or step >= 1 / 130:
+        return None
+    limit = np.percentile(power, 94)
+    level = np.minimum(power, limit)
+    level -= level.mean()
+    size = fft.next_fast_len(8 * level.size)
+    spectrum = np.abs(fft.rfft(level, size))
+    scale = 1 / (step * size)
+    lo, hi = round(45 / scale), round(65 / scale)
+    peak = lo + int(np.argmax(spectrum[lo:hi]))
+    rate = peak * scale
+    if min(abs(rate - hz) for hz in (50, 60)) > 0.6 or peak * 3 >= spectrum.size:
+        return None
+    # A single short burst raises a whole band of bins. Require the line
+    # to explain a substantial share of the changes over the recording.
+    top = spectrum[peak]
+    if top < 0.29 * np.linalg.norm(level) * np.sqrt(level.size) or top <= 8 * np.median(spectrum):
+        return None
+    pulsed = (
+        np.mean(level > 0.35 * level.max()) < 0.30
+        and min(spectrum[2 * peak], spectrum[3 * peak]) > 0.38 * top
+    )
+    return rate, bool(pulsed)
+
+
+def _line_rate(subject: SliceSubject, centre: float, spacing: float) -> float | None:
+    """Verify the high rate in the instantaneous power across the lines."""
+    rate = 400_000
+    iq = subject.tune(centre, 2.5 * spacing, 0, 0.2, rate)
+    if iq.size < rate // 10:
+        return None
+    power = np.abs(iq) ** 2
+    power = np.minimum(power, np.percentile(power, 90))
+    power -= power.mean()
+    spectrum = np.abs(fft.rfft(power))
+    hz = rate / power.size
+    low, high = round((spacing - 1800) / hz), round((spacing + 1800) / hz)
+    top = low + int(np.argmax(spectrum[low:high]))
+    if spectrum[top] <= 0.10 * np.linalg.norm(power) * np.sqrt(power.size):
+        return None
+    return top * hz
+
+
+class EnvelopeTiming:
+    """Pulse trains and video timing. Line totals follow CTA-861 video timings."""
+
+    name = "envelope-timing"
+    version = 1
+    scope = "slice"
+    types = ("display-timing", "mains-pulses")
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {
+        "rate": Fact("Hz", 49, 61),
+        "line_rate": Fact("Hz", 24_000, 145_000),
+        "teeth": Fact("", 1, 1000),
+    }
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            not candidate.teeth
+            and candidate.width_hz < 45_000
+            and (candidate.duty > 0.35 or len(candidate.spans) >= 12)
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
+        if subject.survey.bursts is None or context.seconds < 0.5:
+            return
+        clocks = [
+            (c, hit)
+            for c in sorted(subject.candidates, key=lambda c: c.centre_hz)
+            if (hit := _periodic(subject, c))
+        ]
+        used = set()
+        for i, (first, (rate, _)) in enumerate(clocks):
+            if first.id in used or context.rate_hz < 400_000:
+                continue
+            for second, (other, _) in clocks[i + 1 :]:
+                spacing = second.centre_hz - first.centre_hz
+                if spacing > 145_000:
+                    break
+                if spacing < 24_000 or abs(other - rate) > 0.25 or second.id in used:
+                    continue
+                if min(abs(spacing / rate - lines) for lines in VIDEO_LINES) > 20:
+                    continue
+                centre = (first.centre_hz + second.centre_hz) / 2
+                line = _line_rate(subject, centre, spacing)
+                if not line or min(abs(line / rate - lines) for lines in VIDEO_LINES) > 3:
+                    continue
+                teeth = [
+                    c
+                    for c, (r, _) in clocks
+                    if c.id not in used
+                    and abs(r - rate) < 0.25
+                    and abs((c.centre_hz - first.centre_hz + line / 2) % line - line / 2) < 1800
+                ]
+                if len(teeth) < 2:
+                    continue
+                facts = {"teeth": len(teeth), "rate": round(rate, 2), "line_rate": round(line, 1)}
+                for target in (_comb(teeth), *teeth):
+                    yield Evidence("display-timing", Certainty.MEASURED, 1.0, facts, target)
+                used.update(c.id for c in teeth)
+                break
+        pulses: list[Candidate] = []
+        for c, (rate, pulsed) in clocks:
+            if (
+                pulsed
+                and c.id not in used
+                and not any(
+                    c.low_hz <= p.centre_hz <= c.high_hz or p.low_hz <= c.centre_hz <= p.high_hz
+                    for p in pulses
+                )
+            ):
+                pulses.append(c)
+                for target in (_comb([c]), c):
+                    yield Evidence(
+                        "mains-pulses",
+                        Certainty.MEASURED,
+                        1.0,
+                        {"rate": round(rate, 2), "teeth": 1},
+                        target,
+                    )
+
+
+@dataclass(frozen=True)
+class _Sweep:
+    candidate: Candidate
+    time: float
+    hz: float
+    slope: float
+
+
+def _sweep(subject: SliceSubject, c: Candidate, span: Span) -> _Sweep | None:
+    """Fit seven adjacent half-millisecond spectra in a short burst."""
+    start = max(0.0, span.start - 0.002)
+    stop = min(subject.survey.seconds, span.stop + 0.002)
+    if stop - start < 0.0035:
+        return None
+    rate, width, size = 96_000, 48, 384
+    iq = subject.tune(c.centre_hz, 40_000, start, stop - start, rate)
+    count = iq.size // width
+    if count < 7:
+        return None
+    rows = iq[: count * width].reshape(-1, width) * np.hanning(width)
+    power = np.abs(fft.fft(rows, size, axis=1)) ** 2
+    peaks = power.argmax(axis=1)
+    strength = power.max(axis=1)
+    first = int(np.argmax(np.convolve(strength, np.ones(7), "valid")))
+    take = slice(first, first + 7)
+    if np.median(strength[take]) <= 32 * np.median(power[take]):
+        return None
+    # Interpolate the peaks so FFT bin rounding cannot turn an unrelated
+    # sweep into a plausible high-order harmonic.
+    bins = peaks[take]
+    indices = np.arange(first, first + 7)
+    left = power[indices, bins - 1]
+    right = power[indices, (bins + 1) % size]
+    shift = 0.5 * (right - left) / np.maximum(2 * strength[take] - left - right, 1e-30)
+    hz = np.fft.fftfreq(size, 1 / rate)[bins] + shift * rate / size
+    t = (np.arange(7) - 3) * width / rate
+    slope = float(t @ hz / (t @ t))
+    middle = float(hz.mean())
+    if abs(slope) < 5e5 or np.std(hz - t * slope) > 450:
+        return None
+    return _Sweep(c, start + (first + 3.5) * width / rate, c.centre_hz + middle, slope)
+
+
+def _common_clock(a: _Sweep, b: _Sweep, base: float | None = None) -> float | None:
+    """Compare the frequencies at the same instant and the fractional slopes."""
+    if abs(a.time - b.time) > 0.0008 or a.hz <= 0 or b.hz <= 0:
+        return None
+    if abs((b.slope / b.hz) / (a.slope / a.hz) - 1) > 0.12:
+        return None
+    other = b.hz + (a.time - b.time) * b.slope
+    if base is not None:
+        return base if abs(other - round(other / base) * base) <= 90 else None
+    ratio = Fraction(other / a.hz).limit_denominator(256)
+    if not 1 <= ratio.numerator - ratio.denominator <= 8:
+        return None
+    base = a.hz / ratio.denominator
+    if not 100_000 <= base <= 20_000_000 or abs(other - base * ratio.numerator) > 90:
+        return None
+    return base
+
+
+class DriftingHarmonics:
+    name = "drifting-harmonics"
+    version = 1
+    scope = "slice"
+    types = ("drifting-harmonics",)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {
+        "fundamental": Fact("Hz", 100_000, 20_000_000),
+        "slope": Fact("Hz/s", -1e8, 1e8),
+        "teeth": Fact("", 2, 1000),
+    }
+
+    def wants(self, candidate: Candidate) -> bool:
+        return (
+            not candidate.teeth
+            and 3000 <= candidate.width_hz <= 55_000
+            and any(0.002 <= s.seconds <= 0.013 for s in candidate.spans)
+        )
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
+        if len(subject.candidates) < 2 or context.rate_hz < 100_000:
+            return
+        items = sorted(subject.candidates, key=lambda c: -c.snr_db)[:48]
+        sweeps = []
+        for c in items:
+            spans = (s for s in c.spans if 0.002 <= s.seconds <= 0.013)
+            for span in islice(spans, 3):
+                if found := _sweep(subject, c, span):
+                    sweeps.append(found)
+        sweeps.sort(key=lambda s: s.hz)
+        used = set()
+        for i, first in enumerate(sweeps):
+            if first.candidate.id in used:
+                continue
+            for other in sweeps[i + 1 :]:
+                if other.candidate.id in used or first.candidate.id == other.candidate.id:
+                    continue
+                if base := _common_clock(first, other):
+                    # Ratios from non-adjacent lines may reduce to a different
+                    # denominator. Test further sweeps against this same clock.
+                    members = {round(first.hz / base): first.candidate}
+                    for sweep in sweeps[i + 1 :]:
+                        key = round(sweep.hz / base)
+                        if (
+                            sweep.candidate.id not in used
+                            and key not in members
+                            and _common_clock(first, sweep, base)
+                        ):
+                            members[key] = sweep.candidate
+                    teeth = sorted(members.values(), key=lambda c: c.centre_hz)
+                    facts = {
+                        "fundamental": round(base),
+                        "slope": round(first.slope),
+                        "teeth": len(teeth),
+                    }
+                    for target in (_comb(teeth), *teeth):
+                        yield Evidence(
+                            "drifting-harmonics", Certainty.MEASURED, 0.95, facts, target
+                        )
+                    used.update(c.id for c in teeth)
+                    break
+
+
 class Carrier:
     """A line with no modulation for at least a second. Any measured signal type beats it; see naming.py."""
 
@@ -348,4 +607,4 @@ class Carrier:
         return subject.iq[start + trim : max(start + trim, stop - trim)]
 
 
-DETECTORS = (SteadyComb(), PulsedComb(), Pulses(), Carrier())
+DETECTORS = (SteadyComb(), PulsedComb(), Pulses(), Carrier(), EnvelopeTiming(), DriftingHarmonics())

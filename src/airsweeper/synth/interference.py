@@ -101,7 +101,70 @@ def ethernet(
     return unit(fft.ifft(spectrum))
 
 
+def display(
+    rng: np.random.Generator, seconds: float, *, frame_hz: float = 60, line_hz: float = 67_500
+) -> IQ:
+    """Video timing in the envelope, with independent frame and line phase."""
+    t = np.arange(round(seconds * 400_000)) / 400_000
+    frames = 1 + 0.55 * np.cos(2 * np.pi * (frame_hz * t + rng.random()))
+    lines = 1 + 0.85 * np.cos(2 * np.pi * (line_hz * t + rng.random()))
+    return (frames * lines / np.sqrt((1 + 0.55**2 / 2) * (1 + 0.85**2 / 2))).astype(np.complex64)
+
+
+def mains(
+    rng: np.random.Generator, seconds: float, *, rate: float = 50, smooth: bool = False
+) -> IQ:
+    """Short pulses from a switch, or a smooth hum for the negative control."""
+    t = np.arange(round(seconds * 48_000)) / 48_000
+    phase = (rate * t + rng.random()) % 1
+    if smooth:
+        return (1 + 0.6 * np.cos(2 * np.pi * phase)).astype(np.complex64)
+    on = phase < 0.09
+    wave = np.zeros(t.size, np.complex64)
+    wave[on] = np.sqrt(2) * np.sin(np.pi * phase[on] / 0.09)
+    return wave
+
+
+def harmonics(rng: np.random.Generator, seconds: float, *, fault: str = "", count: int = 2) -> IQ:
+    """Multiples of one sweeping oscillator. The first is 40 MHz at mid-sweep."""
+    rate = 1_200_000
+    out = np.zeros(round(seconds * rate), np.complex64)
+    t = np.arange(round(0.0045 * rate)) / rate - 0.00225
+    for start in (0.09, 0.36, 0.79):
+        slope = rng.uniform(2.5e6, 3.5e6)
+        for number in range(100, 100 + count):
+            if number == 101 and fault == "single":
+                continue
+            at = round((start + (0.015 if number == 101 and fault == "late" else 0)) * rate)
+            if at >= out.size:
+                continue
+            drift = -slope * number / 100
+            hz = (number - 100 - (count - 1) / 2) * 400_000
+            if number == 101:
+                if fault == "opposite":
+                    drift *= -1
+                if fault == "slower":
+                    drift *= 0.55
+                if fault == "unrelated":
+                    hz += 1800
+            if fault == "flat":
+                drift = 0
+            sweep = np.exp(2j * np.pi * (hz * t + 0.5 * drift * t**2 + rng.random()))
+            out[at : at + t.size] += sweep[: out.size - at].astype(np.complex64) / np.sqrt(count)
+    return out
+
+
 GENERATORS = (
+    Generator("display-timing", 400_000, 150_000, (100_000_000, 600_000_000), display),
+    Generator("mains-pulses", 48_000, 5000, (100_000_000, 600_000_000), mains),
+    Generator(
+        "drifting-harmonics",
+        1_200_000,
+        36_000,
+        (40_200_000, 40_200_000),
+        harmonics,
+        min_rate_hz=1_200_000,
+    ),
     Generator(
         "ethernet-100tx",
         ETHERNET_RATE,

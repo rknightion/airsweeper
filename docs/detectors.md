@@ -109,7 +109,10 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Bare carrier | good | synthetic recordings | - | A signal with nothing sent on it. When steady it is often a clock harmonic. When short it is often a transmitter that is on while nobody speaks. |
 | Interference: pulsed comb | good | synthetic recordings | - | Many lines that switch on and off together, from one nearby electronic device. |
 | Interference: steady comb | good | synthetic recordings | - | A row of evenly spaced lines from the clock of a nearby electronic device, such as a power supply or a screen. |
+| Display timing | good | synthetic recordings | - | The envelope repeats at both a video line rate and a frame rate. The two rates fit a display timing, without identifying a particular screen. |
+| Drifting harmonics | good | synthetic recordings | - | Short simultaneous sweeps at multiples of one oscillator frequency. The receiver compares their timing, direction and fractional drift. |
 | Idle 100BASE-TX Ethernet | good | synthetic recordings | - | A cable or port radiating the idle pattern of a 100 Mbit/s Ethernet link. The detector checks the relative strengths of the lines across a wide slice. |
+| Mains-rate pulses | good | synthetic recordings | - | Short pulses repeat at 50 or 60 Hz. The receiver checks their timing and harmonics to distinguish them from smooth hum. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
 ## lora
@@ -202,6 +205,14 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted. |
 | Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. |
+
+## telemetry
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Long PN9 test sequence | good | synthetic recordings | - | A fixed test pattern at 2400 baud. The receiver checks the start marker and 5360 following bits. There is no packet checksum. |
+| 4FSK telemetry | good | synthetic recordings | - | Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence. |
+| Wize LD1200 | good | synthetic recordings | - | Low-power meter radio. The receiver checks the physical frame, its parity blocks and CRC-8. It keeps no meter identifiers or readings. |
 
 ## tetra
 
