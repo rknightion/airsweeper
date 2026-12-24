@@ -16,7 +16,7 @@ from typing import Any
 from airsweeper import taxonomy
 from airsweeper.model import FOUND_BY, NAMED_BY
 from airsweeper.sigmf import RecordingError, meta_path
-from airsweeper.web.collection import LEVELS, LIMIT, example, identifier, policy, resolve
+from airsweeper.web.collection import LEVELS, LIMIT, example, identifier, policy, resolve, trim
 from airsweeper.web.plates import render
 
 
@@ -51,7 +51,7 @@ def survey(path: Path) -> Iterator[Find]:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         for r in db.execute("""SELECT o.*,r.start,r.name FROM observation o JOIN recording r ON r.id=o.recording
-            ORDER BY o.snr_db DESC"""):
+            WHERE o.inside = 0 ORDER BY o.snr_db DESC"""):
             spans = json.loads(r["spans"])
             offset = spans[0][0] if spans else 0
             facts = json.loads(r["measurements"] or "{}")
@@ -232,24 +232,36 @@ def add(db: sqlite3.Connection, f: Find) -> None:
         name = f"Unidentified · {2 ** shape[0]} Hz · {2 ** shape[1] * 1000:g} ms"
         f.level = 0
     slug = identifier(kind, band, shape)
-    # A reanalysis can give an old observation a new label. Keep the identity
-    # and the link, and let a stronger identification improve its description.
     f.facts["width_hz"] = f.width or None
     previous = db.execute("SELECT slug,certainty FROM sightings WHERE id=?", (f.key,)).fetchone()
-    if previous:
+    if f.encrypted:
+        db.execute("DELETE FROM media WHERE example=? AND role='audio'", (f.key,))
+    if rule == "metadata":
+        db.execute("DELETE FROM examples WHERE id=?", (f.key,))
+    if previous and previous["certainty"] > f.level:
+        return
+    if previous and previous["certainty"] == f.level:
         slug = previous["slug"]
-        if previous["certainty"] <= f.level:
-            db.execute(
-                "UPDATE sightings SET certainty=?,method=?,measurements=?,count=max(count,?) WHERE id=?",
-                (f.level, f.method, json.dumps(f.facts), f.count, f.key),
-            )
     db.execute(
         "INSERT OR IGNORE INTO entries(slug,name,category,band) VALUES(?,?,?,?)",
         (slug, name, known.kind if known else "signal", band),
     )
     slug = resolve(db, slug)
+    if not previous or previous["slug"] != slug:
+        db.execute("DELETE FROM reidentified WHERE slug=?", (slug,))
+    if previous and previous["slug"] != slug:
+        old = previous["slug"]
+        db.execute("UPDATE examples SET slug=? WHERE id=?", (slug, f.key))
+        trim(db, slug)
+        db.execute("UPDATE sightings SET slug=? WHERE id=?", (slug, f.key))
+        if not db.execute("SELECT 1 FROM sightings WHERE slug=?", (old,)).fetchone():
+            # Unlike a manual merge, this pointer applies only to an empty
+            # page. Future sightings can still belong to the original group.
+            db.execute("INSERT OR REPLACE INTO reidentified VALUES(?,?)", (old, slug))
     db.execute(
-        "INSERT OR IGNORE INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        """INSERT INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET certainty=excluded.certainty,method=excluded.method,
+           measurements=excluded.measurements,count=max(count,excluded.count)""",
         (
             f.key,
             slug,
@@ -264,10 +276,7 @@ def add(db: sqlite3.Connection, f: Find) -> None:
             json.dumps(f.facts),
         ),
     )
-    if f.encrypted:
-        db.execute("DELETE FROM media WHERE example=? AND role='audio'", (f.key,))
     if rule == "metadata":
-        db.execute("DELETE FROM examples WHERE id=?", (f.key,))
         return
     available = f.audio and not f.encrypted and f.audio.suffix == ".mp3" and f.audio.is_file()
     if db.execute("SELECT 1 FROM examples WHERE id=?", (f.key,)).fetchone():

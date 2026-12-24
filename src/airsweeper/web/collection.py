@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS ranked ON examples(slug,pinned,quality DESC);
 CREATE TABLE IF NOT EXISTS media(
  example TEXT REFERENCES examples(id) ON DELETE CASCADE, role TEXT, extension TEXT,
  digest TEXT, data BLOB, PRIMARY KEY(example,role));
+CREATE TABLE IF NOT EXISTS reidentified(slug TEXT PRIMARY KEY, destination TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS omitted(slug TEXT PRIMARY KEY);
 """
 LEVELS = ("unidentified", "likely", "measured", "decoded")

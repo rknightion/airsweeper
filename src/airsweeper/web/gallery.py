@@ -214,7 +214,19 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             (slug,),
         ).fetchone()
         if best is None:
-            put(site / path, page("Outside this collection", "This format is excluded.", "../"))
+            moved = db.execute(
+                "SELECT destination FROM reidentified WHERE slug=?", (slug,)
+            ).fetchone()
+            if moved:
+                target = safe_slug(resolve(db, moved[0]))
+                link = f'<a href="{target}.html">View the identified signal</a>'
+                if row["corrected"] or row["note"]:
+                    body = f"<blockquote>{esc(row['note'])}</blockquote>{link}"
+                else:
+                    body = f'<meta http-equiv="refresh" content="0;url={target}.html">{link}'
+                put(site / path, page(name, body, "../"))
+            else:
+                put(site / path, page("Outside this collection", "This format is excluded.", "../"))
             continue
         certainty = LEVELS[best["certainty"]]
         band = row["band"]
@@ -257,9 +269,19 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             for k, v in facts.items()
             if v is not None and v != ""
         )
+        earlier = "".join(
+            f'<p><a href="{safe_slug(prior)}.html">Previous entry · {esc(label)}</a></p>'
+            for prior, label in db.execute(
+                """SELECT e.slug,coalesce(e.corrected,e.name)
+                FROM reidentified r JOIN entries e ON e.slug=r.slug
+                JOIN entries d ON d.slug=r.destination
+                WHERE coalesce(d.target,d.slug)=? AND (e.corrected IS NOT NULL OR e.note!='')""",
+                (slug,),
+            )
+        )
         pictures, examples = plates(db, site, slug, used)
         body = f"""<p>{summary}</p><p>{esc(first)} to {esc(last)}</p><p>Entry <code>{slug}</code></p>
-<blockquote>{esc(row["note"])}</blockquote><h2>Identification</h2><p>{"<br>".join(map(esc, methods))}</p>
+<blockquote>{esc(row["note"])}</blockquote>{earlier}<h2>Identification</h2><p>{"<br>".join(map(esc, methods))}</p>
 {activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
         put(site / path, page(name, body, "../"))
         thumb = next((x["thumb"] for x in examples if x.get("thumb")), None)

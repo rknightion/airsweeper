@@ -118,3 +118,98 @@ def test_collect(tmp_path: Path):
     assert updated["name"] == "New label" and updated["count"] == 8
     assert updated["first"].startswith("2025-01-01") and updated["last"].startswith("2025-01-02")
     assert updated["examples"][0]["pinned"] and len(updated["examples"]) == 2
+
+
+def test_survey_excludes_parts_of_another_signal(tmp_path: Path):
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    survey = tmp_path / "catalogue.db"
+    hz = 150_000_000
+    with closing(Catalogue(survey)) as cat:
+        rec = cat.add_recording(
+            Meta("test", "ci16_le", RATE, hz, RATE, "2025-01-01T00:00:00Z", ""), 100
+        )
+        whole = Candidate(1, hz - 4500, hz + 4500, hz, 18, 22, 1, (Span(0.1, 1),))
+        piece = Candidate(2, hz - 500, hz + 500, hz, 12, 15, 1, (Span(0.1, 1),))
+        observations = (
+            Observed(whole, Named("nfm-voice", Certainty.MEASURED), None, (), True),
+            Observed(piece, Named(None, Certainty.UNKNOWN), None, (), True, inside=True),
+        )
+        cat.store(rec, Analysis("test", 1, 1.0, -90.0, 0.0, 0, (), observations))
+    main(["--config", str(config), "build", "--survey", str(survey)])
+    entries = json.loads((tmp_path / "private/site/index.json").read_text())["entries"]
+    assert [(e["certainty"], e["count"]) for e in entries] == [("measured", 1)]
+
+
+def test_reidentify_one_sighting_and_keep_group_edits(tmp_path: Path):
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    weak = tmp_path / "weak"
+    weak.mkdir()
+    start = "2025-01-01T00:00:00Z"
+    write_iq(
+        weak,
+        Meta("test", "ci16_le", RATE, 150_000_000, 0, start, ""),
+        nfm(np.random.default_rng(7), 2) * 0.3,
+    )
+    cmd = ["--config", str(config)]
+    site = tmp_path / "private/site"
+    first = {"f": 150, "clip": "test.sigmf-data", "count": 3}
+    other = {"f": 150.001, "count": 2}
+    known = {"type": "Test signal", "certainty": "measured"}
+
+    def build(*finds):
+        (weak / "scan.json").write_text(json.dumps({"start": start, "finds": finds}))
+        main([*cmd, "build", "--sensitive", str(weak)])
+        return {e["name"]: e for e in json.loads((site / "index.json").read_text())["entries"]}
+
+    (old,) = build(first, other).values()
+    slug = old["slug"]
+    sample = old["examples"][0]["id"]
+    main([*cmd, "pin", slug, sample])
+    main([*cmd, "rename", slug, "My group"])
+    main([*cmd, "note", slug, "Compare later"])
+    entries = build({**first, **known}, other)
+    assert set(entries) == {"My group", "Test signal"}
+    group = entries["My group"]
+    assert (group["count"], group["certainty"], group["note"], group["examples"]) == (
+        2,
+        "unidentified",
+        "Compare later",
+        [],
+    )
+    moved = entries["Test signal"]
+    assert moved["count"] == 3 and moved["certainty"] == "measured"
+    (ex,) = moved["examples"]
+    assert ex["id"] == sample and ex["pinned"]
+    entries = build(first, {**other, **known})
+    assert entries["Test signal"]["count"] == 5
+    old_page = (site / "e" / f"{slug}.html").read_text()
+    assert "My group" in old_page and "Compare later" in old_page
+    assert moved["slug"] + ".html" in old_page
+    assert slug + ".html" in (site / "e" / (moved["slug"] + ".html")).read_text()
+
+
+def test_identified_event_leaves_link_without_redirecting_future_unknowns(tmp_path: Path):
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    weak = tmp_path / "weak"
+    weak.mkdir()
+    site = tmp_path / "private/site"
+
+    def build(*finds):
+        (weak / "scan.json").write_text(
+            json.dumps({"start": "2025-01-01T00:00:00Z", "finds": finds})
+        )
+        main(["--config", str(config), "build", "--sensitive", str(weak)])
+        return json.loads((site / "index.json").read_text())["entries"]
+
+    (old,) = build({"f": 150})
+    known = {"f": 150, "type": "Test signal", "certainty": "measured"}
+    (new,) = build(known)
+    assert new["name"] == "Test signal" and new["slug"] != old["slug"]
+    assert new["slug"] + ".html" in (site / "e" / (old["slug"] + ".html")).read_text()
+    assert {e["slug"]: e["count"] for e in build(known, {"f": 151})} == {
+        old["slug"]: 1,
+        new["slug"]: 1,
+    }
