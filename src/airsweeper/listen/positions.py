@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.signal import firwin
 
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import hdlc
@@ -39,6 +40,12 @@ def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
     return Fix(protocol, lat, lon, sample)
 
 
+# The file bank tapers from 8.5 to 10.5 kHz. An array may still contain
+# wideband noise in the gaps, which dominates the FM discriminator. Centre
+# the odd filter on each sample so it cannot move the reported packet time.
+_APRS_TAPS = firwin(41, 9500, fs=RATE).astype(np.float32)
+
+
 def aprs(iq: IQ) -> Iterator[Fix]:
     """Bell 202, using the same AX.25 flag, stuffing, FCS and address checks as the detector."""
     seen: dict[bytes, list[int]] = {}
@@ -52,6 +59,7 @@ def aprs(iq: IQ) -> Iterator[Fix]:
         block = iq[first : first + 8 * RATE]
         if block.size < RATE // 10:
             continue
+        block = np.convolve(block, _APRS_TAPS, mode="same")
         hz = np.angle(block[1:] * block[:-1].conj()) * np.float32(RATE / (2 * np.pi))
         audio = hdlc.tones(np.clip(hz, -8000, 8000), RATE, 1200, 2200, 1200)
         if audio is None:

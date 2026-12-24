@@ -86,3 +86,17 @@ The harvest and listen writers share SQLite. Use a stable recording UID or the c
 Pass the absolute input sample offset in `sample_offset`. For several events at that sample, assign a stable `event_index` to each. Include `decoder`, `decoder_version`, `width_hz`, `level_db` (dBFS) and `snr_db` when known. An observation may include its modulation, symbol rate, deviation, sync, frame layout, duration and group. A later decode replaces the named reader's results over a half-open sample range in the caller's transaction. Observations remain available for replay.
 
 The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.
+
+## Decode a channel in memory
+
+An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
+
+```python
+from airsweeper.listen import decode_channel
+
+batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
+```
+
+This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Only clear calls have audio files. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
+
+For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at 48 kHz. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.

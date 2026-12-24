@@ -17,14 +17,14 @@ from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 
 from airsweeper import diagnostics, listen_store
-from airsweeper.listen.bank import RATE, extract, stretches
-from airsweeper.listen.decoder import Call, Decoder, Dsd, decode, run
+from airsweeper.listen.bank import IQ, RATE, extract, stretches
+from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
@@ -231,11 +231,63 @@ def _channel(
     upgrade: bool = False,
     database: bool = False,
 ) -> Batch:
+    if not path.stat().st_size:
+        return Batch()
+    iq = np.memmap(path, dtype=np.complex64, mode="r")
+    return decode_channel(
+        cut,
+        hz,
+        iq,
+        mode,
+        codec,
+        decoder,
+        work=path.parent,
+        previous=previous,
+        upgrade=upgrade,
+        database=database,
+    )
+
+
+def _canonical(mode: str) -> str:
+    return {name: key for key, name in MODES.items()}.get(mode, mode)
+
+
+def decode_channel(
+    cut: Cut,
+    hz: int,
+    iq: IQ,
+    mode: str = "auto",
+    codec: str = "mp3",
+    decoder: Decoder | None = None,
+    *,
+    work: Path,
+    previous: Batch | None = None,
+    upgrade: bool = False,
+    database: bool = True,
+) -> Batch:
+    """Opt in to private content for one contiguous 48 kHz channel.
+
+    Sample zero is cut.start. The source file is never reopened. Give each job a
+    private staging directory. Publish the audio basenames in calls before saving
+    the batch. Passing a previous batch returns only its retried stretches.
+    Use upgrade to recover data for completed calls without replacing audio.
+    Database output uses stable names, loose reports use descriptive names.
+    """
+    if iq.ndim != 1 or iq.dtype != np.complex64:
+        raise ValueError("expected one complex64 channel at 48000 samples a second")
+    mode = _canonical(mode)
+    if mode not in FLAGS and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk"):
+        raise ValueError("unknown channel mode")
+    if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
+        raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
+    work = work.resolve()
+    if not work.is_dir() or work.stat().st_mode & 0o077:
+        raise ValueError("channel work folder must be private")
+    start_utc = cut.start.astimezone(UTC)
     batch = Batch()
     calls, positions = batch.calls, batch.positions
-    if not path.stat().st_size:
+    if not iq.size or (previous is not None and not previous.retry and not upgrade):
         return batch
-    iq = np.memmap(path, dtype=np.complex64, mode="r")
 
     if mode in ("mpt", "telemetry-4fsk"):
         from airsweeper.listen_fields import narrow
@@ -243,7 +295,7 @@ def _channel(
         for delay, check, fields in narrow(iq, RATE, mode):
             batch.messages.append(
                 {
-                    "utc": (cut.start + timedelta(seconds=delay)).isoformat(),
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                     "frequency_hz": hz,
                     "mode": mode,
                     "check": check,
@@ -254,7 +306,7 @@ def _channel(
         return batch
 
     def position(fix: Fix, base: int) -> None:
-        when = cut.start + timedelta(seconds=(base + fix.sample) / RATE)
+        when = start_utc + timedelta(seconds=(base + fix.sample) / RATE)
         positions.append(
             {
                 "utc": when.isoformat(),
@@ -271,13 +323,14 @@ def _channel(
                 position(fix, start)
     if mode == "aprs":
         return batch
+    decoder = decoder or Dsd()
     for tx in transmissions(iq, mode):
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue
         nc, np_before = len(calls), len(positions)
         try:
-            with tempfile.TemporaryDirectory(dir=path.parent) as name:
+            with tempfile.TemporaryDirectory(dir=work) as name:
                 folder = Path(name)
                 decoded, fixes = decode(decoder, folder, tx, iq)
                 if (
@@ -296,13 +349,13 @@ def _channel(
                 if data_only:
                     continue
                 for call in decoded:
-                    when = cut.start + timedelta(seconds=call.sample / RATE)
+                    when = start_utc + timedelta(seconds=call.sample / RATE)
                     if call.encrypted:
                         diagnostics.log("skip", "Encrypted")
                     with diagnostics.phase("encode"):
                         file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
                     if file:
-                        target = path.parent / file
+                        target = work / file
                         if database:
                             # Stable even if the process dies after linking the MP3
                             # but before the SQLite transaction commits.
@@ -324,9 +377,10 @@ def _channel(
                             )
                         else:
                             suffix = 0
-                            while target.exists() or (path.parent.parent / target.name).exists():
+                            while target.exists() or (work.parent / target.name).exists():
                                 suffix += 1
                                 target = target.with_name(f"{Path(file).stem}_{suffix}.{codec}")
+                        (folder / file).chmod(0o600)
                         (folder / file).rename(target)
                         file = target.name
                     signal = iq[
@@ -336,7 +390,7 @@ def _channel(
                     calls.append(
                         {
                             "utc": when.isoformat(),
-                            "onset_utc": (cut.start + timedelta(seconds=tx.onset / RATE))
+                            "onset_utc": (start_utc + timedelta(seconds=tx.onset / RATE))
                             .isoformat(timespec="microseconds")
                             .replace("+00:00", "Z"),
                             "seconds": call.seconds,
@@ -370,7 +424,7 @@ def _channel(
             # Drop partial results from this decoder run. Its diagnostics may contain speech data.
             for row in calls[nc:]:
                 if row["file"]:
-                    (path.parent / row["file"]).unlink(missing_ok=True)
+                    (work / row["file"]).unlink(missing_ok=True)
             del calls[nc:]
             del positions[np_before:]
             if data_only:
@@ -379,7 +433,7 @@ def _channel(
             batch.retry.append(tx.first)
             calls.append(
                 {
-                    "utc": (cut.start + timedelta(seconds=tx.onset / RATE)).isoformat(),
+                    "utc": (start_utc + timedelta(seconds=tx.onset / RATE)).isoformat(),
                     "seconds": (tx.stop - tx.onset) / RATE,
                     "frequency_hz": hz,
                     "mhz": f"{hz / 1e6:.6f}",
@@ -476,7 +530,7 @@ def listen(
         raise ValueError("database output needs MP3")
     if min(frequencies) <= 0 or (after and before and after >= before):
         raise ValueError("use positive frequencies and an increasing time interval")
-    mode = {name: key for key, name in MODES.items()}.get(mode, mode)
+    mode = _canonical(mode)
     workers = min(4, os.process_cpu_count() or 1)
     saved = skipped = positions = failed = 0
     with (

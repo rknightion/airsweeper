@@ -1,0 +1,96 @@
+"""Feed a generated channel directly to the same decoder and private writer as listen."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import numpy as np
+import pytest
+
+from airsweeper import listen_store
+from airsweeper.listen import Batch, decode_channel
+from airsweeper.listen.bank import RATE
+from airsweeper.listen.recordings import Cut
+from airsweeper.synth import fourfsk, generators, telemetry, trunking
+from airsweeper.synth.scene import Placement, mix
+from tests.test_listen import _tool
+
+pytest_plugins = ("tests.test_listen",)
+
+HZ = 440_000_000
+
+
+@pytest.fixture
+def cut(tmp_path):
+    # Sample zero has already been shifted to the start of this interval.
+    start = datetime.fromisoformat("2026-01-01T02:00:04+02:00")
+    return Cut(
+        tmp_path / "absent.sigmf-data", start, 96000, HZ, 96000, "ci8", 128, 384000, None, ()
+    )
+
+
+def test_channel_calls_and_retry(programs, cut, monkeypatch):
+    iq = fourfsk.make_dmr_base(np.random.default_rng(2), 2)
+    iq.flags.writeable = False
+    work = programs / "stage"
+    work.mkdir(mode=0o700)
+    with monkeypatch.context() as tools:
+        bad = programs / "bad"
+        bad.mkdir()
+        _tool(bad, "dsd-fme", "raise SystemExit(3)")
+        tools.setenv("PATH", str(bad))
+        failed = decode_channel(cut, HZ, iq, work=work)
+    assert failed.retry and failed.calls[0]["status"] == "failed" and not list(work.iterdir())
+    batch = decode_channel(cut, HZ, iq, "dmr", work=work, previous=failed)
+    assert not batch.retry
+    assert {r["status"] for r in batch.calls} == {"audio", "encrypted-skip"}
+    assert all(r["utc"].startswith("2026-01-01T00:00:04") for r in batch.calls)
+    (audio,) = work.iterdir()
+    assert audio.suffix == ".mp3" and audio.stat().st_mode & 0o077 == 0
+    assert [r["file"] for r in batch.calls if not r["encrypted"]] == [audio.name]
+    assert decode_channel(cut, HZ, iq, work=work, previous=batch) == Batch()
+    assert not decode_channel(cut, HZ, iq, work=work, previous=batch, upgrade=True).calls
+    assert list(work.iterdir()) == [audio]
+    with listen_store.run(programs / "listen.db", {}) as store:
+        for _ in range(2):
+            listen_store.save_batch(store, work, {"path": str(cut.data)}, "one", vars(batch))
+        db, _ = store
+        assert tuple(
+            db.execute("SELECT count(*), count(mp3), sum(encrypted) FROM calls").fetchone()
+        ) == (2, 1, 1)
+    assert not cut.data.exists()
+
+
+@pytest.mark.parametrize("mode", ["mpt", "telemetry-4fsk", "aprs"])
+def test_checked_data_to_store(tmp_path, cut, mode):
+    rng = np.random.default_rng(9)
+    if mode == "aprs":
+        iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, rng)
+    else:
+        iq = (trunking.make_mpt1327 if mode == "mpt" else telemetry.four_level)(rng, 3)
+    batch = decode_channel(cut, HZ, iq, mode, work=tmp_path)
+    rows = batch.positions if mode == "aprs" else batch.messages
+    assert rows and not batch.calls and not list(tmp_path.iterdir())
+    if mode == "aprs":
+        assert len(batch.positions) == 7
+    with listen_store.run(tmp_path / "listen.db", {}) as store:
+        for _ in range(2):
+            listen_store.save_batch(store, tmp_path, {"path": str(cut.data)}, "one", vars(batch))
+        db, _ = store
+        assert db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone()[0] == len(rows)
+        assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == len(batch.positions)
+
+
+def test_empty_or_wrong_channel(tmp_path, cut):
+    iq = mix([], HZ, RATE, 1, np.random.default_rng(2))
+    for channel in (iq[:0], iq[:10], iq):
+        assert decode_channel(cut, HZ, channel, work=tmp_path) == Batch()
+    with pytest.raises(ValueError, match="complex64"):
+        decode_channel(cut, HZ, iq.reshape(2, -1), work=tmp_path)
+    with pytest.raises(ValueError, match="mode"):
+        decode_channel(cut, HZ, iq, "wrong", work=tmp_path)
+    public = tmp_path / "public"
+    public.mkdir()
+    public.chmod(0o755)
+    with pytest.raises(ValueError, match="private"):
+        decode_channel(cut, HZ, iq, work=public)
