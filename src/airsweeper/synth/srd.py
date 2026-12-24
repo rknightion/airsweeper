@@ -145,7 +145,7 @@ def zwave_frame(home: Sequence[int], header: int, body: Sequence[int], rate: str
     return [*frame, total]
 
 
-def zwave_burst(rng: np.random.Generator, rate: str) -> IQ:
+def zwave_burst(rng: np.random.Generator, rate: str, *, bad_check: bool = False) -> IQ:
     """A command and its acknowledgement, 1 ms later."""
     home = rng.integers(0xC0, 0x100, 4).tolist()
     command = [0x9F, 0x03, *rng.integers(0, 256, int(rng.integers(12, 30))).tolist()]
@@ -158,6 +158,8 @@ def zwave_burst(rng: np.random.Generator, rate: str) -> IQ:
     parts = []
     for header, body in ((1, command), (3, [])):
         bits = _bits([0x55] * preamble + [0xF0, *zwave_frame(home, header, body, rate)])
+        if bad_check:
+            bits[-1] ^= 1
         upper = 1 - bits  # G.9959 sends a 0 on the upper frequency
         if rate == "R1":
             # a 0 rises and a 1 falls; the frame ends with eight symbols that do neither

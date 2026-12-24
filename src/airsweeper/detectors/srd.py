@@ -406,23 +406,68 @@ def _mbus_s(bits: Bits) -> Iterator[_Frame]:
             yield f
 
 
-def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
+def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
     longest = 170 if mode == "R3" else 64
+    data = _pack(bits[: 8 * longest])
+    if len(data) < 10 or not 10 <= data[7] <= longest:
+        return None
+    frame = data[: data[7]]
+    if len(frame) < data[7]:
+        good = False
+    elif mode == "R3":
+        good = _crc(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
+    else:
+        total = 0xFF
+        for byte in frame:
+            total ^= byte
+        good = total == 0
+    return _Frame("zwave", mode, good), frame
+
+
+def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
     for at in _find(bits, SYNC_ZWAVE, 1):
-        data = _pack(bits[at : at + 8 * longest])
-        if len(data) < 10 or not 10 <= data[7] <= longest:
-            continue
-        frame = data[: data[7]]
-        if len(frame) < data[7]:
-            good = False
-        elif mode == "R3":
-            good = _crc(frame[:-2], 0x1021, 0x1D0F) == frame[-2] << 8 | frame[-1]
-        else:
-            total = 0xFF
-            for byte in frame:
-                total ^= byte
-            good = total == 0
-        yield _Frame("zwave", mode, good)
+        if result := _zwave_frame(bits[at:], mode):
+            yield result[0]
+
+
+def _r2_retry(burst: _Burst, rate: int) -> _Frame | None:
+    """Fit both preamble lines, then compare levels half a symbol apart.
+
+    The alternating G.9959 preamble puts lines 20 kHz either side of the centre.
+    Two timing votes must agree on a checked frame. These are still just one
+    transmission for the two-frame rule.
+    """
+    if rate < 125_000 or not 0.0035 <= burst.seconds <= 0.018:
+        return None
+    n = round(rate * 0.0005)
+    if burst.iq.size < 4 * n:
+        return None
+    power = abs(fft.fft(burst.iq[: 4 * n].reshape(4, n), axis=1)) ** 2
+    bins = np.arange(-6, 7)
+    paired = np.minimum(power[:, bins - 10], power[:, bins + 10]).mean(axis=0)
+    if paired.max() <= 8 * np.median(power):
+        return None
+    offset = bins[paired.argmax()] * rate / n
+    shifted = burst.iq * np.exp(-2j * np.pi * offset * np.arange(burst.iq.size) / rate)
+    filtered = signal.fftconvolve(shifted, signal.firwin(77, 39000, fs=rate), mode="same")
+    step = rate / 40000
+    delay = round(step / 2)
+    track = ndimage.uniform_filter1d((filtered[delay:] * filtered[:-delay].conj()).imag, delay)
+    votes: Counter[bytes] = Counter()
+    for phase in range(10):
+        indices = np.arange(phase * step / 10, len(track) - 1, step).round().astype(int)
+        bits = (track[indices] < 0).astype(np.uint8)
+        for at in _find(bits, SYNC_ZWAVE, 1):
+            if at < 88 or np.count_nonzero(np.diff(bits[at - 88 : at - 8])) < 69:
+                continue
+            checked = _zwave_frame(bits[at:], "R2")
+            if checked and checked[0].checked:
+                frame, word = checked
+                votes[word] += 1
+                if votes[word] >= 2:
+                    return frame
+                break
+    return None
 
 
 @cache
@@ -1233,7 +1278,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 10
+    version = 11
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1296,10 +1341,19 @@ class ShortRange:
                 track = _box(burst.track, 0.6 * rate_hz / mode.baud)
                 low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
                 rate = _rate(track, rate_hz, low, high)
-                if rate.line_db < 8:
+                if rate.line_db < 8 and mode.name != "R2":
                     continue
-                values = _symbols(burst.track, rate_hz, rate.baud) + subject.candidate.centre_hz
-                found = list(_frames(values, mode))
+                found = []
+                if rate.line_db >= 8:
+                    values = _symbols(burst.track, rate_hz, rate.baud)
+                    if mode.name == "R2" and abs(_middle(values)) > subject.candidate.width_hz / 2:
+                        continue
+                    found = list(_frames(values + subject.candidate.centre_hz, mode))
+                if mode.name == "R2" and not any(f.checked for f in found):
+                    recovered = _r2_retry(burst, rate_hz)
+                    if recovered:
+                        frames.append((mode, recovered, mode.baud))
+                        continue
                 if mode.name == "Zigbee" and not any(f.checked for f in found):
                     checked = next(
                         _sun_fsk(burst, rate_hz, subject.candidate.centre_hz, mode), None
