@@ -96,6 +96,18 @@ same recording and frequency, with matching slots when known. The page shows the
 transcript documents already present there. Grouping does not copy transcripts.
 The player joins clear clips on demand with FFmpeg and omits duplicate receptions.
 
+## Sigfox uplink
+
+The offline `sigfox` mode takes a 250 kHz channel centred on 868.13 MHz.
+A bank of 25 Hz bins locates narrow carriers across the 192 kHz uplink band.
+The reader checks the [uplink frame](https://github.com/Jeija/renard-spec/blob/master/tex/uplink.tex)
+at 100 baud, reversing the code of the second and third copies before CRC-16.
+Each connected ridge of equal maxima counts once. If more than 128 in-band
+peaks remain, the reader warns even for an empty result and marks every
+checked frame in that window with `candidate_limit_reached`.
+It saves the header and carrier offset. Simultaneous carriers use the offset
+as the event index. The check detects radio errors and leaves the MAC unverified.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
@@ -733,7 +745,7 @@ against.
 | 1 | Mobile and broadcast | GSM and GSM-R, LTE, NR, DAB, DVB-T, DVB-T2 | own: FCCH tone and timing, sync signals, cyclic prefix, null symbol | measured |
 | 2 | Trunking control | DMR Tier III, P25 control, MPT1327, EDACS, SmartNet | own | decoded where a code is published; else measured |
 | 2 | Signalling tones and old pagers | DTMF, ZVEI, CCIR, EEA; ERMES | multimon-ng; own | measured |
-| 2 | Low-power networks | Sigfox, Z-Wave, Wireless M-Bus | own | measured; decoded by checksum for the last two |
+| 2 | Low-power networks | Sigfox, Z-Wave, Wireless M-Bus | own | measured; decoded by checksum for the last two; offline Sigfox RC1 uplink by CRC-16 |
 | 2 | Weather balloons | RS41; DFM, M10 and M20, iMet, LMS6, Meisei | own frame headers | decoded for RS41; others measured |
 | 2 | Amateur | CW, RTTY, PSK31, FT8, SSTV | own | measured |
 | 2 | Satellite | Meteor LRPT, Inmarsat STD-C, Iridium, 406 MHz beacons, amateur | own: symbol rate, burst timing | measured or likely |
