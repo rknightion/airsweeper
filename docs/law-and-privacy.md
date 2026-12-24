@@ -25,7 +25,7 @@ Other countries draw the line elsewhere. In some, owning a receiver for certain 
 - **To prove a type, a detector may check a message.** It counts the checksums that were right and throws the message away. Names, addresses, call signs, radio numbers and positions are never stored as facts.
 - **Storing messages is off until you turn it on**, for each type, with `store_for` under `[content]`. If you do, what you may do with the result is up to your law and to you.
 - **It does not break encryption.** TETRA, DMR and others are named from the parts that are always sent in the open.
-- **The recorder, analyser and web page leave voice as samples.** Running [listen](listen.md) is a separate, explicit choice to export speech and identifying information. It does not change the content settings of a sweep. Use it only where you have lawful authority. It skips calls marked as encrypted.
+- **The recorder and analyser leave voice as samples.** Running [listen](listen.md) or [harvest](operations.md#check-known-channels) is a separate, explicit choice to retain speech and identifying information. It does not change the content settings of a sweep. Use it only where you have lawful authority. Calls marked as encrypted have no audio. The optional conversation page can expose retained calls to anyone who can reach the web server.
 
 The export can identify people through file names, times, voices, source and destination numbers, and locations. Keep the whole folder private, including its CSV and position files. Only give the reader trusted recordings. The decoder runs locally and may create temporary files containing these details. Deleting a recording leaves your exports in place.
 
@@ -41,4 +41,4 @@ A sweep also says something about you: what is on air at your home, how strongly
 
 ## What leaves your computer
 
-Nothing. The page loads nothing from elsewhere, and airsweeper sends no statistics. The one command that uses the internet is `fetch-register`, which downloads a public file from Ofcom.
+The page loads nothing from elsewhere, and telemetry is off by default. `fetch-register` downloads a public file from Ofcom. If you configure [telemetry](telemetry.md), diagnostics go to your chosen receiver. The optional [embedding command](listen.md#search-a-private-copy) sends selected message text to your chosen server when you use `--execute`. The speech service sends audio to a local server only when you configure that profile. Fetching optional noise-reduction weights also uses the network.
