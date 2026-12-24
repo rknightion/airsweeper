@@ -23,3 +23,10 @@ told_by = "shape"
 description = "A signal with nothing sent on it. When steady it is often a clock harmonic. When short it is often a transmitter that is on while nobody speaks."
 widths_hz = [0, 8000]
 waveform = ["carrier"]
+
+[ethernet-100tx]
+label = "Idle 100BASE-TX Ethernet"
+kind = "interference"
+told_by = "shape"
+parent = "comb-steady"
+description = "A cable or port radiating the idle pattern of a 100 Mbit/s Ethernet link. The detector checks the relative strengths of the lines across a wide slice."

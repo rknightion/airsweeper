@@ -88,6 +88,20 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
     `test_program.py`.
 
+### Packet and interference detectors
+
+The band plan reads the minimum preamble duration from the type list. It compares that duration with the
+longest continuous burst. The paging detectors can still identify a partial transmission from a run of
+checked words. Adding the durations of separate hops would let a hopper take a pager name.
+
+The short-range detectors share their burst search across X3D, RAMSES II, Toyota-type tyre sensors,
+Si443x packets and the unnamed CRC-8 sensor. Checks run in process. The type list and the benchmark
+cover each format separately. No extra program is needed.
+
+The steady comb detector compares the line powers in the survey with the calculated 100BASE-TX idle
+spectrum. An Ethernet trial needs a wider slice than the usual 2.4 MS/s. A generator can set
+`min_rate_hz` for this, and the trial raises its sampling rate to match.
+
 ## Overview
 
 airsweeper sweeps a wide stretch of radio spectrum with one or more software-defined radios (SDRs), keeps the raw

@@ -1,10 +1,11 @@
-"""Local interference, as clocks, power supplies and switches make it."""
+"""Local interference, as clocks, power supplies and switches make it. Idle 100BASE-TX follows ANSI X3.263."""
 
 from __future__ import annotations
 
 import numpy as np
+from scipy import fft
 
-from airsweeper.synth.base import IQ, Generator
+from airsweeper.synth.base import IQ, Generator, unit
 
 RATE = 2_000_000
 
@@ -64,7 +65,43 @@ def carrier(rng: np.random.Generator, seconds: float) -> IQ:
     return np.exp(2j * np.pi * phase).astype(np.complex64)
 
 
+ETHERNET_RATE = 4_800_000
+
+
+def ethernet(rng: np.random.Generator, seconds: float, *, shuffled: bool = False) -> IQ:
+    """A slice of the idle MLT-3 spectrum, with optional wrong line strengths."""
+    stream = [1] * 11
+    for _ in range(2047):
+        stream.append(stream[-11] ^ stream[-9])
+    stage = 0
+    wave = []
+    for bit in stream[11:] * 4:
+        if not bit:
+            stage = (stage + 1) % 4
+        wave.append((0, 1, 0, -1)[stage])
+    spacing = 125e6 / len(wave)
+    centre = rng.uniform(140e6, 170e6)
+    lines = np.arange(round((centre - 2.25e6) / spacing), round((centre + 2.25e6) / spacing))
+    coefficients = np.fft.fft(wave)[lines % len(wave)] * np.sinc(lines / len(wave))
+    if shuffled:
+        # Keep exactly the same teeth and power distribution.
+        for parity in (0, 1):
+            rng.shuffle(coefficients[parity::2])
+    spectrum = np.zeros(round(seconds * ETHERNET_RATE), np.complex64)
+    indices = np.rint((lines * spacing - centre) * seconds).astype(int)
+    spectrum[indices] = coefficients
+    return unit(fft.ifft(spectrum))
+
+
 GENERATORS = (
+    Generator(
+        "ethernet-100tx",
+        ETHERNET_RATE,
+        4_500_000,
+        (140_000_000, 170_000_000),
+        ethernet,
+        min_rate_hz=ETHERNET_RATE,
+    ),
     Generator("comb-steady", RATE, 21_000, (433_920_000, 433_920_000), steady_comb, 2.0),
     Generator("comb-pulsed", RATE, 21_000, (433_920_000, 433_920_000), pulsed_comb, 2.0),
     Generator("pulses", RATE, 1_900_000, (433_920_000, 433_920_000), pulses, 2.0),
