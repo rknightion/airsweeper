@@ -11,6 +11,12 @@ This page is made by `airsweeper detectors --markdown`. "Good" means that the de
 that it finds fewer than that, though the names it gives are sound. "Experimental" means that its name was
 given wrongly in more than 1% of trials, so it is never shown as more than "likely".
 
+## alternation
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Short FM pulse with 32 kHz alternation | misses some | real and synthetic recordings | - | A half or one millisecond pulse with a regular change of tone at its start. The device and message format are unknown. |
+
 ## amateur
 
 | Type | Status | Tested against | Also checked with | What it is |
