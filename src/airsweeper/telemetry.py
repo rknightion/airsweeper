@@ -1,7 +1,8 @@
 """Opt-in radio job telemetry. Install the otel extra and set an OTLP HTTP endpoint.
 
 Call init in each process after spawning. Pass only job.token to other processes.
-Jobs can overlap. The dispatch thread owns the SDK and all exporter work. No
+Jobs can overlap. The SDK starts each span locally so the caller can pass its
+sampling decision on immediately. The dispatch thread owns exporter work. No
 application logger, command arguments, exception text or decoded values are read.
 """
 
@@ -281,7 +282,8 @@ def _valid(token):
             and int(token[k], 16)
             for k, size in (("traceId", 32), ("spanId", 16))
         )
-        and token.get("traceFlags", 1) in (0, 1)
+        and isinstance(token.get("traceFlags", 1), int)
+        and 0 <= token.get("traceFlags", 1) <= 255
     )
 
 
@@ -290,21 +292,41 @@ def start(recording=None, parent=None, *, kind="recording"):
         kind = "recording"
     owner = _run
     if owner and owner.pid == os.getpid() and not owner.closed:
-        with contextlib.suppress(OSError, TypeError, ValueError):
-            incoming = parent.copy() if parent and _valid(parent) else {}
-            token = {
-                "traceId": incoming.get("traceId") or os.urandom(16).hex(),
-                "spanId": os.urandom(8).hex(),
-                "traceFlags": incoming.get("traceFlags", 1),
-            }
+        with contextlib.suppress(*_SDK_ERRORS):
+            from opentelemetry import trace
+            from opentelemetry.context import Context
+
+            ctx = Context()
+            links = []
+            if parent is not None and _valid(parent):
+                remote = trace.SpanContext(
+                    int(parent["traceId"], 16),
+                    int(parent["spanId"], 16),
+                    is_remote=True,
+                    trace_flags=trace.TraceFlags(parent.get("traceFlags", 1)),
+                )
+                ctx = trace.set_span_in_context(trace.NonRecordingSpan(remote), ctx)
+                links = [trace.Link(remote)]
             name = os.path.basename(os.fspath(recording)) if recording else ""
             if not re.fullmatch(
                 r"[a-zA-Z0-9_.-]{1,160}[.](?:sigmf-(?:meta|data)(?:[.]zst)?|iq|zst|wav|raw|bin)",
                 name,
             ):
                 name = ""
-            if owner.put("start", token["spanId"], token.copy(), incoming, name, kind):
+            attrs = {"radio.recording": name} if name else {}
+            stamp = time.time_ns()
+            span = owner.tracer.start_span(
+                kind, context=ctx, links=links, start_time=stamp, attributes=attrs
+            )
+            sc = span.get_span_context()
+            token = {
+                "traceId": trace.format_trace_id(sc.trace_id),
+                "spanId": trace.format_span_id(sc.span_id),
+                "traceFlags": int(sc.trace_flags),
+            }
+            if owner.put("start", token["spanId"], span, attrs, kind, stamp=stamp):
                 return Job(owner, token)
+            span.end()
     return Job()
 
 
@@ -344,16 +366,17 @@ def init(service, instance="main", source=None, *, decoders=()):
         return
     if os.getenv("OTEL_SDK_DISABLED", "").lower() == "true":
         return
-    base = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").rstrip("/")
-    endpoints = {
-        s: os.getenv(f"OTEL_EXPORTER_OTLP_{s.upper()}_ENDPOINT")
-        or (base + "/v1/" + s if base else "")
+    # Opt in per signal. The SDK resolves the actual URLs, headers and compression.
+    signals = {
+        s
         for s in _SIGNALS
+        if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+        or os.getenv(f"OTEL_EXPORTER_OTLP_{s.upper()}_ENDPOINT")
     }
-    if not any(endpoints.values()):
+    if not signals:
         return
     try:
-        run = _Run(service, instance, source or __file__, endpoints)
+        run = _Run(service, instance, source or __file__, signals)
         run.allowed = _DECODERS.union(
             d.lower()
             for d in tuple(decoders)[:256]
@@ -366,7 +389,7 @@ def init(service, instance="main", source=None, *, decoders=()):
             and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
         ):
             signal.signal(signal.SIGTERM, _terminate)
-    except _INIT_ERRORS:
+    except _SDK_ERRORS:
         return
 
 
@@ -374,7 +397,24 @@ atexit.register(shutdown)
 
 
 class _Run:
-    def __init__(self, service, instance, source, endpoints):
+    def __init__(self, service, instance, source, signals):
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+
+        with (Path(source) if Path(source).is_file() else Path(__file__)).open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
+        resource = Resource(
+            {
+                "service.name": service,
+                "service.namespace": "airsweeper",
+                "service.version": digest,
+                "service.instance.id": _instance(instance),
+            }
+        )
+        # Create spans before returning their tokens. No exporter runs here.
+        # The dispatch thread attaches batch processors before ending any span.
+        self.tp = TracerProvider(resource=resource, shutdown_on_exit=False)
+        self.tracer = self.tp.get_tracer("airsweeper.telemetry")
         self.pid = os.getpid()
         self.closed = False
         self.ready = False
@@ -383,14 +423,14 @@ class _Run:
         self.q = queue.Queue(512)
         self.thread = threading.Thread(
             target=self.dispatch,
-            args=(service, instance, source, endpoints),
+            args=(service, instance, self.tp, signals),
             daemon=True,
             name="radio-otel",
         )
 
-    def put(self, *item):
+    def put(self, *item, stamp=None):
         try:
-            self.q.put_nowait((time.time_ns(), *item))
+            self.q.put_nowait((time.time_ns() if stamp is None else stamp, *item))
             return True
         except queue.Full:
             self.lost += 1
@@ -453,7 +493,7 @@ class _Bridge(logging.Handler):
 
 
 class _Providers:
-    def __init__(self, service, instance, source, endpoints):
+    def __init__(self, service, instance, provider, signals):
         from importlib.metadata import version
 
         from opentelemetry import trace
@@ -464,63 +504,32 @@ class _Providers:
         from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
         from opentelemetry.sdk.metrics import MeterProvider
         from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
-        from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
-
-        class Reserved(RandomIdGenerator):
-            # The caller can pass these IDs to a worker before the SDK finishes loading.
-            pending = None
-
-            def generate_span_id(self):
-                return (
-                    int(self.pending["spanId"], 16)
-                    if self.pending
-                    else int.from_bytes(os.urandom(8), "big") or 1
-                )
-
-            def generate_trace_id(self):
-                return (
-                    int(self.pending["traceId"], 16)
-                    if self.pending
-                    else int.from_bytes(os.urandom(16), "big") or 1
-                )
 
         self.trace = trace
-        self.ids = Reserved()
         self.live = {}
         self.stats = Counter(files_done=0, seconds_done=0)
         self.absolute = {}
         self.began = time.monotonic()
         self.sdk_version = version("opentelemetry-sdk")
         self.labels = {"radio.program": service, "radio.role": instance}
-        with (Path(source) if Path(source).is_file() else Path(__file__)).open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
-        resource = Resource(
-            {
-                "service.name": service,
-                "service.namespace": "airsweeper",
-                "service.version": digest,
-                "service.instance.id": _instance(instance),
-            }
-        )
-        self.tp = TracerProvider(resource=resource, id_generator=self.ids, shutdown_on_exit=False)
+        self.tp = provider
+        resource = provider.resource
         self.lp = LoggerProvider(resource=resource, shutdown_on_exit=False)
-        if endpoints["traces"]:
+        if "traces" in signals:
             self.tp.add_span_processor(
                 BatchSpanProcessor(
-                    OTLPSpanExporter(endpoint=endpoints["traces"], timeout=0.25),
+                    OTLPSpanExporter(timeout=0.25),
                     max_queue_size=512,
                     max_export_batch_size=128,
                     schedule_delay_millis=500,
                     export_timeout_millis=500,
                 )
             )
-        if endpoints["logs"]:
+        if "logs" in signals:
             self.lp.add_log_record_processor(
                 BatchLogRecordProcessor(
-                    OTLPLogExporter(endpoint=endpoints["logs"], timeout=0.25),
+                    OTLPLogExporter(timeout=0.25),
                     max_queue_size=512,
                     max_export_batch_size=128,
                     schedule_delay_millis=500,
@@ -532,10 +541,10 @@ class _Providers:
         self.log.propagate = False
         self.log.addHandler(_Bridge(self.lp.get_logger("airsweeper.telemetry")))
         readers = []
-        if endpoints["metrics"]:
+        if "metrics" in signals:
             readers.append(
                 PeriodicExportingMetricReader(
-                    OTLPMetricExporter(endpoint=endpoints["metrics"], timeout=0.25),
+                    OTLPMetricExporter(timeout=0.25),
                     export_interval_millis=math.inf,
                 )
             )
@@ -577,37 +586,13 @@ class _Providers:
             level, name, extra={"when": stamp, "span_context": job["context"], "fields": fields}
         )
 
-    def begin(self, stamp, key, token, parent, filename, kind):
+    def begin(self, stamp, key, span, attrs, kind):
         from opentelemetry.context import Context
 
-        t = self.trace
-        ctx = Context()
-        links = []
-        if parent:
-            remote = t.SpanContext(
-                int(parent["traceId"], 16),
-                int(parent["spanId"], 16),
-                True,
-                t.TraceFlags(token["traceFlags"]),
-            )
-            ctx = t.set_span_in_context(t.NonRecordingSpan(remote), ctx)
-            links = [t.Link(remote)]
-        attrs = {"radio.recording": filename} if filename else {}
-        self.ids.pending = token
-        try:
-            span = self.tracer.start_span(
-                kind,
-                context=ctx,
-                links=links,
-                start_time=stamp,
-                attributes=attrs,
-            )
-        finally:
-            self.ids.pending = None
         job = {
             "span": span,
             "kind": kind,
-            "context": t.set_span_in_context(span, ctx),
+            "context": self.trace.set_span_in_context(span, Context()),
             "attrs": attrs,
             "phase": "queue",
             "intervals": {},

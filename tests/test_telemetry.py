@@ -14,6 +14,8 @@ from airsweeper import telemetry as ot
 @pytest.fixture
 def receiver(monkeypatch):
     seen = []
+    for signal in ("TRACES", "METRICS", "LOGS"):
+        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{signal}_ENDPOINT", raising=False)
 
     class Sink(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -265,3 +267,85 @@ def test_queue_starts_at_recording_start(receiver, monkeypatch, explicit, outcom
     }
     assert totals == ({"queue": 3, "load": 4} if outcome == "load" else {"queue": 3})
     assert sum(totals.values()) == (root.end_time_unix_nano - root.start_time_unix_nano) / 1e9
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [
+        "always_off",
+        "parentbased_always_off",
+        "parentbased_traceidratio",
+        "parentbased_always_on",
+        "always_on",
+    ],
+)
+def test_worker_obeys_root_sampling_across_processes(receiver, monkeypatch, sampler):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", sampler)
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER_ARG", "0.5")
+    ot.init("example")
+    # Supply both ends of the ID range so the ratio case cannot pass by chance.
+    from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
+
+    ids = iter([1, 2**128 - 1, 2, 2**128 - 2])
+    monkeypatch.setattr(RandomIdGenerator, "generate_trace_id", lambda self: next(ids))
+    roots = [ot.start() for _ in range(4)]
+    tokens = [root.token for root in roots]
+    code = """import json, sys
+from airsweeper import telemetry as t
+t.init("example", "worker")
+for token in json.load(sys.stdin):
+    job = t.start(parent=token, kind="worker")
+    job.phase("decode")
+    job.finish()
+t.shutdown()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps(tokens),
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    for root in roots:
+        root.finish()
+    ot.shutdown()
+    logs, spans, _ = signals(receiver)
+    assert len({s.trace_id for s in logs}) == len(tokens)
+    selected = {s.trace_id.hex() for s in spans if s.name == "recording"}
+    assert {s.trace_id.hex() for s in spans} == selected
+    if sampler.endswith("always_off"):
+        assert not spans
+    elif sampler.endswith("always_on"):
+        assert len(selected) == len(tokens)
+    else:
+        assert 0 < len(selected) < len(tokens)
+    for token in tokens:
+        trace_id = token["traceId"]
+        assert bool(token["traceFlags"] & 1) == (trace_id in selected)
+        if trace_id in selected:
+            group = [s for s in spans if s.trace_id.hex() == trace_id]
+            assert sorted(s.name for s in group) == [
+                "decode",
+                "queue",
+                "queue",
+                "recording",
+                "worker",
+            ]
+            (worker,) = [s for s in group if s.name == "worker"]
+            assert worker.parent_span_id.hex() == token["spanId"] == worker.links[0].span_id.hex()
+
+
+def test_signal_specific_endpoint(receiver, monkeypatch):
+    import os
+
+    base = os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"]
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", base + "/custom/traces")
+    ot.init("example")
+    ot.start().finish()
+    ot.shutdown()
+    assert {path for path, _ in receiver} == {"/custom/traces"}
