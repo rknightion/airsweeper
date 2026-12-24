@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 
 import numpy as np
 from numpy.typing import NDArray
@@ -89,7 +89,8 @@ class Hit:
 class Bank:
     """The busiest few seconds of a channel, at whatever rate a waveform needs."""
 
-    def __init__(self, channel: Channel, seconds: float = SECONDS) -> None:
+    def __init__(self, channel: Channel, seconds: float = SECONDS, *, mixed: bool = False) -> None:
+        self.mixed = mixed
         self.rate = channel.rate_hz
         part = self._busiest(channel, seconds)
         self.iq = channel.iq[part]
@@ -215,7 +216,9 @@ class Symbols:
         out = [self._hit(int(peak) - 1, levels, found) for peak in peaks]
         return [hit for hit in out if hit]
 
-    def fold(self, levels: Floats, period: int, least: float = 0.75) -> list[Hit]:
+    def fold(
+        self, levels: Floats, period: int, least: float = 0.75, *, mixed: bool = False
+    ) -> list[Hit]:
         """A sync word too short to stand alone, found because it returns every period symbols."""
         found = self._match(levels)
         samples = period * self.sps
@@ -223,16 +226,25 @@ class Symbols:
         if frames < 4:
             return []
         best: tuple[int, int, NDArray[np.intp]] = (0, 0, np.zeros(0, np.intp))
+        best_score = 0.0
         for sign in (1, -1):
             near = ndimage.maximum_filter1d(sign * found[0], 3)
-            good = near[: frames * samples].reshape(frames, samples) > least
-            # the sum and not the count, which is the same over most of a symbol
-            total = np.where(good, near[: frames * samples].reshape(frames, samples), 0).sum(axis=0)
-            phase = int(np.argmax(total))
-            rows = np.flatnonzero(good[:, phase])
+            peaks = near[: frames * samples].reshape(frames, samples)
+            # In a mixed probe, a weak correlation with a longer, unrelated
+            # frame train should not outvote the shorter, stronger sync.
+            weights = np.maximum(peaks - least, 0) if mixed else np.where(peaks > least, peaks, 0)
+            phase = int(np.argmax(weights.sum(axis=0)))
+            rows = np.flatnonzero(peaks[:, phase] > least)
             on_air = int(self.on[phase : frames * samples : samples].sum())
-            if rows.size >= max(4, 0.5 * on_air) and rows.size > best[2].size:
+            if mixed and rows.size >= 4:
+                # Require the same density within the run itself. A different
+                # signal can occupy the rest of the probe.
+                rows = max(np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1), key=len)
+                on_air = int(rows[-1] - rows[0] + 1)
+            score = float(weights[rows, phase].sum()) if mixed else rows.size
+            if rows.size >= max(4, 0.5 * on_air) and score > best_score:
                 best = sign, phase, rows
+                best_score = score
         sign, phase, rows = best
         out = []
         for row in rows.tolist():
@@ -610,7 +622,14 @@ def tier3_blocks(reading: DmrReading) -> int:
     return reading.controls[ALOHA, 0] + reading.controls[BROADCAST, 0]
 
 
-def _dmr(bank: Bank) -> tuple[Evidence, ...] | None:
+@dataclass(frozen=True, slots=True)
+class Reading:
+    evidence: Evidence
+    hits: list[Hit]
+    wave: Waveform
+
+
+def _dmr(bank: Bank) -> tuple[Reading, ...] | None:
     reading = read_dmr(bank)
     if reading is None:
         return None
@@ -641,14 +660,20 @@ def _dmr(bank: Bank) -> tuple[Evidence, ...] | None:
         if reading.private is not None:
             facts["encrypted"] = reading.private
     count, needed = (reading.votes, 5) if decoded else (len(reading.hits), 3)
-    return (_evidence("dmr", decoded, count, needed, facts),)
+    return (_reading(DMR, reading.hits, "dmr", decoded, count, needed, facts),)
 
 
-def _evidence(
-    name: str, decoded: bool, count: int, needed: int, facts: dict[str, float | str | bool]
-) -> Evidence:
+def _reading(
+    wave: Waveform,
+    hits: list[Hit],
+    name: str,
+    decoded: bool,
+    count: int,
+    needed: int,
+    facts: dict[str, float | str | bool],
+) -> Reading:
     certainty = Certainty.DECODED if decoded else Certainty.MEASURED
-    return Evidence(name, certainty, score_count(count, needed), facts)
+    return Reading(Evidence(name, certainty, score_count(count, needed), facts), hits, wave)
 
 
 # ---------------------------------------------------------------- P25
@@ -713,7 +738,7 @@ def _p25_cipher(symbols: Symbols, units: list[tuple[Hit, int]]) -> bool | None:
     return seen.most_common(1)[0][0] != 0x80
 
 
-def _p25_1(bank: Bank) -> tuple[Evidence, ...] | None:
+def _p25_1(bank: Bank) -> tuple[Reading, ...] | None:
     reading = read_p25(bank)
     if reading is None:
         return None
@@ -738,7 +763,10 @@ def _p25_1(bank: Bank) -> tuple[Evidence, ...] | None:
         if cipher is not None:
             facts["encrypted"] = cipher
     count, needed = (len(reading.units), 2) if decoded else (len(reading.hits), 3)
-    return (_evidence("p25-1", decoded, count, needed, facts),)
+    grid = (
+        [hit for hit, _ in reading.units] if decoded else evenly(clear, 36 * P25.sps, 0.8 * P25.sps)
+    )
+    return (_reading(P25, grid, "p25-1", decoded, count, needed, facts),)
 
 
 # A phase difference over one symbol of H-DQPSK is a 4-level signal: 45 degrees is 750 Hz.
@@ -746,7 +774,7 @@ P25_TWO = Waveform(6000, 4, 5600, one_symbol(6000), (450, 1000))
 P25_TWO_SYNC = "575D57F7FF"
 
 
-def _p25_2(bank: Bank) -> tuple[Evidence, ...] | None:
+def _p25_2(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(P25_TWO)
     slot = 180 * symbols.sps
     hits = evenly(symbols.hits(levels_of(P25_TWO_SYNC), 0.8), slot, symbols.sps)
@@ -760,7 +788,7 @@ def _p25_2(bank: Bank) -> tuple[Evidence, ...] | None:
     if first + rest[0][1] < 0.8 * len(hits):
         return None
     facts: dict[str, float | str | bool] = {"symbol_rate": 6000, "role": "base"}
-    return (_evidence("p25-2", False, len(hits), 4, facts),)
+    return (_reading(P25_TWO, hits, "p25-2", False, len(hits), 4, facts),)
 
 
 # ---------------------------------------------------------------- YSF
@@ -768,7 +796,7 @@ def _p25_2(bank: Bank) -> tuple[Evidence, ...] | None:
 YSF_SYNC = "D471C9634D"
 
 
-def _ysf(bank: Bank) -> tuple[Evidence, ...] | None:
+def _ysf(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(_RRC_4800)
     hits = evenly(symbols.hits(levels_of(YSF_SYNC), 0.82), 480 * symbols.sps, symbols.sps)
     if len(hits) < 2:
@@ -798,7 +826,7 @@ def _ysf(bank: Bank) -> tuple[Evidence, ...] | None:
     if passed >= 2:
         facts["carries"] = kinds.most_common(1)[0][0]
     count, needed = (passed, 2) if passed >= 2 else (len(hits), 3)
-    return (_evidence("ysf", passed >= 2, count, needed, facts),)
+    return (_reading(_RRC_4800, hits, "ysf", passed >= 2, count, needed, facts),)
 
 
 # ---------------------------------------------------------------- D-STAR
@@ -833,7 +861,7 @@ def _dstar_header(symbols: Symbols, hit: Hit) -> Ints | None:
     return bits[:312] if crc16(bits[:312], start=0xFFFF) ^ 0xFFFF == number(bits[312:]) else None
 
 
-def _dstar(bank: Bank) -> tuple[Evidence, ...] | None:
+def _dstar(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(DSTAR)
     alike = symbols.hits(DSTAR_DATA, 0.72)
     frames = evenly(alike, 2016 * symbols.sps, symbols.sps)
@@ -851,12 +879,12 @@ def _dstar(bank: Bank) -> tuple[Evidence, ...] | None:
         if header is not None:
             facts["deviation"] = float(np.median([abs(hit.inner) for hit in [start, *frames]]))
             facts["carries"] = "data" if header[7] else "voice"
-            return (_evidence("dstar", True, 1 + len(frames), 2, facts),)
+            return (_reading(DSTAR, [start, *frames], "dstar", True, 1 + len(frames), 2, facts),)
     # the sync word is mostly 1010..., so a steady tone looks like it everywhere
     if len(frames) < max(3, 0.2 * len(alike)):
         return None
     facts["deviation"] = float(np.median([abs(hit.inner) for hit in frames]))
-    return (_evidence("dstar", False, len(frames), 3, facts),)
+    return (_reading(DSTAR, frames, "dstar", False, len(frames), 3, facts),)
 
 
 # ---------------------------------------------------------------- M17
@@ -875,12 +903,13 @@ def _m17_order() -> tuple[Ints, Ints]:
     return (45 * x + 92 * x * x) % 368, mask
 
 
-def _m17(bank: Bank) -> tuple[Evidence, ...] | None:
+def _m17(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(M17)
     # the link setup sync word is the stream one upside down, so fold keeps the commoner of the two
-    hits = symbols.fold(levels_of(M17_STREAM), 192)
+    hits = symbols.fold(levels_of(M17_STREAM), 192, mixed=bank.mixed)
     order, mask = _m17_order()
     chunks: dict[int, Counter[int]] = {}
+    verified: list[Hit] = []
     counts: list[tuple[int, int]] = []
     for hit in hits:
         levels = symbols.read(hit, 8, 184)
@@ -898,6 +927,7 @@ def _m17(bank: Bank) -> tuple[Evidence, ...] | None:
             continue
         counts.append((round((hit.at - hits[0].at) / (192 * symbols.sps)), place))
         chunks.setdefault(place, Counter())[value >> 8] += 1
+        verified.append(hit)
     # A random frame passes four Golay checks one time in 80. The counter must then keep step too.
     steps = Counter((place - frame) % 6 for frame, place in counts)
     in_step = steps.most_common(1)[0][1] if steps else 0
@@ -921,7 +951,7 @@ def _m17(bank: Bank) -> tuple[Evidence, ...] | None:
             content = {1: "data", 2: "voice", 3: "mixed"}.get(kind >> 1 & 3)
             if content:
                 facts["carries"] = content
-    return (_evidence("m17", True, in_step, 5, facts),)
+    return (_reading(M17, verified, "m17", True, in_step, 5, facts),)
 
 
 # ---------------------------------------------------------------- NXDN and dPMR
@@ -941,46 +971,46 @@ def _nxdn_signs() -> Floats:
     return np.array(signs, float)
 
 
-def _nxdn(bank: Bank) -> tuple[Evidence, ...] | None:
-    for wave in (NARROW, NXDN_WIDE):
-        symbols = bank.symbols(wave)
-        hits = symbols.fold(levels_of(NXDN_SYNC), 192)
-        links: Counter[int] = Counter()
-        for hit in hits:
-            levels = symbols.read(hit, 10, 8)
-            # link information uses only the outer levels, and the last bit is a parity bit
-            if levels is None or np.abs(levels).min() < 1.6:
-                continue
-            bits = (levels * _nxdn_signs() < 0).astype(np.int64)
-            if bits[:4].sum() % 2 == bits[7]:
-                links[int(number(bits[:7]))] += 1
-        good = sum(links.values())
-        if good < max(4, 0.4 * len(hits)):
+def _nxdn(bank: Bank, *, wave: Waveform) -> tuple[Reading, ...] | None:
+    symbols = bank.symbols(wave)
+    hits = symbols.fold(levels_of(NXDN_SYNC), 192, mixed=bank.mixed)
+    links: Counter[int] = Counter()
+    verified: list[Hit] = []
+    for hit in hits:
+        levels = symbols.read(hit, 10, 8)
+        # link information uses only the outer levels, and the last bit is a parity bit
+        if levels is None or np.abs(levels).min() < 1.6:
             continue
-        facts: dict[str, float | str | bool] = {
-            "symbol_rate": wave.baud,
-            "deviation": symbols.deviation(hits),
-        }
-        link, seen = links.most_common(1)[0]
-        if seen >= 0.5 * good:
-            channel, use, steal = link >> 5, link >> 3 & 3, link >> 1 & 3
-            if channel == 0:
-                facts["carries"] = "control"
-            elif use == 1:
-                facts["carries"] = "data"
-            elif use < 3 and steal:
-                facts["carries"] = "voice"
-            facts["role"] = "base" if link & 1 else "mobile"
-        return (_evidence("nxdn", False, good, 4, facts),)
-    return None
+        bits = (levels * _nxdn_signs() < 0).astype(np.int64)
+        if bits[:4].sum() % 2 == bits[7]:
+            links[int(number(bits[:7]))] += 1
+            verified.append(hit)
+    good = sum(links.values())
+    if good < max(4, 0.4 * len(hits)):
+        return None
+    facts: dict[str, float | str | bool] = {
+        "symbol_rate": wave.baud,
+        "deviation": symbols.deviation(hits),
+    }
+    link, seen = links.most_common(1)[0]
+    if seen >= 0.5 * good:
+        channel, use, steal = link >> 5, link >> 3 & 3, link >> 1 & 3
+        if channel == 0:
+            facts["carries"] = "control"
+        elif use == 1:
+            facts["carries"] = "data"
+        elif use < 3 and steal:
+            facts["carries"] = "voice"
+        facts["role"] = "base" if link & 1 else "mobile"
+    return (_reading(wave, verified, "nxdn", False, good, 4, facts),)
 
 
 DPMR_SYNC = "5FF77D"
 
 
-def _dpmr(bank: Bank) -> tuple[Evidence, ...] | None:
+def _dpmr(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(NARROW)
-    hits = symbols.fold(levels_of(DPMR_SYNC), 384)
+    hits = symbols.fold(levels_of(DPMR_SYNC), 384, mixed=bank.mixed)
     codes = [code for hit in hits if (code := symbols.read(hit, 192, 12)) is not None]
     if len(hits) < 4 or len(codes) < 3:
         return None
@@ -993,7 +1023,7 @@ def _dpmr(bank: Bank) -> tuple[Evidence, ...] | None:
         "symbol_rate": 2400,
         "deviation": symbols.deviation(hits),
     }
-    return (_evidence("dpmr", False, len(hits), 4, facts),)
+    return (_reading(NARROW, hits, "dpmr", False, len(hits), 4, facts),)
 
 
 # ---------------------------------------------------------------- no sync word known
@@ -1059,8 +1089,17 @@ def _unknown(bank: Bank) -> tuple[Evidence, ...] | None:
     return None
 
 
-SYNC_READERS = (_dmr, _p25_1, _ysf, _dstar, _m17, _nxdn, _dpmr, _p25_2)
-READERS = (*SYNC_READERS, _unknown)
+SYNC_READERS: dict[str, Callable[[Bank], tuple[Reading, ...] | None]] = {
+    "dmr": _dmr,
+    "p25-1": _p25_1,
+    "ysf": _ysf,
+    "dstar": _dstar,
+    "m17": _m17,
+    "nxdn48": partial(_nxdn, wave=NARROW),
+    "nxdn96": partial(_nxdn, wave=NXDN_WIDE),
+    "dpmr": _dpmr,
+    "p25-2": _p25_2,
+}
 
 
 def wants_narrow(candidate: Candidate) -> bool:
@@ -1101,13 +1140,13 @@ class DigitalVoice:
         if bank.iq.size < 0.025 * bank.rate:
             return ()
         if not wants_narrow(subject.candidate) or bank.iq.size < 0.1 * bank.rate:
-            return _dmr(bank) or ()
-        for reader in READERS:
+            return tuple(match.evidence for match in _dmr(bank) or ())
+        for reader in SYNC_READERS.values():
             found = reader(bank)
             # an empty answer means recognised, but a control channel: detectors/trunking.py names it
             if found is not None:
-                return found
-        return ()
+                return tuple(match.evidence for match in found)
+        return _unknown(bank) or ()
 
 
 DETECTORS = (DigitalVoice(),)

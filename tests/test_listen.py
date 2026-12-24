@@ -47,9 +47,11 @@ def test_sync_before_external_reader(mode):
     iq = MODES[mode](rng, 2)
     noise = mix([], HZ, RATE, 2, rng, noise_rms=0.27)
     shifted = iq * np.exp(2j * np.pi * 160 * np.arange(iq.size) / RATE)
-    assert recognise((shifted + noise).astype(np.complex64)) == (mode, False)
-    assert recognise(noise, mode) is None
-    assert recognise(iq[:100]) is None
+    assert [(g.mode, g.encrypted) for g in recognise((shifted + noise).astype(np.complex64))] == [
+        (mode, False)
+    ]
+    assert not recognise(noise, mode)
+    assert not recognise(iq[:100])
 
 
 @pytest.mark.parametrize("datatype", ["ci8", "ci16_le", "cf32_le"])
@@ -87,7 +89,7 @@ def test_linked_zstd_and_plain_share_one_clock(tmp_path, datatype):
 
     plain = read()
     assert plain.shape == (2, 2 * RATE)
-    assert [recognise(x) for x in plain] == [("m17", False), ("ysf", False)]
+    assert [[g.mode for g in recognise(x)] for x in plain] == [["m17"], ["ysf"]]
     path.unlink()
     np.testing.assert_array_equal(read(), plain)
 
@@ -453,3 +455,49 @@ def test_gapless_change_keeps_both_inputs_and_dates(reverse):
     assert second.first <= 3 * RATE and second.stop == 6 * RATE
     assert first.onset == pytest.approx(0, abs=RATE // 100)
     assert second.onset == pytest.approx(3 * RATE, abs=RATE // 20)
+
+
+def test_incidental_sync_does_not_split_checked_voice():
+    iq = f.make_m17(np.random.default_rng(23), 6)
+    # The last probe also has a few matches to the DMR slot grid.
+    assert {g.mode for g in recognise(iq[4 * RATE :])} == {"dmr", "m17"}
+    assert [(t.mode, t.stop) for t in transmissions(iq, "auto")] == [("m17", iq.size)]
+
+
+def _continuous(mode, seconds, seed):
+    rng = np.random.default_rng(seed)
+    offset = RATE // 10 if mode in {"m17", "dstar"} else 0
+    return MODES[mode](rng, seconds + 1)[offset : offset + seconds * RATE]
+
+
+@pytest.mark.parametrize("first", MODES)
+def test_short_then_long_without_a_gap(first):
+    short = _continuous(first, 1, 12)
+    for second in MODES:
+        if first == second:
+            continue
+        iq = np.concatenate([short, _continuous(second, 4, 31)])
+        calls = list(transmissions(iq, "auto"))
+        assert [c.mode for c in calls] == [first, second], (first, second, calls)
+        assert calls[0].stop >= RATE >= calls[1].first
+        assert calls[1].onset == pytest.approx(RATE, abs=RATE // 5)
+
+
+@pytest.mark.parametrize("modes", [["m17", "dmr", "nxdn48"], ["ysf", "dmr", "ysf"]])
+def test_three_calls_in_one_probe(modes):
+    iq = np.concatenate([_continuous(mode, 1, 7) for mode in modes])
+    calls = list(transmissions(iq, "auto"))
+    assert [c.mode for c in calls] == modes
+    for i, call in enumerate(calls):
+        assert call.first <= i * RATE and call.stop >= (i + 1) * RATE
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_sustained_call(mode):
+    iq = _continuous(mode, 8, 23)
+    assert [(t.mode, t.first, t.stop) for t in transmissions(iq, "auto")] == [(mode, 0, iq.size)]
+
+
+def test_noise_has_no_calls():
+    iq = mix([], HZ, RATE, 8, np.random.default_rng(33), noise_rms=0.4)
+    assert not list(transmissions(iq, "auto"))

@@ -10,7 +10,7 @@ import numpy as np
 from airsweeper.channel import Channel
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.listen.bank import IQ, RATE, stretches
-from airsweeper.model import Candidate, Span
+from airsweeper.model import Candidate, Certainty, Span
 
 # X2-TDMA base and mobile voice sync, in the sign convention of dsd-fme.
 # As in DMR, data sync has the opposite polarity.
@@ -29,132 +29,151 @@ class Transmission:
     encrypted: bool = False
 
 
-def receive(iq: IQ) -> radio.Bank:
+def receive(iq: IQ, *, mixed: bool = False) -> radio.Bank:
     spans = (Span(0, iq.size / RATE),)
     candidate = Candidate(-1, -5000, 5000, 0, 10, 0, 1, spans)
-    return radio.Bank(Channel(candidate, RATE, iq, spans, 0))
+    return radio.Bank(Channel(candidate, RATE, iq, spans, 0), mixed=mixed)
 
 
-def recognise(iq: IQ, mode: str = "auto") -> tuple[str, bool] | None:
+@dataclass(frozen=True)
+class Grid:
+    mode: str
+    first: int
+    last: int
+    checked: bool
+    strength: float
+    encrypted: bool = False
+
+
+def _grids(
+    name: str,
+    hits: list[radio.Hit],
+    wave: radio.Waveform,
+    at: int,
+    checked: bool = False,
+    encrypted: bool = False,
+) -> Iterator[Grid]:
+    # Two calls can share a frame phase on either side of a different
+    # transmission. Keep breaks longer than even a D-STAR sync period until
+    # we know whether another format occupied them.
+    ordered = sorted(hits, key=lambda h: h.at)
+    start = 0
+    for i, hit in enumerate(ordered, 1):
+        if i < len(ordered) and ordered[i].at - hit.at < wave.rate / 2:
+            continue
+        yield Grid(
+            name,
+            at + round(ordered[start].at * RATE / wave.rate),
+            at + round(hit.at * RATE / wave.rate),
+            checked,
+            float(np.median([abs(h.match) for h in ordered[start:i]])),
+            encrypted,
+        )
+        start = i
+
+
+def recognise(iq: IQ, mode: str = "auto", at: int = 0) -> list[Grid]:
+    """All supported frame grids in one probe, in recording sample order."""
     if iq.size < RATE // 40:
-        return None
-    bank = receive(iq)
-    for reader in radio.SYNC_READERS:
-        found = reader(bank)
-        if found:
-            evidence = found[0]
-            name = evidence.type
-            if name == "nxdn":
-                name = "nxdn48" if evidence.facts["symbol_rate"] == 2400 else "nxdn96"
-            if mode in ("auto", name):
-                return name, bool(evidence.facts.get("encrypted"))
+        return []
+    bank = receive(iq, mixed=True)
+    grids = []
+    for name, reader in radio.SYNC_READERS.items():
+        if mode not in ("auto", name):
+            continue
+        for match in reader(bank) or ():
+            hits = match.hits
+            evidence = match.evidence
+            if name == "m17":
+                # A setup frame has the opposite sync, one frame before voice.
+                expected = hits[0].at - 192 * match.wave.sps
+                if expected >= 0:
+                    symbols = bank.symbols(match.wave)
+                    setup = [
+                        h
+                        for h in symbols.hits(radio.levels_of(radio.M17_STREAM))
+                        if abs(h.at - expected) <= symbols.sps and h.inner * hits[0].inner < 0
+                    ]
+                    hits = setup + hits
+            grids.extend(
+                _grids(
+                    name,
+                    hits,
+                    match.wave,
+                    at,
+                    evidence.certainty == Certainty.DECODED,
+                    bool(evidence.facts.get("encrypted")),
+                )
+            )
     if mode in ("auto", "x2-tdma"):
         symbols = bank.symbols(radio.DMR)
         for levels in X2:
-            if len(radio.evenly(symbols.hits(levels), 144 * symbols.sps, symbols.sps)) >= 2:
-                return "x2-tdma", False
-    return None
+            hits = radio.evenly(symbols.hits(levels), 144 * symbols.sps, symbols.sps)
+            if len(hits) >= 2:
+                grids.extend(_grids("x2-tdma", hits, radio.DMR, at))
+    return sorted(grids, key=lambda g: g.first)
 
 
-def _first_sync(iq: IQ, name: str) -> int | None:
-    """Locate the new format on its own frame grid in a mixed probe."""
-    bank = receive(iq)
-    if name == "dmr":
-        reading = radio.read_dmr(bank)
-        if not reading:
-            return None
-        wave, hits = radio.DMR, reading.hits
-    elif name == "p25-1":
-        units = radio.read_p25(bank)
-        if not units:
-            return None
-        wave, hits = radio.P25, units.hits
-    elif name in ("m17", "nxdn48", "nxdn96", "dpmr"):
-        wave, word, period = {
-            "m17": (radio.M17, radio.M17_STREAM, 192),
-            "nxdn48": (radio.NARROW, radio.NXDN_SYNC, 192),
-            "nxdn96": (radio.NXDN_WIDE, radio.NXDN_SYNC, 192),
-            "dpmr": (radio.NARROW, radio.DPMR_SYNC, 384),
-        }[name]
-        symbols = bank.symbols(wave)
-        levels = radio.levels_of(word)
-        hits = symbols.fold(levels, period)
-        if name == "m17" and hits:
-            # The setup sync is the inverse of the stream sync, one frame earlier.
-            expected = hits[0].at - period * wave.sps
-            for hit in symbols.hits(levels):
-                if abs(hit.at - expected) < wave.sps and hit.inner * hits[0].inner < 0:
-                    return round(hit.at * RATE / wave.rate)
-    else:
-        wave, words, period = {
-            "p25-2": (radio.P25_TWO, [radio.levels_of(radio.P25_TWO_SYNC)], 180),
-            "ysf": (radio.DMR, [radio.levels_of(radio.YSF_SYNC)], 480),
-            "dstar": (radio.DSTAR, [radio.DSTAR_DATA], 2016),
-            "x2-tdma": (
-                radio.DMR,
-                list(X2),
-                144,
-            ),
-        }[name]
-        symbols = bank.symbols(wave)
-        hits = radio.evenly(
-            [hit for word in words for hit in symbols.hits(word, 0.8)], period * wave.sps, wave.sps
-        )
-        if name == "dstar" and hits:
-            expected = hits[0].at - (31 + 660 + 72) * wave.sps
-            for hit in symbols.hits(radio.DSTAR_START, 0.72):
-                if abs(hit.at - expected) < wave.sps:
-                    return round(hit.at * RATE / wave.rate)
-    if not hits:
-        return None
-    return round(min(hit.at for hit in hits) * RATE / wave.rate)
+def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
+    accepted: list[Grid] = []
+    for at in range(first, stop, 2 * RATE):
+        grids = recognise(iq[at : min(stop, at + 3 * RATE)], mode, at)
+        for grid in grids:
+            # Incidental slot syncs can occur in another frame train. Ignore
+            # only weaker, unchecked matches within its span. Keep comparable
+            # overlaps and any grid with independent checks.
+            if not grid.checked and any(
+                other.first <= grid.first + RATE // 5
+                and other.last >= grid.last - RATE // 5
+                and other.mode != grid.mode
+                and other.strength > grid.strength + 0.08
+                for other in grids
+            ):
+                continue
+            accepted.append(grid)
+        if at + 3 * RATE >= stop:
+            break
+
+    # The same grid can appear in several overlapping probes. Keep it
+    # together unless a different transmission intervened in the gap.
+    runs: list[Grid] = []
+    latest: dict[str, int] = {}
+    for grid in sorted(accepted, key=lambda g: g.first):
+        index = latest.get(grid.mode)
+        if index is None or (index != len(runs) - 1 and runs[index].last < runs[-1].first):
+            latest[grid.mode] = len(runs)
+            runs.append(grid)
+        else:
+            old = runs[index]
+            runs[index] = Grid(
+                old.mode,
+                old.first,
+                max(old.last, grid.last),
+                old.checked or grid.checked,
+                max(old.strength, grid.strength),
+                old.encrypted or grid.encrypted,
+            )
+    return runs
 
 
 def transmissions(iq: IQ, mode: str) -> Iterator[Transmission]:
-    """Keep long and partial transmissions intact. Probe overlapping windows for a mode change."""
+    """Keep acquisition samples and any ambiguous overlap for both decoders."""
     for first, stop in stretches(iq):
-        current = None
-        for at in range(first, stop, 2 * RATE):
-            found = recognise(iq[at : min(stop, at + 3 * RATE)], mode)
-            if found:
-                name, encrypted = found
-                if current is not None and name != current.mode:
-                    # A probe can still lock to the old format after the new one
-                    # has started. Recheck the preceding hop with only the new
-                    # sync. Keep acquisition samples on both sides of the split.
-                    left = max(current.onset + 1, at - 2 * RATE)
-                    right = min(stop, at + 3 * RATE)
-                    # If the mixed probe has too few aligned frames, pass
-                    # the full overlap to both decoders.
-                    onset, first, previous_stop = at, left, min(stop, at + RATE)
-                    for begin in (left, at):
-                        sync = _first_sync(iq[begin:right], name)
-                        if sync is not None:
-                            onset = begin + sync
-                            if begin == left:
-                                first = max(left, onset - RATE // 4)
-                                previous_stop = min(stop, onset + RATE // 4)
-                            break
-                    yield Transmission(
-                        current.first,
-                        previous_stop,
-                        current.onset,
-                        current.mode,
-                        current.encrypted,
-                    )
-                    current = Transmission(first, stop, onset, name, encrypted)
-                elif current is None:
-                    # Date the start from the received envelope, before the decoder's acquisition delay.
-                    head = iq[first : min(stop, at + 3 * RATE)]
-                    size = RATE // 1000
-                    rows = head[: head.size // size * size].reshape(-1, size)
-                    power = (np.abs(rows) ** 2).mean(axis=1)
-                    high = float(np.percentile(power, 90))
-                    onset = first + int(np.argmax(power > high * 0.45)) * size
-                    current = Transmission(first, stop, onset, name, encrypted)
-                elif encrypted:
-                    current = Transmission(first, stop, current.onset, name, True)
-            if at + 3 * RATE >= stop:
-                break
-        if current:
-            yield current
+        runs = _runs(iq, mode, first, stop)
+        for i, run in enumerate(runs):
+            pad = RATE // 2 if run.mode == "dstar" else RATE // 4
+            if i == 0:
+                left = first
+                head = iq[first : min(stop, run.first + RATE // 10)]
+                size = RATE // 1000
+                rows = head[: head.size // size * size].reshape(-1, size)
+                power = (np.abs(rows) ** 2).mean(axis=1)
+                high = float(np.percentile(power, 90))
+                onset = first + int(np.argmax(power > high * 0.45)) * size
+            else:
+                onset = run.first
+                left = max(first, run.first - pad)
+            right = (
+                stop if i + 1 == len(runs) else min(stop, max(run.last, runs[i + 1].first) + pad)
+            )
+            yield Transmission(left, right, onset, run.mode, run.encrypted)
