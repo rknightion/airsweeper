@@ -147,6 +147,28 @@ def test_x3d_with_a_wrong_checksum_is_not_decoded() -> None:
     assert not any("message" in facts for _, _, facts in found)
 
 
+@pytest.mark.parametrize("error", [-0.01, 0, 0.01])
+@pytest.mark.parametrize("bad", [False, True])
+def test_zigbee_frame_check(error: float, bad: bool) -> None:
+    from dataclasses import replace
+
+    wave = zigbee(checked=True, bad=bad)
+    wave = replace(wave, rate_hz=wave.rate_hz * (1 + error))
+    hz = 867_250_000
+    seen = harness.analyse([Placement(wave, hz + 5500, 20)], hz + 300_000, 1.0, detectors=MINE)
+    (entry,) = [o for o in seen if o.named.type == "zigbee-subghz"]
+    result = harness.evidence(entry, "zigbee-subghz")
+    assert result is not None
+    if bad:
+        assert result.certainty == Certainty.MEASURED
+        assert "bytes" not in result.facts
+    else:
+        assert result.certainty == Certainty.DECODED
+        assert result.facts["bytes"] == 127
+        assert set(result.facts) == {"bytes", "carries", "frames", "rate", "mode"}
+        assert result.facts["mode"] == "KERMIT"
+
+
 @pytest.mark.parametrize("hz", [863_250_000, 868_050_000, 870_250_000, 875_650_000, 915_350_000])
 @pytest.mark.parametrize("snr_db", [12.0, 35.0])
 def test_zigbee_on_its_channels(hz: int, snr_db: float) -> None:
@@ -239,6 +261,7 @@ def test_nothing_on_noise() -> None:
         ("si443x", "length", 29),
         ("telemetry-crc8", "MAXIM-DOW", 11),
         ("e9ca", "PN9", 23),
+        ("paired-fsk", "IBM-3740", 43),
         ("fhss-23000", "ARC", 64),
         ("mbus-2400", "A", 51),
         ("v23-kermit", "KERMIT", 15),
@@ -266,6 +289,7 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
         "telemetry-crc8",
         "x3d",
         "e9ca",
+        "paired-fsk",
         "fhss-23000",
         "mbus-2400",
         "v23-kermit",
@@ -317,6 +341,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "si443x": synth.si443x,
         "telemetry-crc8": synth.telemetry,
         "e9ca": synth.e9ca,
+        "paired-fsk": synth.paired_packet,
         "fhss-23000": synth.hopper_packet,
         "mbus-2400": synth.mbus_2400,
         "v23-kermit": synth.v23,
@@ -331,6 +356,16 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
         assert not read(packet(partial(synth.si443x, length=False)))
+    elif name == "paired-fsk":
+        assert not read(packet(partial(synth.paired_packet, length=41)))
+        assert not read(packet(partial(synth.paired_packet, lead=False)))
+
+        # An unrelated short burst must not set the threshold for the whole cut.
+        def mixed(rng: np.random.Generator) -> IQ:
+            frame = synth.paired_packet(rng)
+            return np.concatenate([frame, np.zeros(4096, np.complex64), 5 * frame[:3072]])
+
+        assert read(packet(mixed))
     elif name == "fhss-23000":
         assert not read(packet(partial(synth.hopper_packet, length=63)))
         assert not read(packet(partial(synth.hopper_packet, stuck_low=True)))
@@ -395,6 +430,7 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("si443x", 4800, 255),
         ("telemetry-crc8", 2420.25, 11),
         ("e9ca", 10_000, 255),
+        ("paired-fsk", 19_200, 43),
         ("fhss-23000", 23_000, 64),
         ("mbus-2400", 2400, 255),
         ("v23-kermit", 1200, 118),
@@ -413,6 +449,7 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     generator = generators()[name]
     makers = {
         "e9ca": partial(synth.e9ca, payload=255),
+        "paired-fsk": synth.paired_packet,
         "fhss-23000": synth.hopper_packet,
         "mbus-2400": partial(synth.mbus_2400, length=255),
         "v23-kermit": partial(synth.v23, payload=115),

@@ -38,7 +38,7 @@ label = "Smart meter Zigbee"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted."
+description = "The home network of a smart meter. A matching marker and channel give a measurement. A decoded frame also passes the SUN-FSK length and CRC-16/KERMIT checks."
 widths_hz = [90000, 260000]
 waveform = ["constant_envelope"]
 
@@ -75,6 +75,13 @@ kind = "signal"
 told_by = "marker"
 parent = "sensor-tyre"
 description = "A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded."
+
+[paired-fsk]
+label = "Paired-tone packet at 19200 baud"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Two tones 72 kHz apart, an alternating lead and 42 bytes after the size byte. CRC-16/IBM-3740 checks the size and body. The product is unknown."
 
 [si443x]
 label = "Si443x packet radio"

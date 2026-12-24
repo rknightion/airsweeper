@@ -10,6 +10,7 @@ EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modul
 RAMSES II uses the Evohome protocol wiki and the framing notes for Honeywell CM921. Toyota-type TPMS uses
 the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
 RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
+The paired 19.2 kBd format uses CRC-16/IBM-3740 from the RevEng catalogue.
 E9CA uses the CC1101 packet format with a repeated sync word.
 The 23 kBd hopping format has Si443x sync and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
 serial frame uses CRC-16/KERMIT. Both reflected CRCs follow the RevEng catalogue. The 2400 baud
@@ -226,21 +227,44 @@ def x3d(messages: tuple[int, ...] = (0, 1, 2, 3)) -> Generator:
 # Smart meter Zigbee
 
 
-def zigbee_burst(rng: np.random.Generator, deviation_hz: float, marker: int) -> IQ:
+def zigbee_burst(
+    rng: np.random.Generator,
+    deviation_hz: float,
+    marker: int,
+    *,
+    checked: bool = False,
+    bad: bool = False,
+) -> IQ:
     """A frame. Its contents are encrypted and whitened, so random bits stand for them."""
-    length = int(rng.integers(50, 102))
+    length = 127 if checked else int(rng.integers(50, 102))
     head = [0x55] * 8 + [marker >> 8, marker & 0xFF, 0x18, length]
-    bits = np.concatenate([_bits(head), random_bits(rng, 8 * length)])
+    payload = random_bits(rng, 8 * length)
+    if checked:
+        # Transmission order. The FCS runs over the invented body alone.
+        payload[-16:] = bits_of(crc(payload[:-16], 0x1021, 16) ^ int(bad), 16)
+        state = 0x1FF
+        for i in range(payload.size):
+            feedback = (state ^ (state >> 5)) & 1
+            payload[i] ^= feedback
+            state = (state >> 1) | (feedback << 8)
+    bits = np.concatenate([_bits(head), payload])
     return gfsk(bits, 8, 800_000, deviation_hz, 0.5)
 
 
-def zigbee(hz: int = 867_250_000, index: float = 0.7, marker: int = 0x904E) -> Generator:
+def zigbee(
+    hz: int = 867_250_000,
+    index: float = 0.7,
+    marker: int = 0x904E,
+    *,
+    checked: bool = False,
+    bad: bool = False,
+) -> Generator:
     return _generator(
         "zigbee-subghz",
         800_000,
         150_000,
         (hz, hz),
-        partial(zigbee_burst, deviation_hz=index * 50_000, marker=marker),
+        partial(zigbee_burst, deviation_hz=index * 50_000, marker=marker, checked=checked, bad=bad),
         (0.1, 0.4),
     )
 
@@ -388,6 +412,17 @@ def si443x(
 def si443x_bits(body: Sequence[int], bad: bool = False) -> Bits:
     check = crc(_bits(body), 0x8005, 16) ^ int(bad)
     return _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
+
+
+def paired_packet(
+    rng: np.random.Generator, *, bad: bool = False, length: int = 42, lead: bool = True
+) -> IQ:
+    """A size byte, 40 invented body bytes and a little-endian check."""
+    body = _bits([length, *rng.bytes(40)])
+    check = crc(body, 0x1021, 16, 0xFFFF) ^ int(bad)
+    preamble = _bits([0xAA] * 5) if lead else random_bits(rng, 40)
+    bits = np.concatenate([preamble, random_bits(rng, 24), body, _bits([check & 255, check >> 8])])
+    return gfsk(bits, 20, 384_000, 36_000, 0)
 
 
 def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | None = None) -> IQ:
@@ -541,6 +576,9 @@ GENERATORS = (
     x3d(),
     _generator("ramses2", 460_800, 150_000, (868_300_000, 868_300_000), ramses, (0.2, 0.4)),
     _generator("toyota-tpms", 461_520, 100_000, (433_920_000, 433_920_000), toyota, (0.2, 0.4)),
+    _generator(
+        "paired-fsk", 384_000, 100_000, (433_500_000, 434_500_000), paired_packet, (0.2, 0.4)
+    ),
     _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
     Generator("telemetry-crc8", 387_240, 75_000, (433_916_000, 433_916_000), telemetry_series),
     _generator("e9ca", 240_000, 55_000, (868_300_000, 868_300_000), e9ca, (0.2, 0.4)),

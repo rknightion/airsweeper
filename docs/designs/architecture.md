@@ -99,9 +99,15 @@ within the format's clock tolerance before reading any frame. The reader tries a
 phases at that period, so clock recovery adds no checksum attempts.
 
 The short-range detectors share their burst search across X3D, RAMSES II, Toyota-type tyre sensors,
-Si443x packets and the unnamed CRC-8 sensor. The same search supplies four more packet formats.
-All four checks run in process and have synthetic tests. None needs another program.
+Si443x packets and the unnamed CRC-8 sensor. The same search supplies the following packet formats.
+These checks run in process and have synthetic tests. None needs another program.
 
+*   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
+    hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
+    then verifies CRC-16/IBM-3740. It discards the prefix and body.
+*   For sub-GHz Zigbee the marker and channel give a measurement. The reader checks the uncoded
+    SUN-FSK physical header, removes PN9 whitening and verifies CRC-16/KERMIT before reporting a
+    decoded frame. It keeps only the length and frame count alongside the rate and check type.
 *   The E9CA decoder sets its clock from the separation of the two tones before removing PN9 whitening
     and checking the length and radio CRC.
 *   The 23,000 baud hopper decoder aligns to 64 alternating bits and Si443x sync. It keeps the clock
@@ -1114,7 +1120,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | dsc | dsc-vhf | 1,300 and 2,100 Hz, 1,200 baud, 10-bit symbols (ITU-R M.493) | phasing sequence and symbol check | calls |
 | sondes | rs41, dfm, m10, m20, imet, lms6, meisei | frame headers from published sonde research | measured by two headers at frame spacing; RS41 decoded by block checksum | frames |
 | lora | lora, meshtastic, meshcore, lorawan | chirps with bandwidths 62.5, 125, 250 and 500 kHz, factors 5 to 12 | measured by 6 equal up-chirps in a row; Meshtastic by its sync word and presets; MeshCore and LoRaWAN likely, by channel, bandwidth, factor and sync word together | bandwidth, factor, sync word |
-| srd | sigfox, zwave, wmbus, x3d, zigbee-subghz, ook-device, fsk-device | ITU-T G.9959; EN 13757-4; the X3D notes in rtl_433; Zigbee 05-3474-23 annex D.12 | sync word; for smart meter Zigbee also the channel plan; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation, kind of message (X3D) |
+| srd | sigfox, zwave, wmbus, x3d, paired-fsk, zigbee-subghz, ook-device, fsk-device | ITU-T G.9959; EN 13757-4; the X3D notes in rtl_433; Zigbee 05-3474-23 annex D.12 | sync word; for smart meter Zigbee also the channel plan; checksum for decoded; plain OOK and FSK by pulse timing, likely | rate, deviation, kind of message (X3D) |
 | sensors | the rtl_433 groups: weather, tyre, remote, meter, alarm, other | through rtl_433 at 250 kHz (433 MHz) and 1 MHz (868 MHz) with `-Y minsnr=5` and a `minlevel` set to the noise, or lower for a weak signal | decoded by a protocol with its own checksum | events, group, protocol |
 | cellular | gsm, gsm-r, lte, nr | 3GPP TS 45.002 (tone at +67.7 kHz, frames of 4.615 ms), 36.211, 38.211 | GSM by its tone at frame spacing; LTE and NR by cyclic prefix, then primary sync signal | spacing, sync period |
 | ofdm | dab, dvb-t, dvb-t2 | ETSI EN 300 401, 300 744, 302 755 | cyclic prefix 8 times* its surroundings; DAB also needs its null symbol every 96 ms | prefix ratio, mode |
