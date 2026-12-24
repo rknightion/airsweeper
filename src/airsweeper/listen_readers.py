@@ -5,6 +5,9 @@ from importlib.util import find_spec
 
 _PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504")
 _FAMILIES = {
+    "listen_satellite": ("beacon-406", "beacon-homing"),
+    "listen_sondes": ("rs41", "dfm", "m10", "m20"),
+    "listen_space": ("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"),
     "listen_pulses": _PULSES,
     "listen_paging": ("pocsag", "flex"),
     "listen_lj1200": ("lj1200",),
@@ -33,6 +36,7 @@ _FAMILIES = {
         "tyre-rtl433",
     ),
     "listen_mesh": ("lora", "lorawan", "meshtastic", "meshcore"),
+    "listen_sgb": ("beacon-406-sgb",),
     "listen_dme": ("dme",),
     "listen_nav_ident": ("nav-ident",),
 }
@@ -43,7 +47,9 @@ PACKET_READERS = {
     for mode in modes
 }
 MEASUREMENT_READERS = {
-    k: v for k, v in PACKET_READERS.items() if k in ("dme", "nav-ident", "eurochron", *_PULSES)
+    k: v
+    for k, v in PACKET_READERS.items()
+    if k in ("dme", "nav-ident", "eurochron", "beacon-homing", *_PULSES)
 }
 # The file bank cuts narrow channels. Only advertise modes it can carry.
 NARROW_MODES = tuple(
