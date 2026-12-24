@@ -130,11 +130,25 @@ def capture_id(path: str, meta: Meta, cut: dict) -> str:
     )
 
 
+def metadata_paths(db: sqlite3.Connection) -> dict[str, list[str]]:
+    """Index original sample names once, including captures now available only as slices."""
+    if db.execute("select 1 from sqlite_schema where name='indexed_input'").fetchone():
+        names = db.execute("select path,json_extract(stamp,'$[1]') from indexed_input")
+    else:
+        names = db.execute("select path,json_extract(meta,'$.file') from intervals group by path")
+    result: dict[str, list[str]] = {}
+    for path, filename in names:
+        source = str(Path(path).parent / filename)
+        result.setdefault(source, []).append(path)
+    return result
+
+
 def select(
     db: sqlite3.Connection, args: argparse.Namespace, folder: Path, plan: Plan
 ) -> list[Work]:
     selected = {}
     seen = set()
+    paths = metadata_paths(db)
     old = db.execute("select 1 from sqlite_schema where name='interval_work'").fetchone()
     for path, hz, offset, width, uid, nrows in inventory(db, args):
         plan.matches += nrows
@@ -142,26 +156,30 @@ def select(
             plan.missing += nrows
             continue
         width = round(width) if width else None
-        meta_path = str(Path(path.removesuffix(".zst")).with_suffix(".sigmf-meta"))
-        # The most recent containing cut has the closest acquisition margin.
-        row = db.execute(
-            """select width,sample_offset,meta,cut from intervals
-                where path=? and hz=? and width=? and sample_offset<=?
-                order by sample_offset desc limit 1""",
-            (meta_path, hz, width, offset),
-        ).fetchone()
-        if not row:
+        # Several sidecars can name the same sample file. Check the capture
+        # identity before accepting the nearest preceding interval.
+        different = False
+        for meta_path in paths.get(path, ()):
+            row = db.execute(
+                """select sample_offset,meta,cut from intervals
+                    where path=? and hz=? and width=? and sample_offset<=?
+                    order by sample_offset desc limit 1""",
+                (meta_path, hz, width, offset),
+            ).fetchone()
+            if not row:
+                continue
+            first, meta_text, cut_text = row
+            meta = Meta(**json.loads(meta_text))
+            cut = json.loads(cut_text)
+            current = capture_id(meta_path, meta, cut)
+            # The importer stores the first 128 bits as a UUID.
+            if uid == (current[:32] if args.source == "postgresql" else current):
+                break
+            different = True
+        else:
             plan.missing += nrows
-            continue
-        width, first, meta_text, cut_text = row
-        meta = Meta(**json.loads(meta_text))
-        cut = json.loads(cut_text)
-        # The search importer stores the first 128 bits as a UUID. Compare
-        # the full identity for SQLite, before any path-based deduplication.
-        current = capture_id(meta_path, meta, cut)
-        if uid != (current[:32] if args.source == "postgresql" else current):
-            plan.missing += nrows
-            plan.unavailable_original += nrows
+            if different:
+                plan.unavailable_original += nrows
             continue
         if offset >= round(cut["stop"] * meta.rate_hz):
             plan.missing += nrows

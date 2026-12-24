@@ -413,6 +413,57 @@ def test_backfill(tmp_path: Path, capsys) -> None:
     assert before == (later / "harvest.db").read_bytes()
 
 
+def test_backfill_uses_indexed_metadata_name(tmp_path: Path) -> None:
+    import json
+
+    meta, reader = record(
+        tmp_path,
+        [Placement(generators()["pocsag"], ACTIVE, 24)],
+        seconds=4,
+        centre_hz=CENTRE,
+        rate_hz=200_000,
+    )
+    reader.close()
+    (tmp_path / meta.file).rename(tmp_path / "samples.ci16")
+    sidecar = (tmp_path / "scene.sigmf-meta").rename(tmp_path / "capture.sigmf-meta")
+    data = json.loads(sidecar.read_text())
+    data["global"]["airsweeper:file"] = "samples.ci16"
+    sidecar.write_text(json.dumps(data))
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                "--retain",
+                str(sidecar),
+            ]
+        )
+        == 0
+    )
+    replay = [
+        "backfill",
+        "--reader",
+        "pocsag",
+        "--kind",
+        "signal",
+        "--read-from",
+        "original",
+        "--data",
+        str(tmp_path),
+        "--apply",
+    ]
+    assert main(replay) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select count(*) from messages").fetchone()[0] > 0
+        assert db.execute(
+            "select path from interval_work where decoder='pocsag' and state='found'"
+        ).fetchall() == [(str(sidecar),)]
+    assert main(replay) == 0
+
+
 def test_raw_backfill(tmp_path: Path) -> None:
     meta, reader = record(
         tmp_path,
