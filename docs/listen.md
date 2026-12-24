@@ -36,8 +36,9 @@ private database, add `--database calls/listen.db`.
 | `usb`, `lsb` | 3 kHz on the chosen side of the supplied carrier | none |
 | `broadcast-fm` | 200 kHz, mono | 50 µs |
 
-Give the suppressed carrier frequency for sideband speech. Broadcast FM needs at
-least 200,000 input samples a second. Squelch tests 20 ms blocks and keeps up to
+Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
+100 kHz of usable recording bandwidth on each side of the centre. Squelch tests
+20 ms blocks and keeps up to
 80 ms either side of each transmission. A transmission must span at least 100 ms.
 The reader filters and levels each file and rejects unmodulated carriers. It checks
 longer narrow channels for speech. Weak calls and short access tones can be missed.
@@ -77,7 +78,7 @@ to retry with the standalone decoder. Use separate output folders to compare bot
 
 ## What it reads
 
-Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel in the largest recording, plus the decoder's temporary files.
+Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel (1.92 MB for broadcast FM) in the largest recording, plus the decoder's temporary files.
 
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
@@ -126,7 +127,7 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 
 ## Decode a channel in memory
 
-An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
+An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second, or 240,000 for `broadcast-fm`. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
 
 ```python
 from airsweeper.listen import decode_channel
@@ -136,4 +137,4 @@ batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
 
 This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Only clear calls have audio files. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
 
-For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at 48 kHz. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
+For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at its input rate. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.

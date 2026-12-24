@@ -75,6 +75,15 @@ def test_no_digital_or_adjacent_fm(tmp_path):
         assert not list(_calls(tmp_path, noise + other, "nfm"))
 
 
+def _encoder(tmp_path, monkeypatch):
+    tool = tmp_path / "ffmpeg"
+    tool.write_text(
+        f"#!{sys.executable}\nimport sys,pathlib\npathlib.Path(sys.argv[-1]).write_bytes(b'encoded')"
+    )
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+
 def test_analogue_cli(tmp_path, monkeypatch):
     rng = np.random.default_rng(4)
     x = analogue.nfm(rng, 2, "ctcss")
@@ -82,12 +91,7 @@ def test_analogue_cli(tmp_path, monkeypatch):
     noise[: x.size] += x
     noise[-12000:] += analogue.nfm(np.random.default_rng(1), 0.25, "none")
     write_scene(tmp_path / "recordings", "test", noise, 440000000, 48000)
-    tool = tmp_path / "ffmpeg"
-    tool.write_text(
-        f"#!{sys.executable}\nimport sys,pathlib\npathlib.Path(sys.argv[-1]).write_bytes(b'encoded')"
-    )
-    tool.chmod(0o700)
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    _encoder(tmp_path, monkeypatch)
     out = tmp_path / "saved"
     db = out / "listen.db"
     args = [
@@ -116,3 +120,45 @@ def test_analogue_cli(tmp_path, monkeypatch):
     assert 2.48 < last["sample_offset"] / 48000 < 2.56
     assert 0.29 < rows[-1][0] < 0.37
     assert not list(out.rglob("*.wav"))
+
+
+def test_broadcast_ignores_narrow_duplicate(tmp_path, monkeypatch):
+    rng = np.random.default_rng(2)
+    write_scene(tmp_path / "recordings", "narrow", analogue.nfm(rng, 2), 440000000, 48000)
+    write_scene(tmp_path / "recordings", "wide", broadcast.stereo_fm(rng, 2), 440000000, 480000)
+    _encoder(tmp_path, monkeypatch)
+    out = tmp_path / "saved"
+    assert (
+        cli.main(
+            ["listen", "440", "--data", str(tmp_path), "--mode", "broadcast-fm", "--out", str(out)]
+        )
+        == 0
+    )
+    assert len(list(out.glob("*.mp3"))) == 1
+    row = json.loads((out / "calls.jsonl").read_text())
+    assert row["seconds"] == pytest.approx(2, abs=0.01)
+    assert row["width_hz"] == 200000
+
+
+def test_broadcast_cannot_wrap_at_band_edge(tmp_path, monkeypatch, capsys):
+    rng = np.random.default_rng(2)
+    write_scene(tmp_path / "recordings", "edge", broadcast.stereo_fm(rng, 1), 440000000, 480000)
+    _encoder(tmp_path, monkeypatch)
+    out = tmp_path / "saved"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440.15",
+                "--data",
+                str(tmp_path),
+                "--mode",
+                "broadcast-fm",
+                "--out",
+                str(out),
+            ]
+        )
+        != 0
+    )
+    assert "usable recording bandwidth" in capsys.readouterr().err
+    assert not list(out.glob("*.mp3"))

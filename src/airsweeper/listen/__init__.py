@@ -557,7 +557,7 @@ def listen(
                 else ("ffmpeg",)
             ):
                 if not shutil.which(program):
-                    raise ValueError(f"{program} is required for digital voice export")
+                    raise ValueError(f"{program} is required for voice export")
         store = None
         if database is not None:
             store = stack.enter_context(
@@ -619,6 +619,7 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
+            required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
         ):
             pending = wanted
             # Keep a read failure separate from a partially decoded channel.
@@ -645,8 +646,6 @@ def listen(
                         fault(key)
                     continue
                 if mode == "broadcast-fm":
-                    if cut.rate < 200000:
-                        raise ValueError("broadcast FM needs at least 200000 samples a second")
                     files = extract(cut, pending, work, max(1, workers - 1), analogue.rate(mode))
                 else:
                     files = extract(cut, pending, work, max(1, workers - 1))
