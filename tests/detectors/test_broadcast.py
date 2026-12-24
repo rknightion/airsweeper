@@ -120,6 +120,10 @@ def test_short_cut_requires_a_checked_run() -> None:
             (x, kind == "rds"),
             (rng.permutation(x), False),
             (x[: rate // 10], False),
+            (
+                (x * np.exp(2j * np.pi * 30000 * np.arange(x.size) / rate)).astype(np.complex64),
+                False,
+            ),
         ]:
             ch = Channel(c, rate, y, (Span(0, len(y) / rate),), 0.001)
             hits = list(reader.examine(ch, Context(CENTRE, rate, len(y) / rate)))
