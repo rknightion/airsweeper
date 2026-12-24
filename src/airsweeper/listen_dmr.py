@@ -1037,3 +1037,43 @@ def _payload(header, pdu):
                         longitude=fix.longitude,
                     )
     return result
+
+
+def voice_call(call, rows, tx):
+    """Match a checked link within this transmission, without guessing between slots."""
+    from dataclasses import replace
+
+    matches = {}
+    protected = False
+    for delay, _, link in rows:
+        if not tx.first <= delay * RATE < tx.stop or link["type"] not in (
+            "voice link header",
+            "voice link terminator",
+        ):
+            continue
+        if call.slot and link["slot"] and call.slot != link["slot"]:
+            continue
+        if call.source not in ("", "0") and str(link["source"]) != call.source:
+            continue
+        if call.talkgroup not in ("", "0") and str(link["destination"]) != call.talkgroup:
+            continue
+        protected |= link["protected"]
+        matches[tuple(link[k] for k in ("slot", "colour", "source", "destination", "group"))] = link
+    if protected:
+        call = replace(call, encrypted=True, wav=None)
+    colour = call.code.removeprefix("CC ")
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
+    if len(matches) != 1 or not (
+        call.slot or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
+    ):
+        return call, extra
+    link = next(iter(matches.values()))
+    if extra["colour"] is not None and link["colour"] != extra["colour"]:
+        return call, extra
+    return replace(
+        call,
+        source=str(link["source"]),
+        talkgroup=str(link["destination"]),
+        slot=call.slot or link["slot"],
+        code=call.code or f"CC {link['colour']:02d}",
+    ), {k: link[k] for k in ("colour", "group", "parties")}
