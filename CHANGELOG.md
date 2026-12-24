@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/rknightion/airsweeper/compare/v0.3.0...v0.3.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* read tyre sensors and meter packets with a short lead-in ([#50](https://github.com/rknightion/airsweeper/issues/50)) ([b5ae39c](https://github.com/rknightion/airsweeper/commit/b5ae39cbedf8ce4485d48d285bcd4d9351a3a60f))
+* retain weaker symbols in continuous pager transmissions ([#52](https://github.com/rknightion/airsweeper/issues/52)) ([8317746](https://github.com/rknightion/airsweeper/commit/8317746069c13790175045c464af0b50706119c1))
+
 ## [0.3.0](https://github.com/rknightion/airsweeper/compare/v0.2.0...v0.3.0) (2026-12-24)
 
 
