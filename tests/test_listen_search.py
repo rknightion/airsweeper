@@ -191,9 +191,12 @@ def test_search_sync(postgres, tmp_path, monkeypatch, capsys):
     assert cli.main([*cmd, "--execute"]) == 0
     assert not sent
     assert pg.execute("select count(*) from radio.budget").fetchone()[0] == 0
+    sequence = "SELECT last_value FROM radio.embedding_model_id_seq"
+    allocated = pg.execute(sequence).fetchone()
     settings.write_text(original)
     for _ in range(2):
         assert cli.main([*cmd, "--execute"]) == 0
+    assert pg.execute(sequence).fetchone() == allocated
     assert sent == ["Please remember the spare batteries."]
     assert pg.execute("select vector_dims(vec) from radio.embedding").fetchone() == (1024,)
     assert pg.execute("select count(*) from radio.embedding").fetchone()[0] == 1

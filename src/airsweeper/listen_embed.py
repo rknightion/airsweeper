@@ -104,11 +104,18 @@ def embed(pg, settings, execute):
         raise RuntimeError("another embedding job is active")
     try:
         if execute:
-            model_id = pg.execute(
-                """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,%s)
-            ON CONFLICT(name,dimensions) DO UPDATE SET name=excluded.name RETURNING id""",
+            # Even a conflicting insert advances the smallint identity.
+            row = pg.execute(
+                "SELECT id FROM radio.embedding_model WHERE name=%s AND dimensions=%s",
                 (model, dims),
-            ).fetchone()[0]
+            ).fetchone()
+            if row is None:
+                row = pg.execute(
+                    """INSERT INTO radio.embedding_model(name,dimensions) VALUES(%s,%s)
+                    ON CONFLICT(name,dimensions) DO UPDATE SET name=excluded.name RETURNING id""",
+                    (model, dims),
+                ).fetchone()
+            model_id = row[0]
         with pg.cursor("prose", withhold=True) as cur:
             with pg.transaction():
                 cur.execute(
