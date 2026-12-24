@@ -571,6 +571,7 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
         for src, dst in pairs:
             expected_calls.add((str(source), "encrypted-skip", src, dst, 0.1))
         expected_calls.add((str(source), "audio", "7", "3", 1.0))
+        expected_calls.add((str(source), "audio", "8", "4", 1.0))
         messages = []
         for j in range(rng.randint(1, 5)):
             messages.append(
@@ -602,14 +603,45 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
                     "status": "audio",
                 }
             )
+            overlap = dict(
+                batch.calls[-1],
+                source="8",
+                destination="4",
+                slot=2,
+                seconds=1.0,
+                utc=(start + timedelta(seconds=1.5)).isoformat(),
+            )
+            if attempt == 0:
+                clean.append((cut.recording(), f"{k}/other", vars(listen.Batch(calls=[overlap]))))
+            replay.append((cut.recording(), f"{k}/other", vars(listen.Batch(calls=[overlap]))))
+            if attempt == 0:
+                batch.positions = [
+                    {
+                        "utc": (start + timedelta(seconds=t)).isoformat(),
+                        "format": "dmr-gps",
+                        "frequency_hz": hz,
+                        "latitude": 0,
+                        "longitude": 0,
+                    }
+                    for t in (1.25, 1.75, 2.25)
+                ]
+                replay.insert(
+                    0,
+                    (
+                        cut.recording(),
+                        f"{k}/position",
+                        vars(listen.Batch(positions=batch.positions)),
+                    ),
+                )
             batch.messages = list(messages if attempt % 2 == 0 else [])
             rng.shuffle(batch.messages)
             batch.data_saved = attempt % 2 == 0
             job = (cut.recording(), f"{k}/{attempt}", vars(batch))
             if attempt == 0:
                 clean.append(job)
-            replay.append(job)
+            replay.append((job[0], job[1], dict(job[2], positions=[])))
     rng.shuffle(replay)
+    replay.sort(key=lambda job: not job[2]["positions"])
 
     def simulate(name, jobs, workers):
         dbfile = tmp_path / name
@@ -625,8 +657,12 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
                 "select path,status,source,destination,c.seconds from calls c join recordings r on c.recording=r.id"
             ).fetchall()
             messages = db.execute(
-                "select path,text from messages m join recordings r on m.recording=r.id"
+                "select path,text from messages m join recordings r on m.recording=r.id where text is not null"
             ).fetchall()
+            links = db.execute(
+                "select c.source,count(*) from positions p left join calls c on p.call=c.id group by c.source"
+            ).fetchall()
+            assert dict(links) == {None: 5, "7": 5, "8": 5}
             assert len(calls) == len(expected_calls) and set(calls) == expected_calls
             assert len(messages) == len(expected_messages) and set(messages) == expected_messages
             assert db.execute("select count(*) from runs where result='ok'").fetchone() == (
@@ -634,7 +670,9 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
             )
             return [sorted(db.execute("select event_key from " + t)) for t in ("calls", "messages")]
 
-    assert simulate("clean.db", clean, 1) == simulate("replay.db", replay + replay, 5)
+    assert simulate("clean.db", clean, 1) == simulate(
+        "replay.db", replay + [job for job in replay if not job[2]["positions"]], 5
+    )
 
     # Freeze the loose export key as it was before recording metadata was added.
     out = tmp_path / "old"
@@ -683,3 +721,27 @@ def test_unindexed_protected_pair_upgrade(tmp_path):
                 recording,
             )
         assert db.execute("select count(*) from calls").fetchone()[0] == 3
+
+
+def test_position_relinks_on_call_change(tmp_path):
+    recording = {"path": "a"}
+    row = {"utc": "2025-01-01T00:00:00Z", "frequency_hz": 10, "mode": "example", "sample_offset": 3}
+    with listen_store.run(tmp_path / "out.db", {}) as (db, r):
+
+        def add(kind, item):
+            listen_store.write(db, r, tmp_path, [(kind, item)], recording)
+
+        def link():
+            return db.execute("select call from positions").fetchone()[0]
+
+        add("positions", dict(row, passed=True, check="test", latitude=0, longitude=0))
+        call = dict(row, file="a.mp3", seconds=2, status="audio")
+        add("calls", dict(call, slot=1))
+        first = link()
+        assert first is not None
+        add("calls", dict(call, slot=2))
+        assert link() is None
+        db.execute("delete from calls where slot=2")
+        assert link() == first
+        db.execute("update calls set encrypted=1")
+        assert link() is None

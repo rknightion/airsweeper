@@ -77,10 +77,43 @@ def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
 
         if not read_only and v < 2:
             db.executescript(Path(__file__).with_name("listen_observations.sql").read_text())
+        if (
+            not read_only
+            and not db.execute(
+                "select 1 from sqlite_schema where type='view' and name='position_matches'"
+            ).fetchone()
+        ):
+            _install_links(db)
         return db
     except BaseException:
         db.close()
         raise
+
+
+def _install_links(db: sqlite3.Connection) -> None:
+    """An event can arrive before, after or between matching voice calls."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE VIEW position_matches AS
+            SELECT m.id AS message,(SELECT CASE WHEN count(*)=1 THEN min(c.id) END
+              FROM calls c WHERE c.recording=m.recording AND c.frequency_hz=m.frequency_hz
+              AND c.encrypted=0 AND c.mp3 IS NOT NULL AND c.utc<=m.utc
+              AND julianday(c.utc)+c.seconds/86400.0>=julianday(m.utc)) AS matched
+            FROM messages m""")
+        update = "UPDATE positions SET call=(SELECT matched FROM position_matches WHERE message=positions.message)"
+        db.execute(update)
+        for operation, aliases in (
+            ("INSERT", ("new",)),
+            ("UPDATE", ("old", "new")),
+            ("DELETE", ("old",)),
+        ):
+            scope = " OR ".join(
+                f"(recording={alias}.recording AND frequency_hz={alias}.frequency_hz AND {alias}.mp3 IS NOT NULL AND utc>={alias}.utc AND julianday(utc)<=julianday({alias}.utc)+{alias}.seconds/86400.0)"
+                for alias in aliases
+            )
+            db.execute(f"""CREATE TRIGGER relink_{operation} AFTER {operation} ON calls BEGIN
+                 {update} WHERE message IN (SELECT id FROM messages WHERE {scope});
+                 END""")
 
 
 @contextmanager
@@ -440,12 +473,9 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
         return
     mid = saved[0]
     if kind == "positions":
-        matches = db.execute(
-            """SELECT id FROM calls WHERE recording=? AND frequency_hz=? AND encrypted=0
-            AND mp3 IS NOT NULL AND utc<=? AND julianday(utc)+seconds/86400.0>=julianday(?) LIMIT 2""",
-            (rec, hz, utc, utc),
-        ).fetchall()
-        call = matches[0][0] if len(matches) == 1 else None
+        call = db.execute(
+            "SELECT matched FROM position_matches WHERE message=?", (mid,)
+        ).fetchone()[0]
         db.execute(
             """INSERT INTO positions(message,call,latitude,longitude,altitude,speed,course,format) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(message) DO UPDATE SET call=excluded.call,latitude=excluded.latitude,longitude=excluded.longitude,altitude=excluded.altitude,speed=excluded.speed,course=excluded.course""",
