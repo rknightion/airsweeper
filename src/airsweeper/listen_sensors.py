@@ -4,7 +4,7 @@ import json
 import subprocess
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 from airsweeper.detectors import sensors
 from airsweeper.diagnostics import run_program
@@ -12,8 +12,8 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 1
-MODES = ("toyota-tpms", "sensor-rtl433", "telemetry-crc8", "eurochron")
+VERSION = 2
+MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
     "F": "°F",
@@ -153,10 +153,37 @@ def read(iq, rate, mode):
                     "body_hex": frame.wire[:-1].hex(),
                 },
             )
+    elif mode == "tyre-rtl433":
+        yield from tyres(iq, rate)
     else:
-        yield from external(
-            iq, rate, {"toyota-tpms": "Toyota", "eurochron": "Eurochron-TH"}.get(mode)
-        )
+        yield from external(iq, rate, "Toyota" if mode == "toyota-tpms" else None)
+
+
+def tyres(iq, rate):
+    # Toyota needs the surrounding channel. A louder neighbour masks the
+    # shorter BMW bursts, so scale those separately at 500 ksample/s.
+    for row in external(iq, rate):
+        if row[2]["model"] == "Toyota":
+            yield row
+    step = max(1, round(rate / 2000))
+    count = len(iq) // step
+    if count < 8:
+        return
+    power = (abs(iq[: count * step]) ** 2).reshape(count, step).mean(axis=1)
+    active = ndimage.maximum_filter1d(power > 4 * np.percentile(power, 10), 3)
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
+    for first, stop in edges:
+        # A 5.5 ms transmission plus one half-ms block at each edge.
+        if not 10 <= stop - first <= 16:
+            continue
+        start = max(0, first - 3) * step
+        burst = iq[start : (stop + 3) * step]
+        samples = signal.resample_poly(burst, 500000, rate)
+        # rtl_433 can report the start of the padded cut. Time this single
+        # burst at the first active block before the maximum filter.
+        onset = (first + 1) * step if first else 0
+        for _, check, fields in external(samples, 500000, "BMW-GEN5"):
+            yield float(onset / rate), check, fields
 
 
 def observations(iq, rate):

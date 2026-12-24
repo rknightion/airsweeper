@@ -119,6 +119,7 @@ FAMILIES = {
         "telemetry-crc8": 150000,
         "toyota-tpms": 500000,
         "sensor-rtl433": 1000000,
+        "tyre-rtl433": 1000000,
         "eurochron": 250000,
     },
     "home": {"ramses2": 500000, "zwave": 250000, "x3d": 500000},

@@ -1,6 +1,7 @@
 """Offline short-range packet export. Only octets covered by the stated check."""
 
 import numpy as np
+from scipy import ndimage
 
 from airsweeper.channel import Channel
 from airsweeper.detectors import srd
@@ -20,9 +21,47 @@ MODES = {
 }
 
 
+def _telemetry_bursts(x, rate):
+    # A nearby short packet can exceed the power of the sensor by 20 dB.
+    # Estimate the floor in quarter-millisecond blocks before calculating
+    # phase, and bridge brief dips between the lower tone and the data.
+    step = max(1, round(rate / 4000))
+    count = len(x) // step
+    if not count or len(x) < 0.085 * rate:
+        return
+    power = (abs(x[: count * step]) ** 2).reshape(count, step).mean(axis=1)
+    floor = np.percentile(power, 10)
+    # A clip can contain only the constant-envelope transmission.
+    if floor:
+        low, high = np.percentile(abs(x[::step]) ** 2, [10, 90])
+        if high < 2 * low:
+            floor = 0.0
+    threshold = max(2 * floor, 1e-10 * power.max())
+    active = ndimage.maximum_filter1d(power > threshold, 13)
+    edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
+    for first, stop in edges:
+        # 40 carrier chips, 32 preamble chips and 144 Manchester chips.
+        if (stop - first) * step < 0.085 * rate:
+            continue
+        # The maximum filter added six blocks per side. Retain one for timing.
+        a = (first + 5) * step if first else 0
+        b = (stop - 5) * step if stop < count else len(x)
+        iq = x[a:b]
+        track = np.angle(iq[1:] * iq[:-1].conj()) * (rate / (2 * np.pi))
+        low, high = np.percentile(track[::5], [20, 85])
+        # The two tones are 60 kHz apart. A shifted copy that wraps
+        # around Nyquist can also give a valid, inverted bit stream.
+        if abs(high - low - 60000) > 15000 or abs(high + low) > 50000:
+            continue
+        yield srd._Burst(iq, track.astype(np.float64), len(iq) / rate, float(a / rate))
+
+
 def bursts(iq, rate, mode):
     """Enumerate on-air spans without the survey sampling cap."""
     if len(iq) < rate * 0.002:
+        return
+    if mode == "telemetry-crc8":
+        yield from _telemetry_bursts(np.asarray(iq, dtype=np.complex64), rate)
         return
     spans = (Span(0, len(iq) / rate),)
     candidate = Candidate(0, -rate // 2, rate // 2, 0, 1, 1, 1, spans)
