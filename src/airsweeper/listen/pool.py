@@ -89,7 +89,9 @@ class _Pool(Dsd):
             self.local.worker = _Worker(self.path)
             with self.lock:
                 self.workers.append(self.local.worker)
-        self.local.worker.execute(command, folder, seconds)
+        # The given pool is already linked to its own vocoder. Its protocol
+        # uses a fixed argv[0], independent of standalone tools on PATH.
+        self.local.worker.execute(["dsd-fme", *command[1:]], folder, seconds)
 
 
 @contextmanager

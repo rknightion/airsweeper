@@ -60,6 +60,11 @@ quality family: image
 decoder-pool directory output:
     python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
 
+# Link both Linux readers with an isolated copy of mbelib-neo
+[group('build')]
+decoder-neo directory prefix output:
+    python3 tools/build_voice.py "{{ directory }}" "{{ prefix }}" "{{ output }}"
+
 # Build the container image for this machine
 [group('build')]
 image:
