@@ -97,7 +97,7 @@ def _p25_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid
             match.wave,
             at,
             True,
-            bool(radio._p25_cipher(symbols, part)),
+            radio._p25_cipher(symbols, part),
         )
 
 
@@ -114,9 +114,9 @@ def _m17_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid
             if abs(h.at - expected) <= symbols.sps and h.inner * hits[0].inner < 0
         ]
         hits = setup + hits
-    yield from _grids(
-        "m17", hits, match.wave, at, True, bool(match.evidence.facts.get("encrypted"))
-    )
+    facts = match.evidence.facts
+    encrypted = bool(facts["encrypted"]) if "encrypted" in facts else None
+    yield from _grids("m17", hits, match.wave, at, True, encrypted)
     first = round(hits[0].at * RATE / match.wave.rate)
     stop = round((hits[-1].at + 192 * symbols.sps) * RATE / match.wave.rate)
     for start, end in ((0, first), (stop, bank.iq.size)):
@@ -190,7 +190,9 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
         changed = (
             index is not None
             and grid.mode in ("m17", "p25-1")
-            and bool(runs[index].encrypted) != bool(grid.encrypted)
+            and runs[index].encrypted is not None
+            and grid.encrypted is not None
+            and runs[index].encrypted != grid.encrypted
         )
         if (
             index is None

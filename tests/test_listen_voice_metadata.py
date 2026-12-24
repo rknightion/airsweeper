@@ -201,3 +201,63 @@ def test_untimed_event_cannot_silence_repeated_pair_or_drop_checked_data(tmp_pat
     assert [call.wav is not None for call in calls] == [True, True, False]
     assert calls[-1].encrypted and calls[-1].source == "1"
     assert [fix.protocol for fix in fixes] == ["dstar-dprs"]
+
+
+def test_overlapping_p25_probe_with_only_one_ldu2():
+    from airsweeper.listen.sync import recognise, transmissions
+    from airsweeper.synth.fourfsk import make_p25_1
+
+    iq = make_p25_1(np.random.default_rng(42), 4, 0x84)
+    # The carrier continues after voice. The probe starting at two seconds
+    # sees two valid NIDs but only one LDU2, too little to state privacy.
+    iq[5 * RATE // 2 :] = 1
+    (tail,) = recognise(iq[2 * RATE :], "p25-1")
+    assert tail.checked and tail.encrypted is None
+    assert [call.encrypted for call in transmissions(iq, "p25-1")] == [True]
+
+
+def test_p25_partial_call_in_mixed_probe_keeps_unknown():
+    from airsweeper.listen.sync import recognise
+    from airsweeper.synth.fourfsk import make_p25_1
+
+    rng = np.random.default_rng(42)
+    iq = np.concatenate((make_p25_1(rng, 2, 0x84), make_p25_1(rng, 0.5)))
+    assert [grid.encrypted for grid in recognise(iq, "p25-1")] == [True, None]
+
+
+def test_m17_unknown_without_valid_link_setup(monkeypatch):
+    from airsweeper.listen.sync import transmissions
+    from airsweeper.synth import fourfsk as synth
+
+    bad = synth.m17_setup()
+    bad[-1] ^= 1
+    monkeypatch.setattr(synth, "m17_setup", lambda: bad)
+    iq = synth.make_m17(np.random.default_rng(17), 2)
+    assert [call.encrypted for call in transmissions(iq, "m17")] == [None]
+
+
+@pytest.mark.parametrize("mode", ["m17", "p25-1"])
+@pytest.mark.parametrize(
+    ("states", "expected"),
+    [
+        ((None, None), [None]),
+        ((None, True), [True]),
+        ((None, False), [False]),
+        ((True, None), [True]),
+        ((False, None), [False]),
+        ((True, None, False), [True, False]),
+        ((False, None, True), [False, True]),
+    ],
+)
+def test_only_explicit_opposites_split_runs(monkeypatch, mode, states, expected):
+    from airsweeper.listen import sync
+
+    def recognise(iq, mode, at):
+        return [sync.Grid(mode, at, at + len(iq) - 1, True, 1, states[at // (2 * RATE)])]
+
+    monkeypatch.setattr(sync, "recognise", recognise)
+    iq = np.ones(2 * len(states) * RATE, "c8")
+    calls = list(sync.transmissions(iq, mode))
+    assert [call.encrypted for call in calls] == expected
+    if len(expected) == 2:
+        assert calls[0].stop == calls[1].first == 4 * RATE
