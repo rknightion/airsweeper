@@ -43,8 +43,10 @@ _PHASES = (
     "error",
 )
 _GAUGES = {
+    "paused": ("paused", "1"),
     "oldest": ("queue.oldest", "s"),
     "files_done": ("files.done", "{file}"),
+    "files_open": ("files.open", "{file}"),
     "files_waiting": ("files.waiting", "{file}"),
     "seconds_done": ("seconds.done", "s"),
     "seconds_waiting": ("seconds.waiting", "s"),
@@ -401,10 +403,18 @@ def start(recording=None, parent=None, *, kind="recording"):
     return Job()
 
 
-def update(**gauges):
+def update(*, worker_idle=None, **gauges):
     """Absolute queue readings, including finish_time in Unix seconds."""
     if _run and _run.pid == os.getpid():
-        _run.put("update", None, {k: v for k, v in gauges.items() if k in _GAUGES and _number(v)})
+        values = {k: v for k, v in gauges.items() if k in _GAUGES and _number(v)}
+        idle = None
+        if worker_idle is not None:
+            idle = {
+                slot: seconds
+                for slot, seconds in worker_idle.items()
+                if type(slot) is int and 1 <= slot <= 64 and _number(seconds)
+            }
+        _run.put("update", None, values, idle)
 
 
 def enabled() -> bool:
@@ -674,6 +684,8 @@ class _Providers:
         self.outcomes = meter.create_counter("radio.job.reader.calls", unit="{call}")
         self.age = meter.create_gauge("radio.job.reader.elapsed", unit="s")
         self.previous_readers = set()
+        self.worker_progress = meter.create_gauge("radio.job.worker.last_progress", unit="s")
+        self.worker_slots = set()
         self.child_calls = meter.create_counter("radio.job.child.calls", unit="{call}")
         self.child_time = meter.create_counter("radio.job.child.duration", unit="s")
         self.restarts = meter.create_counter("radio.job.child.restarts", unit="{restart}")
@@ -743,6 +755,12 @@ class _Providers:
                 elif not self.absolute.get("files_waiting"):
                     self.oldest = stamp / 1e9
             self.absolute.update(args[0])
+            if (idle := args[1]) is not None:
+                for slot in self.worker_slots.union(idle):
+                    # Zero retires a slot. A timestamp keeps ageing even if the parent stalls.
+                    progress = max(0.0, stamp / 1e9 - idle[slot]) if slot in idle else 0.0
+                    self.worker_progress.set(progress, {**self.labels, "radio.slot": slot})
+                self.worker_slots = set(idle)
             return
         if key not in self.live:
             return
