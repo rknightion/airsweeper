@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy import signal
 
-from airsweeper import listen_devices
+from airsweeper import listen_devices, listen_sigfox
 from airsweeper.synth import srd
 
 
@@ -57,3 +57,25 @@ def test_hopping_copies_across_window():
     assert [r[2]["copy"] for r in rows] == [1, 2, 3]
     assert [r[2]["offset_hz"] for r in rows] == pytest.approx(carriers, abs=5)
     assert len({r[2]["sequence"] for r in rows}) == 1
+
+
+def test_steady_carrier_does_not_exhaust_search():
+    rate = 250000
+    wave = srd.sigfox_wave(np.random.default_rng(71), 3, 100, (4,))
+    burst = signal.resample_poly(wave, 125, 2)
+    t = np.arange(8 * rate) / rate
+    iq = 0.75 * np.exp(-2j * np.pi * 62500 * t)
+    iq[-len(burst) :] += 0.15 * burst * np.exp(2j * np.pi * 32000 * t[: len(burst)])
+    [row] = list(listen_devices.packets(iq, rate, "sigfox"))
+    assert row[2]["offset_hz"] == pytest.approx(32000, abs=5)
+    assert not row[2]["candidate_limit_reached"]
+
+
+def test_limit_is_visible_even_without_a_frame(monkeypatch):
+    monkeypatch.setattr(listen_sigfox, "_LIMIT", 1)
+    stats = {}
+    iq = np.tile(np.array([1, 1j, 1, -1j], dtype="c8"), 8000)
+    with pytest.warns(RuntimeWarning, match="candidate limit reached"):
+        assert not list(listen_sigfox.read(iq, 4000, "sigfox", stats=stats))
+    assert stats["raw_candidates"] > 128
+    assert stats["limit_reached"]

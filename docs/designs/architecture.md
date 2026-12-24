@@ -102,6 +102,9 @@ The offline `sigfox` mode takes a 250 kHz channel centred on 868.13 MHz.
 A bank of 25 Hz bins locates narrow carriers across the 192 kHz uplink band.
 The reader checks the [uplink frame](https://github.com/Jeija/renard-spec/blob/master/tex/uplink.tex)
 at 100 baud, reversing the code of the second and third copies before CRC-16.
+Each connected ridge of equal maxima counts once. If more than 128 in-band
+peaks remain, the reader warns even for an empty result and marks every
+checked frame in that window with `candidate_limit_reached`.
 It saves the header and carrier offset. Simultaneous carriers use the offset
 as the event index. The check detects radio errors and leaves the MAC unverified.
 
