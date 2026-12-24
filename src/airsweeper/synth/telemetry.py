@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 import numpy as np
-from scipy import ndimage
+from scipy import ndimage, signal
 
 from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, fm, gfsk
 from airsweeper.synth.hdlc import frame
@@ -83,6 +83,7 @@ def four_level(
     fault: str = "",
     length: int = 24,
     deviation: float = 1.0,
+    gaussian: bool = False,
 ) -> IQ:
     """Scrambled HDLC over four tones, with flags between frames."""
     count = round(seconds * RATE)
@@ -99,8 +100,21 @@ def four_level(
     for bit in np.concatenate(blocks).tolist():
         encoded.append(bit ^ encoded[-12] ^ encoded[-17])
     bits = np.array(encoded[17 : 17 + 2 * (size // 2)], np.uint8)
-    tones = np.array([1710.0, -1710.0, 570.0, -570.0])[2 * bits[::2] + bits[1::2]]
-    return fm(deviation * ndimage.gaussian_filter1d(np.repeat(tones, 10), 2)[:count], RATE)
+    tones = np.array([3.0, -3.0, 1.0, -1.0])[2 * bits[::2] + bits[1::2]]
+    if gaussian:
+        shaped = ndimage.gaussian_filter1d(np.repeat(570 * tones, 10), 2)
+    else:
+        # Approximate a root-raised-cosine pulse with 0.225 roll-off.
+        # Drive the filter with impulses. Holding the tones for a whole
+        # symbol would introduce a second, rectangular pulse shape.
+        t = np.arange(-120, 121) / 10
+        alpha = 0.225  # No sample falls on the poles at ±1/(4 alpha).
+        pulse = (
+            (1 - alpha) * np.sinc(t * (1 - alpha))
+            + 4 * alpha / np.pi * np.cos(np.pi * t * (1 + alpha))
+        ) / (1 - (4 * alpha * t) ** 2)
+        shaped = signal.upfirdn(pulse, 550 * tones, up=10)[120:]
+    return fm(deviation * shaped[:count], RATE)
 
 
 GENERATORS = (

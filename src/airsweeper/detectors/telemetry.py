@@ -14,7 +14,7 @@ import numpy as np
 from scipy import signal
 
 from airsweeper.channel import Channel
-from airsweeper.detectors.hdlc import checked_frames
+from airsweeper.detectors.hdlc import checked_frames, unique
 from airsweeper.detectors.srd import Bits, Floats, _bursts, _packet_period
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count
 
@@ -86,7 +86,19 @@ def _wize(symbols: Bits) -> int | None:
     return length if crc ^ 255 == data[-1] else None
 
 
-def _four_taps(rate: int) -> Floats:
+def _matched(rate: int) -> Floats:
+    """Approximate the root-raised-cosine transmit pulse with 0.225 roll-off."""
+    f = np.linspace(0, 0.75, 129)
+    response = np.cos(np.pi / 2 * np.clip((f - 0.5) / 0.225 + 0.5, 0, 1))
+    return signal.firwin2(
+        2 * round(8 * rate / 4800) + 1,
+        np.r_[4800 * f, rate / 2],
+        np.r_[response, 0],
+        fs=rate,
+    )
+
+
+def _gaussian_equaliser(rate: int) -> Floats:
     """Shape the received pulse to a raised cosine with 50% roll-off."""
     # Frequency in cycles per symbol. Compensate for the rectangular
     # symbol and Gaussian smoothing (about a fifth of a symbol).
@@ -126,27 +138,22 @@ def _four_levels(soft: Floats, step: float) -> Bits:
     return np.clip(np.rint(levels - np.diff(residual, prepend=0)), 0, 3).astype(np.uint8)
 
 
-def _sample(iq: np.ndarray, rate: int, baud: int, width: float) -> Iterator[Bits]:
-    """Fit the clock once per burst. Try the phases with the clearest tones first."""
-    if rate <= 2 * width:
-        return
+def _discriminator(iq: np.ndarray, rate: int, width: float) -> Floats:
     offset = np.angle(np.vdot(iq[:-1], iq[1:]))
     base = iq * np.exp(-1j * offset * np.arange(iq.size))
     filtered = signal.fftconvolve(base, signal.firwin(129, width, fs=rate), "same")
-    track = np.angle(filtered[1:] * filtered[:-1].conj()) * rate / (2 * np.pi)
-    taps = _four_taps(rate) if baud == 4800 else signal.firwin(81, 0.65 * baud, fs=rate)
-    level = signal.fftconvolve(track, taps, "same")
-    trim = round(rate * 0.002)
-    period = _packet_period(level[trim:-trim], rate / baud, 0.01)
-    samples = np.arange(level.size)
-    if baud == 4800:
-        # The energy peaks at symbol centres. Fit one phase before checking any FCS.
-        peak = np.sum(level**2 * np.exp(2j * np.pi * samples / period))
-        phase = np.angle(peak) / (2 * np.pi) % 1
-        positions = np.arange(phase * period, level.size - 1, period)
-        soft = np.interp(positions, samples, level)
-        yield _four_levels(soft, 1140 * rate / (baud * period))
+    return np.angle(filtered[1:] * filtered[:-1].conj()) * rate / (2 * np.pi)
+
+
+def _sample(iq: np.ndarray, rate: int, width: float) -> Iterator[Bits]:
+    """Fit the clock once per burst. Try the phases with the clearest tones first."""
+    if rate <= 2 * width:
         return
+    track = _discriminator(iq, rate, width)
+    level = signal.fftconvolve(track, signal.firwin(81, 1560, fs=rate), "same")
+    trim = round(rate * 0.002)
+    period = _packet_period(level[trim:-trim], rate / 2400, 0.01)
+    samples = np.arange(level.size)
     grids = []
     for phase in (0, 0.25, 0.5, 0.75):
         positions = np.arange(phase * period, level.size - 1, period)
@@ -156,15 +163,49 @@ def _sample(iq: np.ndarray, rate: int, baud: int, width: float) -> Iterator[Bits
         yield (values > (low + high) / 2).astype(np.uint8)
 
 
-def _lengths(symbols: Bits) -> list[int]:
+def _decisions(track: Floats, rate: int) -> Iterator[tuple[Bits, Floats]]:
+    """Use one fitted phase per pulse shape. Keep direct and phase-based decisions."""
+    samples = np.arange(track.size)
+    trim = round(rate * 0.002)
+    for taps, spacing, direct in (
+        (_matched(rate), 1100, True),
+        (_gaussian_equaliser(rate), 1140, False),
+    ):
+        level = signal.fftconvolve(track, taps, "same")
+        period = _packet_period(level[trim:-trim], rate / 4800, 0.01)
+        peak = np.sum(level**2 * np.exp(2j * np.pi * samples / period))
+        phase = np.angle(peak) / (2 * np.pi) % 1
+        positions = np.arange(phase * period, level.size - 1, period)
+        soft = np.interp(positions, samples, level)
+        if direct:
+            # A residual pulse tail can bias the accumulated phase even
+            # when the levels at the symbol centres are well separated.
+            edge = np.mean(np.abs(soft))
+            yield np.digitize(soft, [-edge, 0, edge]).astype(np.uint8), positions
+        yield _four_levels(soft, spacing * rate / (4800 * period)), positions
+
+
+def _frames(symbols: Bits, positions: Floats) -> Iterator[tuple[float, bytes]]:
     pairs = np.array([1, 3, 2, 0], np.uint8)[symbols]
     bits = np.column_stack((pairs >> 1, pairs & 1)).ravel()
     clear = (bits[17:] ^ bits[5:-12] ^ bits[:-17]).astype(np.uint8)
     # A continuous telemetry channel carries runs of idle flags. A single
     # chance FCS among arbitrary flag pairs is insufficient.
     if b"\x00\x01\x01\x01\x01\x01\x01\x00" * 4 not in clear.tobytes():
+        return
+    for at, _, data in checked_frames(clear, 4, 2048):
+        yield float(positions[(at + 17) // 2]), data
+
+
+def _lengths(iq: np.ndarray, rate: int) -> list[int]:
+    if rate <= 9000:
         return []
-    return [len(data) + 2 for _, _, data in checked_frames(clear, 4, 2048)]
+    track = _discriminator(iq, rate, 4500)
+    frames = (
+        hit for symbols, positions in _decisions(track, rate) for hit in _frames(symbols, positions)
+    )
+    # The shortest frame takes over four milliseconds including its flag.
+    return [len(data) + 2 for data in unique(frames, rate * 0.001)]
 
 
 def _match(bits: Bits, pattern: Bits, errors: int) -> Iterator[int]:
@@ -177,7 +218,7 @@ def _match(bits: Bits, pattern: Bits, errors: int) -> Iterator[int]:
 
 class Telemetry:
     name = "telemetry"
-    version = 2
+    version = 3
     scope = "channel"
     needs: tuple[str, ...] = ()
     types = ("wize-ld1200", "pn9-2400", "telemetry-4fsk")
@@ -199,7 +240,7 @@ class Telemetry:
             if burst.seconds < 0.15:
                 continue
             if 0.405 <= burst.seconds <= 0.53:
-                for bits in _sample(burst.iq, subject.rate_hz, 2400, 2050):
+                for bits in _sample(burst.iq, subject.rate_hz, 2050):
                     length = next(
                         (
                             n
@@ -212,7 +253,7 @@ class Telemetry:
                         meters.append(length)
                         break
             if burst.seconds >= 2.21:
-                for bits in _sample(burst.iq, subject.rate_hz, 2400, 4500):
+                for bits in _sample(burst.iq, subject.rate_hz, 4500):
                     matches = [
                         int(np.count_nonzero(bits[end : end + PATTERN.size] != PATTERN))
                         for end in _match(bits, MARKER, 1)
@@ -221,8 +262,7 @@ class Telemetry:
                     if matches and min(matches) <= 160:
                         errors.append(min(matches))
                         break
-            for symbols in _sample(burst.iq, subject.rate_hz, 4800, 4500):
-                frames.extend(_lengths(symbols))
+            frames.extend(_lengths(burst.iq, subject.rate_hz))
         if meters:
             size = max(meters)
             yield Evidence(

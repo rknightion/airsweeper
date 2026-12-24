@@ -38,11 +38,18 @@ def test_telemetry_through_search(name: str) -> None:
 
 
 def _channel(
-    name: str, error: float, length: int, fault: str = "", deviation: float = 1.0
+    name: str,
+    error: float,
+    length: int,
+    fault: str = "",
+    deviation: float = 1.0,
+    gaussian: bool = False,
 ) -> Channel:
     gen = generators()[name]
     if name == "telemetry-4fsk":
-        make = partial(telemetry.four_level, fault=fault, length=length, deviation=deviation)
+        make = partial(
+            telemetry.four_level, fault=fault, length=length, deviation=deviation, gaussian=gaussian
+        )
     else:
         burst = (
             partial(telemetry.wize, length=length, fault=fault)
@@ -122,3 +129,23 @@ def test_weak_four_level_frames(seed: int) -> None:
     )
     hit = harness.evidence(seen, "telemetry-4fsk")
     assert hit and hit.facts["bytes"] == 26
+
+
+@pytest.mark.parametrize("gaussian", [False, True])
+def test_count_short_frames_once_across_pulse_shapes(gaussian: bool) -> None:
+    # Nine two-byte bodies fit in a second. Each has two more bytes of FCS.
+    channel = _channel("telemetry-4fsk", 0, 2, gaussian=gaussian)
+    (hit,) = Telemetry().examine(channel, Context(0, 25000, channel.seconds))
+    assert hit.facts == {"frames": 9, "bytes": 4, "check": "CRC-16/X-25"}
+
+
+@pytest.mark.parametrize("gaussian", [False, True])
+def test_both_pulse_shapes_in_noise(gaussian: bool) -> None:
+    rng = np.random.default_rng(22)
+    channel = _channel("telemetry-4fsk", 0, 24)
+    wave = replace(
+        generators()["telemetry-4fsk"], make=partial(telemetry.four_level, gaussian=gaussian)
+    )
+    channel.iq = mix([Placement(wave, 940, 10)], 0, 25000, channel.seconds, rng)
+    (hit,) = Telemetry().examine(channel, Context(0, 25000, channel.seconds))
+    assert hit.facts["bytes"] == 26
