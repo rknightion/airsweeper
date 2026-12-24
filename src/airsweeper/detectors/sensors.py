@@ -41,8 +41,7 @@ BANDS_HZ = (
 )
 # the srd and lora families name these more exactly
 OWN = {"Wireless-MBus", "KNX-RF", "LoRaWAN", "DeltaDore-X3D", "Toyota", "Honeywell-CM921"}
-# Bits of checksum that have to come right. Each stray burst is one try at passing by chance, and a busy band has
-# hundreds, so 16 bits alone fall short of the one in a million that "decoded" stands for.
+# One burst can cause hundreds of checksum trials in a sliding decoder.
 MEASURED_BITS, DECODED_BITS = 16, 32
 WINDOWS = 8
 WINDOW_S = 6.0
@@ -73,9 +72,81 @@ def table() -> Mapping[str, tuple[str, int]]:
     return {name: (group, bits) for group, names in raw.items() for name, bits in names.items()}
 
 
+# The generic slicers reached these checks often enough on shuffled or noise
+# controls to expect multiple chance matches in a full survey. Require the
+# same sender in a second transmission in this input, never a second tuning.
+_NEED_REPEAT = {
+    "Acurite-01185M",
+    "BM5-v2",
+    "CTT-Tag",
+    "Efergy-e2CT",
+    "Efergy-Optical",
+    "Elster-PowerMeter",
+    "Elster-PowerMeter2",
+    "Fineoffset-WHx080",
+    "LaCrosse-TX29IT",
+    "LaCrosse-TX34IT",
+    "McPower-Kinetic",
+    "MercedesBenz-Sprinter",
+    "Moteino-RFM69",
+    "Mueller-HotRod",
+    "Schrader-Motorcycle",
+    "TFA-Marbella",
+    "Typhur-SyncGold",
+}
+
+
+def _sender(event: Event) -> tuple[str, str] | None:
+    sender = event.get("id", event.get("uv_sensor_id"))
+    if sender in (None, "") or "time" not in event:
+        return None
+    return event["model"], str(sender)
+
+
+def _beacon(event: Event) -> bool:
+    # rtl_433 elster_power_meter.c scans every bit as LEN. A type-1
+    # beacon fixes LEN=40 (10 header + 30 data), FLAG and all of DST.
+    return (
+        event["model"] == "Elster-PowerMeter"
+        and event.get("flags") == 8
+        and str(event.get("dst")) == "0"
+        and re.fullmatch("[0-9a-fA-F]{60}", event.get("data_raw", "")) is not None
+    )
+
+
+def confirmed(events: Sequence[Event]) -> list[Event]:
+    """Match only checked, separate transmissions within one receiver pass."""
+    spans: dict[tuple[str, str], tuple[float, float]] = {}
+    keep = []
+    for event in events:
+        name = event["model"]
+        # rtl_433 tpms_truck.c describes six wheel positions and 12 bar
+        # maximum. Allow either numbering origin and the zero-pressure examples.
+        if name == "Truck" and not (
+            0 <= event.get("wheel", -1) <= 6 and 0 <= event.get("pressure_kPa", -1) <= 1200
+        ):
+            continue
+        if name not in _NEED_REPEAT:
+            keep.append((event, None))
+            continue
+        if event.get("mic") in (None, "PARITY") or event.get("encrypted") or event.get("protected"):
+            continue
+        if _beacon(event):
+            keep.append((event, None))
+            continue
+        if (key := _sender(event)) is None:
+            continue
+        at = _start(event)
+        lo, hi = spans.get(key, (at, at))
+        spans[key] = min(lo, at), max(hi, at)
+        keep.append((event, key))
+    repeated = {key for key, (lo, hi) in spans.items() if hi - lo >= 0.001}
+    return [event for event, key in keep if key is None or key in repeated]
+
+
 class Sensors:
     name = "sensors"
-    version = 3
+    version = 4
     scope: Literal["slice"] = "slice"
     types = tuple(f"sensor-{group}" for group in GROUPS)
     needs = ("rtl_433",)
@@ -144,7 +215,9 @@ class Sensors:
                 owner = _owner(event, stretch.on_air.start + at - stretch.at, inside)
                 heard[owner, model][stretch.turn].append(event)
         for (owner, model), turns in heard.items():
-            events = max(turns.values(), key=len)
+            events = max((confirmed(rows) for rows in turns.values()), key=len)
+            if not events:
+                continue
             if len(events) < 2 and table().get(model, ("other", 0))[1] < 8:
                 continue  # one packet with no checksum: noise and other systems make those too
             yield _evidence(_whole(inside[owner], events), model, events)

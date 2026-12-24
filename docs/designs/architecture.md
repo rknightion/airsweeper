@@ -386,6 +386,14 @@ The packet reader estimates one symbol period per burst from the spacing of tone
 within the format's clock tolerance before reading any frame. The reader tries at most four sampling
 phases at that period, so clock recovery adds no checksum attempts.
 
+A checksum can be tried many times in one burst. For example, rtl_433 tests each possible
+bit offset as the length field in both Elster formats. The detector and offline reader
+require a second checked transmission of the same model and sender at least 1 ms apart
+in one pass for formats that often reach a check on noise. A type-1 Elster beacon can
+stand alone when its length, flags and four-byte broadcast destination all match.
+An isolated message from another such sender may be missed, especially near a window edge.
+The six-wheel Truck format accepts positions 0 to 6 and pressures up to 12 bar.
+
 On mixed channels, the harvest can add a 95 kHz pass at the measured centre with
 `packet-tyre-rtl433` alongside the broad `packet-sensor-rtl433` pass. The separate key lets the
 harvest keep both widths. The narrow pass accepts only Toyota and BMW-GEN5, with the same

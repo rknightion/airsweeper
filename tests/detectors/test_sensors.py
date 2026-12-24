@@ -210,3 +210,9 @@ def test_wide_tyre_sensor_keeps_its_specific_name() -> None:
 @real
 def test_faster_alarm_keeps_its_short_pulses() -> None:
     harness.assert_named("sensor-alarm", Certainty.MEASURED, 10, seed=10002, detectors=MINE)
+
+
+def test_sliding_crc_cannot_confirm_unrelated_meters(stand_in: Any) -> None:
+    first = _event("Elster-PowerMeter", "01", id="100")
+    other = _event("Elster-PowerMeter", "02", id="101", time="@0.800000s")
+    assert not stand_in([first, first, other])
