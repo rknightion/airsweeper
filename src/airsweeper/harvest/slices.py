@@ -1,0 +1,209 @@
+"""Private SigMF slices, with a one-second zstd frame index and source timing."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import tempfile
+from compression import zstd
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+
+from airsweeper.channel import Channel
+from airsweeper.sigmf import Meta, Reader, read_meta, write_meta
+
+
+def quantise(channel: Channel):
+    """Scale the whole interval together. Both passes see exactly the stored samples."""
+    x = channel.iq.view(np.float32)
+    scale = np.float32(32000 / max(float(np.abs(x).max()), 1e-12))
+    raw = np.rint(x * scale).astype("<i2")
+    channel.iq = (raw.astype(np.float32) * np.float32(1 / float(scale))).view(np.complex64)
+    return raw, float(scale)
+
+
+def save(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -> dict | None:
+    import fcntl
+
+    raw, scale = encoded
+    location = root / "intervals"
+    location.mkdir(mode=0o700, exist_ok=True)
+    rate = channel.rate_hz
+    first = round(channel.times[0].start * meta.rate_hz)
+    c = channel.candidate
+    digest = hashlib.sha256()
+    offsets = []
+    with tempfile.TemporaryDirectory(dir=location) as tmp:
+        folder = Path(tmp)
+        with (folder / "part").open("wb") as stream:
+            for i in range(0, len(raw), rate * 2):
+                offsets.append(stream.tell())
+                frame = zstd.compress(raw[i : i + rate * 2].tobytes(), level=1)
+                stream.write(frame)
+                digest.update(frame)
+            stream.flush()
+            os.fsync(stream.fileno())
+        key = (meta.file, meta.start, first, c.centre_hz, c.width_hz, rate, scale)
+        name = hashlib.sha256(repr(key).encode() + digest.digest()).hexdigest()
+        file = name + ".sigmf-data.zst"
+        when = datetime.fromisoformat(meta.start) + timedelta(seconds=first / meta.rate_hz)
+        target = Meta(
+            name,
+            "ci16_le",
+            rate,
+            c.centre_hz,
+            channel.iq.size,
+            when.isoformat(),
+            file,
+            radio=meta.radio,
+            usable_hz=c.width_hz,
+            scale=scale,
+            full_scale=1,
+            frames=tuple(offsets),
+        )
+        write_meta(
+            folder,
+            target,
+            [
+                {
+                    "core:sample_start": 0,
+                    "core:sample_count": channel.iq.size,
+                    "airsweeper:source": meta.file,
+                    "airsweeper:source_first": first,
+                    "airsweeper:source_rate": meta.rate_hz,
+                    "airsweeper:source_centre_hz": meta.centre_hz,
+                    "airsweeper:flat_width_hz": c.width_hz,
+                }
+            ],
+        )
+        # Serialise the size check and publication across recording workers.
+        with (root / "intervals.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sidecar = name + ".sigmf-meta"
+            used = sum(
+                f.stat().st_size
+                for f in location.iterdir()
+                if f.is_file() and f.name not in (file, sidecar)
+            )
+            if used + (folder / "part").stat().st_size + (folder / sidecar).stat().st_size > limit:
+                return None
+            os.replace(folder / "part", location / file)
+            os.replace(folder / sidecar, location / sidecar)
+    return {"name": name, "sigmf": True, "sha256": digest.hexdigest()}
+
+
+def load(root: Path, packed: dict):
+    name = packed["name"]
+    folder = root / "intervals"
+    meta = read_meta(folder / (name + ".sigmf-meta"))
+    if (
+        meta.file != name + ".sigmf-data.zst"
+        or meta.rate_hz != packed["rate"]
+        or meta.centre_hz != packed["hz"]
+        or not meta.frames
+    ):
+        raise ValueError("wrong slice metadata")
+    with (folder / meta.file).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != packed["sha256"]:
+            raise ValueError("damaged slice")
+    with Reader(folder, meta) as source:
+        return source.read(0, meta.samples)
+
+
+def external(root: Path, meta: Meta, cut: dict) -> tuple[Path, Meta] | None:
+    """Find a whole-parent SigMF slice. Require the entire passband and exact time origin."""
+    import json
+    from dataclasses import replace
+
+    choices = []
+    for document in root.rglob("*.sigmf-meta"):
+        if document.parent.name != meta.name and document.parent != root:
+            continue
+        obj = json.loads(document.read_bytes())
+        extra = {
+            k.partition(":")[2]: v for k, v in obj["global"].items() if not k.startswith("core:")
+        }
+        if extra.get("slicer_version") != 3 or Path(extra.get("source", "")).name != meta.file:
+            continue
+        if cut.get("source_sha256") and extra.get("source_sha256") != cut["source_sha256"]:
+            continue
+        if (
+            extra.get("source_rate") != meta.rate_hz
+            or extra.get("source_centre_hz") != meta.centre_hz
+        ):
+            continue
+        data = read_meta(document, sequential=True)
+        if datetime.fromisoformat(data.start) != datetime.fromisoformat(meta.start):
+            continue
+        if data.rate_hz * extra.get("step", 0) != meta.rate_hz or data.format != "ci16_le":
+            continue
+        width = extra.get("flat_width_hz", 0)
+        if 2 * abs(cut["hz"] - data.centre_hz) + cut["width"] > width:
+            continue
+        choices.append((document, replace(data, scale=float(extra["scale"]), usable_hz=int(width))))
+    return min(choices, key=lambda v: v[1].rate_hz, default=None)
+
+
+def bytes_needed(path: Path, meta: Meta, cut: dict) -> int:
+    data = path.parent / meta.file
+    if data.suffix == ".zst":
+        if not meta.frames:
+            return data.stat().st_size
+        start = int(cut["start"])
+        stop = math.ceil(cut["stop"])
+        return (
+            meta.frames[stop] if stop < len(meta.frames) else data.stat().st_size
+        ) - meta.frames[start]
+    return (
+        round(cut["stop"] * meta.rate_hz) - round(cut["start"] * meta.rate_hz)
+    ) * meta.sample_bytes
+
+
+def recut(path: Path, packed: dict) -> Channel:
+    """Stream a bounded time range. Unindexed zstd must still decode its prefix."""
+    from dataclasses import replace
+
+    from airsweeper.model import Span
+    from airsweeper.sigmf import DTYPES, _normalise
+
+    from .stream import Tuning, windows
+
+    src = Meta(**packed["input_meta"])
+    data = path.parent / src.file
+    first = round(packed["start"] * src.rate_hz)
+    stop = round(packed["stop"] * src.rate_hz)
+
+    def blocks():
+        hop = src.rate_hz // 10
+        if data.suffix == ".zst" and not src.frames:
+            with zstd.open(data, "rb") as stream:
+                stream.seek(first * src.sample_bytes)
+                for i in range(first, stop, hop):
+                    need = min(stop - i, hop)
+                    raw = stream.read(need * src.sample_bytes)
+                    if len(raw) != need * src.sample_bytes:
+                        raise ValueError("incomplete compressed cut")
+                    yield _normalise(np.frombuffer(raw, DTYPES[src.format]).astype(np.float32), src)
+        else:
+            with Reader(path.parent, src) as reader:
+                for i in range(first, stop, hop):
+                    yield reader.read(i, min(stop - i, hop))
+
+    tune = Tuning(packed["hz"], packed["width"])
+    parts = []
+    for _, _, ch, _ in windows(path, src, {tune}, blocks=blocks()):
+        skip = max(0, sum(len(v) for v in parts) - round(ch.times[0].start * ch.rate_hz))
+        parts.append(ch.iq[skip:])
+    if not parts:
+        raise ValueError("empty recording range")
+    iq = np.concatenate(parts)
+    if len(iq) != round((stop - first) * ch.rate_hz / src.rate_hz):
+        raise ValueError("incomplete recording range")
+    times = (Span(packed["start"], packed["stop"]),)
+    candidate = replace(ch.candidate, spans=times, peak_db=packed["peak"], snr_db=packed["mean"])
+    result = Channel(candidate, ch.rate_hz, iq, times, packed["noise"])
+    quantise(result)
+    return result

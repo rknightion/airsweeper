@@ -309,6 +309,18 @@ def _segments(candidate: Candidate, seconds: float, rate: int) -> list[tuple[int
     return [(int(s.start * rate), int(s.stop * rate)) for s in kept if s.seconds * rate >= 16]
 
 
+def passband(width_hz: int, rate: int, input_rate: int, size: int) -> NDArray[np.float32]:
+    """Raised cosine filter shared by candidate and continuous channel banks."""
+    step = input_rate / size
+    width = max(1.4 * width_hz, width_hz + 4000.0)
+    width = min(width, 0.9 * rate)
+    points = size * rate // input_rate
+    offsets = np.abs(np.fft.fftfreq(points, 1.0 / points) * step)
+    ramp = max(0.1 * width, 4 * step)
+    taps = np.clip((width / 2 + ramp / 2 - offsets) / ramp, 0, 1)
+    return (0.5 - 0.5 * np.cos(np.pi * taps)).astype(np.float32)
+
+
 class Channeliser:
     """Overlap-save filter bank that makes only the channels asked for."""
 
@@ -327,18 +339,12 @@ class Channeliser:
     def job(self, candidate: Candidate) -> _Job:
         rate = channel_rate(candidate.width_hz, self.rate)
         step = self.rate / self.size
-        width = max(1.4 * candidate.width_hz, candidate.width_hz + 4000.0)
-        width = min(width, 0.9 * rate)
-        points = self.size * rate // self.rate
-        offsets = np.abs(np.fft.fftfreq(points, 1.0 / points) * step)
-        ramp = max(0.1 * width, 4 * step)
-        taps = np.clip((width / 2 + ramp / 2 - offsets) / ramp, 0, 1)
         return _Job(
             candidate=candidate,
             rate=rate,
             segments=_segments(candidate, self.reader.meta.seconds, rate),
             centre_bin=round((candidate.centre_hz - self.centre) / step),
-            taps=(0.5 - 0.5 * np.cos(np.pi * taps)).astype(np.float32),
+            taps=passband(candidate.width_hz, rate, self.rate, self.size),
         )
 
     def run(self, candidates: Sequence[Candidate]) -> Iterator[Channel]:

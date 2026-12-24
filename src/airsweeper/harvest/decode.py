@@ -1,0 +1,566 @@
+"""Apply selected channel detectors. Keep private output separate from telemetry."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import multiprocessing as mp
+import os
+import tempfile
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from functools import cache
+from importlib import import_module
+from pathlib import Path
+
+from airsweeper import listen_fields, telemetry
+from airsweeper.detectors import detectors, missing_programs
+from airsweeper.detectors.base import ChannelDetector, Context
+from airsweeper.model import Certainty, Evidence
+from airsweeper.naming import check
+from airsweeper.sigmf import Meta, RecordingError
+from airsweeper.taxonomy import load
+
+from . import events, slices
+from .stream import Tuning, windows
+
+
+def packet_modules() -> dict[str, str]:
+    mapping = dict(getattr(listen_fields, "PACKET_READERS", {}))
+    # A standalone packet module can land before the combined reader registry.
+    for module in (
+        "listen_pulses",
+        "listen_srd",
+        "listen_sensors",
+        "listen_meters",
+        "listen_home",
+        "listen_mesh",
+    ):
+        if module in mapping.values():
+            continue
+        target = "airsweeper." + module
+        try:
+            installed = import_module(target)
+        except ModuleNotFoundError as exc:
+            if exc.name != target:
+                raise
+            continue
+        for mode in vars(installed)["MODES"]:
+            mapping.setdefault(mode, module)
+    mapping.update(
+        dmr="listen_dmr", pocsag="listen_paging", flex="listen_paging", dcs="listen_squelch"
+    )
+    return mapping
+
+
+MODULES = packet_modules()
+PACKETS = {"mpt", "telemetry-4fsk", "packet-pocsag", "packet-flex", "packet-dmr"} | {
+    f"packet-{name}" for name in set(MODULES) | set(getattr(listen_fields, "PACKET_MODES", ()))
+}
+AUDIO = events.ANALOGUE | {
+    "auto",
+    "dmr",
+    "ysf",
+    "dstar",
+    "p25-1",
+    "p25-2",
+    "nxdn48",
+    "nxdn96",
+    "m17",
+    "dpmr",
+    "x2-tdma",
+    "aprs",
+}
+DECLARED = {f"metadata-{name}" for name in events.METADATA}
+SIGNALLING = {
+    "fusion-data",
+    "tetra-bsch",
+    "dstar-data",
+    "m17-data",
+    "p25-data",
+    "smartnet",
+    "edacs",
+    "dpmr-data",
+    "nxdn-data",
+}
+EXTRA = PACKETS | DECLARED | {"observe"} | {f"listen-{mode}" for mode in AUDIO | SIGNALLING}
+
+
+@cache
+def registry() -> dict[str, ChannelDetector]:
+    return {d.name: d for d in detectors() if d.scope == "channel"}
+
+
+def reader_version(name: str) -> int:
+    """Older installations can have only the narrow reader in listen_fields."""
+    if name not in EXTRA:
+        return registry()[name].version
+    module = "listen_mpt" if name == "mpt" else MODULES.get(name.removeprefix("packet-"))
+    if module and name in PACKETS:
+        target = "airsweeper." + module
+        try:
+            return int(getattr(import_module(target), "VERSION", 1))
+        except ModuleNotFoundError as exc:
+            if exc.name != target:
+                raise
+    return 1
+
+
+@cache
+def build(name: str) -> str:
+    from airsweeper import listen
+
+    files = [
+        Path(__file__),
+        Path(events.__file__),
+        Path(slices.__file__),
+        Path(__file__).with_name("stream.py"),
+    ]
+    if name in PACKETS:
+        files.append(Path(listen_fields.__file__))
+        if name == "mpt":
+            companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
+            if companion.is_file():
+                files.append(companion)
+        if name.startswith("packet-"):
+            module = Path(listen_fields.__file__).with_name(
+                MODULES.get(name[7:], "listen_fields") + ".py"
+            )
+            if module.is_file():
+                files.append(module)
+    elif name.startswith("listen-"):
+        files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
+    elif name != "observe" and name not in DECLARED:
+        files.append(Path(inspect.getfile(type(registry()[name]))))
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class Request:
+    tuning: Tuning
+    decoder: str
+    version: int
+
+
+@dataclass(frozen=True)
+class Work:
+    path: Path
+    meta: Meta
+    requests: tuple[Request, ...]
+    audit: int
+    gated: bool
+    folder: Path
+    retain: bool
+    saved: tuple[dict, ...] = ()
+    stamp: str = ""
+    cache_types: tuple[str, ...] = ()
+    cache_limit: int = 0
+    replaced: bool = False
+    protected: tuple[tuple[int, int, int, int], ...] = ()
+
+
+@dataclass
+class Result:
+    state: str = "skipped"
+    sampled: bool = False
+    visits: int = 0
+    peak_db: float = -100
+    certainty: Certainty = Certainty.UNKNOWN
+    checked_words: int = 0
+    frames: int = 0
+    failures: int | None = None
+    protocol: str = ""
+    output: list[events.Event] = field(default_factory=list)
+    cuts: list[dict] = field(default_factory=list)
+    restrictions: list[tuple[int, int]] = field(default_factory=list)
+    attempts: list[tuple[int, int, str | None, str]] = field(default_factory=list)
+
+    def distinct_packets(self, rate: int) -> None:
+        """A reader can return the same checked frame in two overlapping cuts."""
+        last = {}
+        unique = []
+        # A stored observation shared by two windows carries the later
+        # window's level and timing. Keep the same owner on direct reads.
+        for kind, row in reversed(self.output):
+            frame = row.get("decoded", {}).get("frame_hex")
+            if frame and row.get("passed"):
+                offset = row["sample_offset"]
+                if frame in last and abs(offset - last[frame]) < rate / 1000:
+                    self.frames -= 1
+                    continue
+                last[frame] = offset
+            unique.append((kind, row))
+        self.output = unique[::-1]
+
+    def add(self, evidence: Evidence) -> None:
+        self.state = "found"
+        # Overlapping windows can describe the same frame. Keep a lower
+        # bound for the strongest type, never an inflated sum.
+        if evidence.certainty > self.certainty or not self.protocol:
+            self.protocol = evidence.type
+            self.certainty = evidence.certainty
+            self.checked_words = self.frames = 0
+        if evidence.type == self.protocol and evidence.certainty == self.certainty:
+            for attribute in ("checked_words", "frames"):
+                value = evidence.facts.get(attribute)
+                if isinstance(value, int):
+                    setattr(self, attribute, max(getattr(self, attribute), value))
+
+
+type Errors = dict[Request, str]
+type Results = dict[tuple[Request, int], Result]
+
+
+def init_worker() -> None:
+    role = mp.current_process().name.rsplit("-", 1)[-1]
+    telemetry.init(
+        "radio-harvest",
+        instance=f"worker-{role}",
+        source=__file__,
+        decoders=set(registry()) | EXTRA,
+    )
+
+
+def sampled(work: Work, tune: Tuning, minute: int) -> bool:
+    """Draw once per channel and minute so all applicable decoders see the same sample."""
+    key = f"{work.path}:{tune.centre}:{tune.width}:{minute}".encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:8]) * 100 < work.audit * 2**64
+
+
+def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
+    if not work.saved:
+        minimum = {r.tuning: 2_000_000 for r in work.requests if r.decoder == "packet-dme"}
+        yield from windows(
+            work.path, work.meta, tunings, on_bytes, minimum=minimum, on_disk=on_disk
+        )
+        return
+    for saved in work.saved:
+        tune = Tuning(saved["hz"], saved["width"])
+        if tune in tunings:
+            yield (
+                int(saved["start"] // 60),
+                tune,
+                events.restore(work.folder, saved),
+                round(saved["stop"] * work.meta.rate_hz),
+            )
+
+
+def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
+    # A narrow reader can finish before the wide classifier. Publish
+    # nothing from an overlapping passband before the entire input is done.
+    with tempfile.TemporaryDirectory(dir=work.folder) as temporary:
+        staging = Path(temporary)
+        rows, errors, elapsed, digest = _scan(work, parent, staging)
+        blocked = {(hz, width) for hz, width, _, _ in work.protected}
+        for (request, _), row in rows.items():
+            if row.restrictions:
+                blocked.add((request.tuning.centre, request.tuning.width))
+        for request in errors:
+            if recogniser(request.decoder):
+                blocked.add((request.tuning.centre, request.tuning.width))
+        for (request, _), row in rows.items():
+            tune = request.tuning
+            if any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in blocked):
+                row.cuts.clear()
+                row.output = [
+                    (kind, item)
+                    for kind, item in row.output
+                    if kind == "observations" and item.get("metadata_only")
+                ]
+                if not row.restrictions:
+                    row.state = "skipped"
+                    row.visits = row.frames = row.checked_words = 0
+                    row.certainty = Certainty.UNKNOWN
+                    row.protocol = ""
+                    row.failures = None
+                    row.attempts = [
+                        (first, stop, None, "skipped") for first, stop, *_ in row.attempts
+                    ]
+                continue
+            for kind, item in row.output:
+                if kind == "calls":
+                    publish(staging, work.folder, "audio", item["file"])
+            for cut in row.cuts:
+                if cut.get("sigmf"):
+                    publish_pair(staging, work, cut)
+        return rows, errors, elapsed, digest
+
+
+def publish_pair(staging: Path, work: Work, cut: dict) -> None:
+    import fcntl
+
+    # A per-worker temporary folder can fit its budget while the shared
+    # cache cannot. Recheck the combined limit under the publication lock.
+    names = [cut["name"] + suffix for suffix in (".sigmf-meta", ".sigmf-data.zst")]
+    folder = work.folder / "intervals"
+    with (work.folder / "intervals.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        used = sum(
+            p.stat().st_size for p in folder.glob("*") if p.is_file() and p.name not in names
+        )
+        needed = sum((staging / "intervals" / n).stat().st_size for n in names)
+        if used + needed > work.cache_limit:
+            cut.pop("sigmf", None)
+            cut["index_only"] = True
+            return
+        for name in names:
+            publish(staging, work.folder, "intervals", name)
+
+
+def recogniser(name: str) -> bool:
+    return name in DECLARED or bool(
+        set(getattr(registry().get(name), "types", ())) & events.METADATA
+    )
+
+
+def publish(staging: Path, folder: Path, group: str, name: str) -> None:
+    target = folder / group / name
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    try:
+        os.link(staging / group / name, target)
+    except FileExistsError:
+        if target.is_symlink() or not target.is_file() or not target.stat().st_size:
+            raise ValueError("invalid retained file") from None
+
+
+def _scan(
+    work: Work, parent: dict | None, staging: Path
+) -> tuple[Results, Errors, float, str | None]:
+    job = telemetry.start(parent=parent, kind="worker")
+    rows: Results = {}
+    errors: Errors = {}
+    elapsed = 0.0
+    transform = 0.0
+    timings: dict[str, float] = defaultdict(float)
+    good: Counter[str] = Counter()
+    bad: Counter[str] = Counter()
+    returned: Counter[str] = Counter()
+    try:
+        taxonomy = load()
+        readers = registry()
+        by_tune: dict[Tuning, list[Request]] = {}
+        for request in work.requests:
+            if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
+                errors[request] = "MissingTool"
+                continue
+            by_tune.setdefault(request.tuning, []).append(request)
+        if not by_tune:
+            raise FileNotFoundError("missing detector tool")
+        job.phase("load")
+        meta = work.meta
+        started = time.monotonic()
+        checksum = None
+        if work.saved:
+            checksum = work.saved[0].get("checksum")
+        elif work.retain:
+            checksum = json.loads(work.path.read_bytes())["global"].get("core:sha512")
+        digest = hashlib.sha256() if work.retain and not checksum and not work.saved else None
+        protected = {(hz, width) for hz, width, _, _ in work.protected}
+        protected.update(
+            (r.tuning.centre, r.tuning.width) for r in work.requests if r.decoder in DECLARED
+        )
+        disk = hashlib.sha256() if work.retain and not work.saved else None
+        retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
+        for minute, tune, channel, stop in source(
+            work, set(by_tune), digest.update if digest else None, disk.update if disk else None
+        ):
+            candidate = channel.candidate
+            elapsed = elapsed + channel.seconds if work.saved else max(elapsed, stop / meta.rate_hz)
+            transform += time.monotonic() - started
+            active = candidate.snr_db >= 4 or candidate.peak_db >= 8
+            forced = not work.gated or active or bool(work.saved)
+            first = round(channel.times[0].start * meta.rate_hz)
+            saved = retained.get((tune.centre, tune.width, channel.times[0].start))
+            encoded = (
+                slices.quantise(channel)
+                if work.retain and not work.saved and (forced or sampled(work, tune, minute))
+                else None
+            )
+            reported = set()
+            audit = sampled(work, tune, minute)
+            context = Context(meta.centre_hz, meta.rate_hz, meta.seconds or elapsed)
+            # Identify services with no retention before running any audio or
+            # general observation reader on the same passband.
+            restricted = any(
+                2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected
+            )
+            metadata_only = False
+            for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
+                if request in errors:
+                    continue
+                row = rows.setdefault((request, minute), Result(sampled=audit))
+                row.peak_db = max(row.peak_db, candidate.peak_db)
+                if forced:
+                    row.sampled = False
+                if request.decoder in DECLARED:
+                    mode = request.decoder.removeprefix("metadata-")
+                    evidence = Evidence(mode, Certainty.MEASURED)
+                    row.add(evidence)
+                    row.restrictions.append((0, 2**63 - 1))
+                    row.visits += 1
+                    if work.retain:
+                        item = events.metadata(meta, channel, request.decoder, evidence)
+                        item[1]["classification"] = "declared"
+                        events.annotate(
+                            [item],
+                            channel,
+                            request.decoder,
+                            build(request.decoder),
+                            first,
+                            stop,
+                            meta.rate_hz,
+                        )
+                        row.output.append(item)
+                        row.attempts.append((first, stop, None, "found"))
+                    continue
+                if (
+                    metadata_only
+                    or (restricted and not recogniser(request.decoder))
+                    or not (forced or audit)
+                ):
+                    row.attempts.append((first, stop, None, "skipped"))
+                    continue
+                if not row.visits:
+                    row.state = "empty"
+                row.visits += 1
+                name = request.decoder
+                before = time.monotonic()
+                try:
+                    out = []
+                    best = None
+                    if name in PACKETS:
+                        out, counts = events.packets(meta, channel, name, work.retain)
+                        if counts is not None:
+                            row.checked_words += counts[0]
+                            row.failures = (row.failures or 0) + counts[1]
+                    elif name.startswith("listen-"):
+                        out = list(events.voice(meta, channel, name[7:], staging, work.path))
+                    elif name != "observe" and name not in DECLARED:
+                        detector = readers[name]
+                        for item in detector.examine(channel, context):
+                            keep = detector.types if work.retain else ()
+                            evidence = check(item, detector.types, detector.facts, keep, taxonomy)
+                            row.add(evidence)
+                            if best is None or evidence.certainty > best.certainty:
+                                best = evidence
+                            if evidence.type in events.METADATA:
+                                metadata_only = True
+                                row.restrictions.append((0, 2**63 - 1))
+                                protected.add((tune.centre, tune.width))
+                                out.append(events.metadata(meta, channel, name, evidence))
+                            elif not restricted and not (
+                                item.facts.get("encrypted") or item.facts.get("protected")
+                            ):
+                                out.extend(
+                                    events.messages(meta, channel, name, evidence, work.retain)
+                                )
+                    if out and name in EXTRA:
+                        row.state = "found"
+                        row.protocol = name.removeprefix("listen-").removeprefix("packet-")
+                        row.frames += len(out)
+                        row.certainty = (
+                            Certainty.MEASURED
+                            if row.protocol in events.ANALOGUE
+                            or all(k == "observations" for k, _ in out)
+                            else Certainty.DECODED
+                        )
+                    if work.retain:
+                        events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
+                        row.output.extend(out)
+                        if not restricted and (
+                            active or out or best or (name == "observe" and not work.gated)
+                        ):
+                            if not work.saved and not metadata_only:
+                                cache = bool(
+                                    {
+                                        name,
+                                        row.protocol if out else name,
+                                        best.type if best else "unknown" if not out else name,
+                                    }.intersection(work.cache_types)
+                                )
+                                if saved is None or (cache and saved.get("index_only")):
+                                    assert encoded is not None
+                                    current = events.pack(
+                                        staging,
+                                        meta,
+                                        channel,
+                                        encoded,
+                                        work.cache_limit if cache else 0,
+                                    )
+                                    # The last decimated sample can round one input
+                                    # sample away from the actual end of the file.
+                                    current["stop"] = stop / meta.rate_hz
+                                    if saved is None:
+                                        saved = current
+                                    else:
+                                        saved.clear()
+                                        saved.update(current)
+                                row.cuts.append(saved)
+                            kind = best.type if best else "unknown"
+                            if not out and kind not in reported:
+                                unknown = list(events.observations(meta, channel, name, best))
+                                events.annotate(
+                                    unknown, channel, name, build(name), first, stop, meta.rate_hz
+                                )
+                                row.output.extend(unknown)
+                                reported.add(kind)
+                        row.attempts.append(
+                            (
+                                first,
+                                stop,
+                                saved["name"] if saved else None,
+                                "found" if out or best else "empty",
+                            )
+                        )
+                except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
+                    errors[request] = type(exc).__name__
+                timings[request.decoder] += time.monotonic() - before
+            started = time.monotonic()
+        if not rows:
+            raise RecordingError("no complete samples")
+        rows = {k: r for k, r in rows.items() if k[0] not in errors}
+        for (request, _), row in rows.items():
+            if disk:
+                for cut in row.cuts:
+                    cut["source_sha256"] = disk.hexdigest()
+            name = request.decoder
+            if name.removeprefix("packet-") in events.SHORT_PACKET_RATES:
+                row.distinct_packets(work.meta.rate_hz)
+            if row.failures is not None:
+                good[name] += row.checked_words
+                bad[name] += row.failures
+            elif name in PACKETS:
+                good[name] += (
+                    sum(1 for _, r in row.output if r.get("passed") and r.get("check"))
+                    if work.retain
+                    else (row.frames if row.certainty == Certainty.DECODED else 0)
+                )
+            elif row.certainty == Certainty.DECODED:
+                good[name] += row.checked_words or sum(
+                    1 for _, r in row.output if r.get("passed") and r.get("check")
+                )
+            returned[name] += len(row.output) if work.retain else 1
+        job.stage("transform", transform)
+        versions = {r.decoder: r.version for r in work.requests}
+        for name, seconds in timings.items():
+            detail = {}
+            # Older installations accept only the timing and check counters.
+            if any(
+                p.name == "build" or p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in inspect.signature(job.stage).parameters.values()
+            ):
+                detail.update(build=build(name), results=returned[name], version=versions[name])
+            job.stage(
+                "decode", seconds, decoder=name, passed=good[name], failed=bad[name], **detail
+            )
+        job.rows(sum(returned.values()))
+        job.finish(seconds=elapsed, error=next(iter(errors.values()), None))
+        return rows, errors, elapsed, digest.hexdigest() if digest else checksum
+    except Exception as exc:  # noqa: BLE001 - child exceptions can contain message text
+        job.finish(error=exc)
+        return {}, {r: type(exc).__name__ for r in work.requests}, 0, None

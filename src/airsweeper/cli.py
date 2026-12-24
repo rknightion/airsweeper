@@ -131,6 +131,34 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
+    command = add(
+        "harvest", "check specified channels in SigMF recordings, resuming incomplete work"
+    )
+    command.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    command.add_argument("--channel", action="append", required=True, metavar="HZ:WIDTH:DETECTOR")
+    command.add_argument("--jobs", type=int, default=1, help="parallel recordings")
+    command.add_argument(
+        "--retain",
+        action="store_true",
+        help="keep checked content, audio and the replay index privately",
+    )
+    command.add_argument(
+        "--from-cache", action="store_true", help="apply new readers to saved active cuts only"
+    )
+    command.add_argument(
+        "--cache-type",
+        action="append",
+        default=[],
+        help="also cache IQ for this reader or protocol",
+    )
+    command.add_argument(
+        "--cache-mb", type=int, default=0, help="total IQ cache limit in decimal MB"
+    )
+    command.add_argument("--gate", action="store_true", help="skip quiet windows")
+    command.add_argument(
+        "--audit", type=int, default=2, help="percentage of quiet channel minutes to test"
+    )
+    command.add_argument("--repeat", action="store_true", help="repeat completed checks")
     add("web", "only serve the page")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
@@ -382,6 +410,30 @@ class App:
         finally:
             analyser.close()
         return OK
+
+    def harvest(self) -> int:
+        from airsweeper.harvest import run
+
+        args = self.args
+        try:
+            ok = run(
+                self.folder.root,
+                args.paths,
+                args.channel,
+                args.jobs,
+                args.audit,
+                args.gate,
+                args.repeat,
+                args.retain,
+                args.from_cache,
+                tuple(args.cache_type),
+                args.cache_mb * 1_000_000,
+            )
+        except BlockingIOError as exc:
+            raise Failure("a harvest is already running") from exc
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        return OK if ok else FAILED
 
     def web(self) -> int:
         from airsweeper.web import serve

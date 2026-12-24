@@ -362,6 +362,28 @@ Three kinds of process share one data folder. They do not call each other.
 
 The samples are the source of truth. The catalogue can be rebuilt from them with `import` and `reanalyse`.
 
+### Checking known channels across recordings
+
+The `harvest` command reads existing SigMF without adopting or archiving it. It gives
+one sequential reader to each worker. The overlap-save bank shares each forward
+transform and reuses the candidate channel filter. Every requested detector on the
+same centre and width receives the same cut. The detector registry, evidence rules
+and optional process telemetry are shared with the rest of the application.
+
+The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
+claim for each requested passband and detector. Its private SQLite file
+uses the listen schema alongside the queue. The writer claims outstanding
+requests for one input together. It publishes the completed results, active
+interval index and optional content in one transaction. Content-addressed
+audio and optional channel files are private and published before the database rows.
+The index records the parent stream digest in the same read as the channel bank.
+IQ caching requires an explicit reader or type and a shared byte limit.
+A crash can leave an unreferenced file. Replaying a saved interval has a
+separate checkpoint. Cache-only replay never opens the original recording.
+A failed detector remains
+retryable alongside the completed requests. No recording moves or changes state
+in the catalogue. See [operations](../operations.md#check-known-channels).
+
 ### Optional job telemetry
 
 Readers can pass `version`, `build` and `results` to `Job.stage` with a registered decoder.
