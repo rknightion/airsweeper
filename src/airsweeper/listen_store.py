@@ -65,13 +65,16 @@ def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
             db.execute("pragma journal_mode=wal")
             db.executescript(Path(__file__).with_name("listen_store.sql").read_text())
         elif (
-            v != 1
+            v not in (1, 2)
             or not db.execute("select 1 from sqlite_schema where name='latest_messages'").fetchone()
         ):
             raise ValueError("unsupported listen database")
         if not read_only:
             db.execute("""CREATE TABLE IF NOT EXISTS recording_identity(
                uid TEXT PRIMARY KEY, recording INTEGER UNIQUE REFERENCES recordings ON DELETE CASCADE, location TEXT NOT NULL)""")
+
+        if not read_only and v < 2:
+            db.executescript(Path(__file__).with_name("listen_observations.sql").read_text())
         return db
     except BaseException:
         db.close()
@@ -172,6 +175,103 @@ def _recording(db: sqlite3.Connection, r: dict) -> int:
     return rec
 
 
+def replace(
+    db: sqlite3.Connection,
+    run_id: int,
+    folder: Path,
+    rows: Iterable[tuple[str, dict]],
+    recording: dict,
+    *,
+    frequency_hz: int,
+    decoder: str,
+    generation: int,
+    first: int = 0,
+    stop: int = 2**63 - 1,
+) -> int:
+    """Replace a completed pass within the caller's transaction. Never drop observations."""
+    if not 0 <= first < stop <= 2**63 - 1 or generation < 0 or not decoder:
+        raise ValueError("invalid replacement interval")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    db.execute("SAVEPOINT decoder_write")
+    try:
+        rec = _recording(db, recording)
+        scope = (rec, frequency_hz, decoder)
+        if db.execute(
+            """SELECT 1 FROM decoder_passes WHERE recording=? AND frequency_hz=? AND decoder=?
+              AND first<? AND stop>? AND generation>? LIMIT 1""",
+            (*scope, stop, first, generation),
+        ).fetchone():
+            raise ValueError("older decoder generation")
+        bounds = (*scope, first, stop)
+        where = (
+            "recording=? AND frequency_hz=? AND decoder=? AND sample_offset>=? AND sample_offset<?"
+        )
+        db.execute(
+            f"UPDATE positions SET call=NULL WHERE call IN (SELECT id FROM calls WHERE {where})",
+            bounds,
+        )
+        db.execute(f"DELETE FROM messages WHERE {where}", bounds)
+        db.execute(f"DELETE FROM calls WHERE {where}", bounds)
+        count = 0
+        for kind, row in rows:
+            if not first <= row["sample_offset"] < stop or row["frequency_hz"] != frequency_hz:
+                raise ValueError("row outside replacement interval")
+            if row.get("status") == "failed":
+                raise ValueError("failed pass cannot replace content")
+            _item(db, run_id, recording, {**row, "decoder": decoder}, kind, folder)
+            count += 1
+        db.execute(
+            "INSERT OR REPLACE INTO decoder_passes VALUES(?,?,?,?,?,?)", (*bounds, generation)
+        )
+    except BaseException:
+        db.execute("ROLLBACK TO decoder_write")
+        raise
+    finally:
+        db.execute("RELEASE decoder_write")
+    return count
+
+
+def _observation(db: sqlite3.Connection, identity: tuple, row: dict) -> None:
+    path, run, rec, utc, hz, protocol, fields = identity
+    offset = row["sample_offset"]
+    key = _key(path, offset, hz, protocol, row.get("event_index", 0))
+    db.execute(
+        """INSERT INTO observations(event_key,run,recording,sample_offset,utc,frequency_hz,protocol,
+      width_hz,duration_s,level_db,modulation,symbol_rate,deviation_hz,sync,layout,group_id,fields)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(event_key) DO UPDATE SET run=excluded.run,fields=json_patch(fields,excluded.fields),
+      width_hz=coalesce(excluded.width_hz,width_hz),duration_s=coalesce(excluded.duration_s,duration_s),
+      level_db=coalesce(excluded.level_db,level_db),modulation=coalesce(excluded.modulation,modulation),
+      symbol_rate=coalesce(excluded.symbol_rate,symbol_rate),deviation_hz=coalesce(excluded.deviation_hz,deviation_hz),
+      sync=coalesce(excluded.sync,sync),layout=coalesce(excluded.layout,layout),group_id=coalesce(excluded.group_id,group_id)""",
+        (
+            key,
+            run,
+            rec,
+            offset,
+            utc,
+            hz,
+            protocol,
+            *(
+                row.get(name)
+                for name in (
+                    "width_hz",
+                    "duration_s",
+                    "level_db",
+                    "modulation",
+                    "symbol_rate",
+                    "deviation_hz",
+                    "sync",
+                    "layout",
+                    "group_id",
+                )
+            ),
+            fields,
+        ),
+    )
+
+
 def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path) -> None:
     r = _source(r, row, folder)
     uid = identity(r)
@@ -181,6 +281,13 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
     encrypted = int(str(row.get("encrypted", "")).lower() not in ("", "none", "0", "false"))
     fields = json.dumps(row, ensure_ascii=False, allow_nan=False, sort_keys=True)
+    if "sample_offset" in row and (
+        type(row["sample_offset"]) is not int or row["sample_offset"] < 0
+    ):
+        raise ValueError("expected absolute sample offset")
+    if kind == "observations":
+        _observation(db, (uid, run_id, rec, utc, hz, protocol, fields), row)
+        return
     if kind == "calls":
         name = row.get("file")
         audio = (
@@ -254,18 +361,32 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     if raw and (ok is not True or not check):
         raise ValueError("unchecked frame")
     body = bytes.fromhex(raw) if raw else None
-    key = _key(
-        uid,
-        utc,
-        hz,
-        protocol,
-        kind,
-        {k: v for k, v in row.items() if k not in ("recording", "file")},
-    )
-    mid = db.execute(
+    if "sample_offset" in row:
+        key = _key(
+            uid,
+            row["sample_offset"],
+            hz,
+            protocol,
+            kind,
+            row.get("event_index", 0),
+            body.hex() if body else "",
+        )
+    else:
+        key = _key(
+            uid,
+            utc,
+            hz,
+            protocol,
+            kind,
+            {k: v for k, v in row.items() if k not in ("recording", "file")},
+        )
+    saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT version FROM runs WHERE id=?))
-    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run RETURNING id""",
+    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run, fields=json_patch(fields,excluded.fields),
+        text=coalesce(excluded.text,text),variant=coalesce(excluded.variant,variant), snr=coalesce(excluded.snr,snr),
+        version=excluded.version, passed=coalesce(excluded.passed,passed), check_kind=coalesce(excluded.check_kind,check_kind)
+        WHERE messages.passed IS NOT 1 OR excluded.passed=1 RETURNING id""",
         (
             key,
             run_id,
@@ -285,7 +406,10 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             row.get("decoder", protocol),
             run_id,
         ),
-    ).fetchone()[0]
+    ).fetchone()
+    if not saved:
+        return
+    mid = saved[0]
     if kind == "positions":
         matches = db.execute(
             """SELECT id FROM calls WHERE recording=? AND frequency_hz=? AND encrypted=0
@@ -295,7 +419,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
         call = matches[0][0] if len(matches) == 1 else None
         db.execute(
             """INSERT INTO positions(message,call,latitude,longitude,altitude,speed,course,format) VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(message) DO UPDATE SET call=excluded.call""",
+            ON CONFLICT(message) DO UPDATE SET call=excluded.call,latitude=excluded.latitude,longitude=excluded.longitude,altitude=excluded.altitude,speed=excluded.speed,course=excluded.course""",
             (
                 mid,
                 call,
@@ -360,6 +484,8 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
 
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
     query = "SELECT m.utc,m.frequency_hz,m.protocol,m.fields,m.text,p.latitude,p.longitude FROM messages m LEFT JOIN positions p ON p.message=m.id"
+    if args.kind == "observations":
+        query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
     conditions = []
@@ -379,7 +505,7 @@ def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> 
         conditions.append("utc<?")
         values.append(_stamp(args.before))
     if args.words:
-        if args.kind == "calls":
+        if args.kind in ("calls", "observations"):
             raise ValueError("word search needs messages")
         conditions.append("m.id IN (SELECT rowid FROM search WHERE search MATCH ?)")
         values.append('"' + args.words.replace('"', '""') + '"')
@@ -430,7 +556,7 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
         )
     else:
         parser.add_argument(
-            "--kind", choices=("messages", "positions", "calls"), default="messages"
+            "--kind", choices=("messages", "positions", "calls", "observations"), default="messages"
         )
         parser.add_argument("--format", choices=("csv", "jsonl", "geojson"), default="jsonl")
         parser.add_argument("--output", type=Path)
@@ -466,22 +592,24 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
     return 0
 
 
+POSITION_CHECKS = {
+    "aprs": "AX.25 FCS",
+    "dmr-lrrp": "DMR CRC32",
+    "ysf": "YSF GPS sum",
+    "m17": "LSF CRC16",
+    "dstar-dprs": "DPRS CRC16",
+    "dmr-gps": "embedded link control sum",
+}
+
+
 def save_batch(
     store: tuple[sqlite3.Connection, int], folder: Path, recording: dict, key: str, batch: dict
 ) -> None:
     """Only called with positions from the checked radio readers."""
     db, ident = store
-    checks = {
-        "aprs": "AX.25 FCS",
-        "dmr-lrrp": "DMR CRC32",
-        "ysf": "YSF GPS sum",
-        "m17": "LSF CRC16",
-        "dstar-dprs": "DPRS CRC16",
-        "dmr-gps": "embedded link control sum",
-    }
     rows = [("calls", v) for v in batch["calls"]]
     rows.extend(
-        ("positions", {**v, "passed": True, "check": checks[v["format"]]})
+        ("positions", {**v, "passed": True, "check": POSITION_CHECKS[v["format"]]})
         for v in batch["positions"]
     )
     rows.extend(("messages", v) for v in batch["messages"])

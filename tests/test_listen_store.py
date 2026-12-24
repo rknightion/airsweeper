@@ -42,7 +42,7 @@ def test_database_opt_in(tmp_path):
     assert not list(dest.glob("*.jsonl"))
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
         n = db.execute("SELECT count(*) FROM positions").fetchone()[0]
         assert n and db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone() == (n,)
     out = tmp_path / "fixes"
@@ -316,3 +316,148 @@ def test_missing_final_write_is_an_error(tmp_path):
         listen_store.run(tmp_path / "results", {}) as (db, run),
     ):
         db.execute("DELETE FROM runs WHERE id=?", (run,))
+
+
+def test_replace_range_and_observations(tmp_path):
+    recording = {
+        "path": "example.zst",
+        "fs": 48000,
+        "hz": 30000000,
+        "start": "2025-01-01T00:00:00Z",
+    }
+    path = tmp_path / "results.db"
+    with listen_store.run(path, {}, program="harvest") as (db, run):
+        row = {
+            "frequency_hz": 30000000,
+            "mode": "example",
+            "sample_offset": 10,
+            "utc": recording["start"],
+        }
+        obs = dict(
+            row,
+            width_hz=1500,
+            duration_s=0.01,
+            level_db=-48,
+            symbol_rate=2400,
+            modulation="FSK",
+            group_id="example",
+            layout="unsigned bytes",
+            sync="four octets",
+            deviation_hz=1200,
+        )
+        for _ in range(2):
+            with db:
+                listen_store.insert(db, run, tmp_path, [("observations", obs)], recording)
+
+        def replay(gen, offsets, first=0, stop=200):
+            with db:
+                return listen_store.replace(
+                    db,
+                    run,
+                    tmp_path,
+                    [
+                        (
+                            "messages",
+                            dict(
+                                row,
+                                passed=True,
+                                check="synthetic",
+                                sample_offset=at,
+                                decoded={
+                                    "text": "some test words",
+                                    "frame_hex": "55",
+                                    "layout": "one byte",
+                                },
+                            ),
+                        )
+                        for at in offsets
+                    ],
+                    recording,
+                    frequency_hz=30000000,
+                    decoder="example",
+                    generation=gen,
+                    first=first,
+                    stop=stop,
+                )
+
+        def counts(n):
+            assert db.execute("select count(*) from messages").fetchone()[0] == n
+            assert (
+                db.execute("select count(*) from search where search MATCH 'words'").fetchone()[0]
+                == n
+            )
+            assert (
+                db.execute("select count(*) from observations where sample_offset=10").fetchone()[0]
+                == 1
+            )
+
+        replay(1, [10, 110])
+        counts(2)
+        replay(2, [10, 20, 110])
+        counts(3)
+        replay(3, [30], stop=110)
+        counts(2)
+        assert {r[0] for r in db.execute("select sample_offset from messages")} == {30, 110}
+        with pytest.raises(ValueError, match="older"):
+            replay(2, [20])
+        with pytest.raises(ValueError, match="outside"):
+            replay(4, [120], stop=100)
+        counts(2)
+        with pytest.raises(RuntimeError), db:
+            replay_rows = [
+                (
+                    "messages",
+                    dict(row, passed=True, check="synthetic", decoded={"text": "new words"}),
+                )
+            ]
+            listen_store.replace(
+                db,
+                run,
+                tmp_path,
+                replay_rows,
+                recording,
+                frequency_hz=30000000,
+                decoder="example",
+                generation=4,
+            )
+            raise RuntimeError("queue interrupted")
+        counts(2)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_upgrade_and_enrich(tmp_path):
+    from pathlib import Path
+
+    path = tmp_path / "store.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(Path(listen_store.__file__).with_suffix(".sql").read_text())
+        db.execute("INSERT INTO recordings(path) VALUES('old')")
+        db.commit()
+    row = {
+        "sample_offset": 4,
+        "mode": "sample",
+        "frequency_hz": 100000000,
+        "utc": "2025-01-01T00:00:00Z",
+        "passed": True,
+        "check": "example",
+        "decoded": {"frame_hex": "12", "text": "before", "part": 1},
+    }
+    path.chmod(0o600)
+    with listen_store.run(path, {}) as (db, run):
+        with db:
+            for fields in (row["decoded"], {"frame_hex": "12", "text": "after"}):
+                listen_store.insert(
+                    db, run, tmp_path, [("messages", {**row, "decoded": fields})], {"path": "old"}
+                )
+        assert db.execute("SELECT count(*) FROM recordings").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 1
+        assert (
+            db.execute("SELECT count(*) FROM search WHERE search MATCH 'after'").fetchone()[0] == 1
+        )
+        assert (
+            db.execute("SELECT count(*) FROM search WHERE search MATCH 'before'").fetchone()[0] == 0
+        )
+        assert (
+            db.execute("SELECT json_extract(fields,'$.decoded.part') FROM messages").fetchone()[0]
+            == 1
+        )
