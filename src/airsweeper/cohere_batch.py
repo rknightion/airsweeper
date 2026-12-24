@@ -74,7 +74,11 @@ def main(torch):
     audio = np.frombuffer(sys.stdin.buffer.read(), dtype="<f4")
     samples = np.split(audio, np.cumsum(lengths)[:-1])
     with torch.inference_mode():
-        print(json.dumps(decode(model, processor, samples, torch), allow_nan=False))
+        try:
+            print(json.dumps(decode(model, processor, samples, torch), allow_nan=False))
+        except (ValueError, IndexError, OverflowError) as error:
+            # The parent can split bad inputs. Loading failures still stop the job.
+            raise SystemExit(65) from error
 
 
 if __name__ == "__main__":

@@ -167,6 +167,8 @@ version = "v3-int8"
 
 [speakers]
 model = "/opt/speech/wespeaker.onnx"
+version = "1"
+threshold = 0.55
 ```
 
 This profile assumes English. For speech of up to 30 seconds it compares a first reading with
@@ -179,7 +181,11 @@ When conversation membership exists, the worker numbers speakers in transmission
 within each conversation. It uses the source radio first. For analogue or anonymous calls
 the optional WeSpeaker model needs Sherpa ONNX metadata. One transmission is treated as
 one turn. A short or ambiguous voice can stay unlabelled. The worker discards the acoustic
-vectors at the end of the conversation and stores only labels and methods in `transcript_speakers`.
+vectors at the end of the conversation. The local `transcript_speakers` table records the
+label, method, speaker profile and a fixed reason for an unknown voice. Changing the model
+path, version or match threshold (0.35 to 1), or removing the model, refreshes anonymous
+labels and preserves radio numbers. Increment the version when replacing weights in place.
+A missing or unreadable MP3 leaves that turn unknown and processing continues.
 
 ### Batched local transcription
 
@@ -213,7 +219,11 @@ Parakeet. The confidence is the lowest token probability across both GPU passes.
 `minimum` in `[speech]` to a value above zero and at most one after measuring the filter
 against labelled local calls. Without it, the listener withholds every transcript.
 Disagreement gives an `uncertain` row. Its private segment holds `text` and `verifier_text`,
-while the searchable view excludes the row. Changing the threshold reprocesses the calls.
+while the searchable view excludes the row. Changing the threshold, speech endpoint, weight
+paths or model versions reprocesses the calls. The reader version includes a digest of the
+settings, excluding batch size. Earlier rows refresh once. When one recording causes a
+timeout, invalid batch response or GPU memory error, the worker splits the batch to process
+the other calls. Memory pressure defers the affected recording without using an attempt.
 
 ## Optional private search
 

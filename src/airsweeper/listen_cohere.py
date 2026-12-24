@@ -61,6 +61,8 @@ class Cohere:
         )
         if result.returncode == 75:
             raise BlockingIOError
+        if result.returncode == 65:
+            raise ValueError
         result.check_returncode()
         rows = json.loads(result.stdout)
         if not isinstance(rows, list) or len(rows) != len(samples):
@@ -97,7 +99,7 @@ class Cohere:
         return "transcribed", text, "en", json.dumps([segment]), trust
 
     def read(self, rows, lock):
-        from airsweeper.listen_transcribe import _gpu, _heard, _pcm
+        from airsweeper.listen_transcribe import _heard, _pcm
 
         pending = []
         for row in rows:
@@ -105,6 +107,9 @@ class Cohere:
                 mp3 = Path(row["mp3"]).read_bytes()
             except FileNotFoundError:
                 yield row, "missing_audio"
+                continue
+            except OSError, ValueError:
+                yield row, "unreadable_audio"
                 continue
             try:
                 audio = _pcm(mp3)
@@ -120,22 +125,37 @@ class Cohere:
                 yield row, "timeout"
         if not pending:
             return
+        yield from self._batch(pending, lock)
+
+    def _batch(self, pending, lock):
+        from airsweeper.listen_transcribe import _gpu
+
         samples = [x for _, _, x in pending]
         repeats = [np.pad(resample_poly(x, 97, 100), (1600, 1600)) for x in samples]
-        try:
-            with _gpu(lock):
+        # Resource contention before starting the worker defers the queue. Once
+        # started, isolate a recording that breaks a batch from healthy neighbours.
+        results = None
+        failure = None
+        with _gpu(lock):
+            try:
                 results = self.decode(samples + repeats)
-        except subprocess.TimeoutExpired:
-            for row, _, _ in pending:
-                yield row, "timeout"
-            return
-        except ValueError, TypeError:
-            for row, _, _ in pending:
-                yield row, "invalid_response"
+            except BlockingIOError:
+                failure = None
+            except subprocess.TimeoutExpired:
+                failure = "timeout"
+            except ValueError, TypeError:
+                failure = "invalid_response"
+        if results is None:
+            if len(pending) == 1:
+                yield pending[0][0], failure
+            else:
+                mid = len(pending) // 2
+                yield from self._batch(pending[:mid], lock)
+                yield from self._batch(pending[mid:], lock)
             return
         for i, (row, audio, x) in enumerate(pending):
-            verifier = self.second._decode(x).text.strip()
             try:
+                verifier = self.second._decode(x).text.strip()
                 yield row, self.decide(audio, results[i], results[i + len(samples)], verifier)
-            except ValueError, KeyError, TypeError, OverflowError:
+            except ValueError, KeyError, TypeError, OverflowError, AttributeError:
                 yield row, "invalid_response"

@@ -152,3 +152,9 @@ def test_offline_batch_interpreter_without_gpu(tmp_path, monkeypatch):
     program.write_text("raise SystemExit(75)\n")
     with pytest.raises(BlockingIOError):
         config.decode([np.zeros(16)])
+    program.write_text("raise SystemExit(65)\n")
+    with pytest.raises(ValueError):
+        config.decode([np.zeros(16)])
+    program.write_text("raise SystemExit(1)\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        config.decode([np.zeros(16)])

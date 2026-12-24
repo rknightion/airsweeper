@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import math
 import re
@@ -283,6 +284,8 @@ def _read_one(row, config):
         mp3 = Path(row["mp3"]).read_bytes()
     except FileNotFoundError:
         return "missing_audio"
+    except OSError, ValueError:
+        return "unreadable_audio"
     try:
         return _read(mp3, config)
     except TimeoutError, subprocess.TimeoutExpired:
@@ -294,8 +297,6 @@ def _read_one(row, config):
     except HTTPException, ConnectionResetError, BrokenPipeError:
         return "http_error"
     except ValueError, TypeError, KeyError, OverflowError:
-        if not isinstance(config, Settings):
-            raise
         return "invalid_response"
 
 
@@ -308,7 +309,15 @@ def _process(
     lock=None,
 ):
     db.executescript(_SCHEMA)
-    reader = f"{VERSION}-cohere-{config.minimum}" if isinstance(config, Cohere) else VERSION
+    # Locations can select different weights even with the same operator-supplied version.
+    # Keep local paths and endpoint names out of transcript rows.
+    settings = asdict(config)
+    settings.pop("batch_size", None)
+    reader = (
+        VERSION
+        + "-"
+        + hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
+    )
     version = (reader, config.model, config.version, config.verifier, config.verifier_version)
     profile = json.dumps(version)
     last = 0 if call is None else call - 1
@@ -342,7 +351,10 @@ def _process(
         try:
             if isinstance(config, Cohere):
                 for row, result in config.read(rows, lock):
-                    _save(db, run, version, row, result, counts)
+                    if result is None:
+                        counts["deferred"] += 1
+                    else:
+                        _save(db, run, version, row, result, counts)
             else:
                 row = rows[0]
                 with _gpu(lock):
@@ -414,7 +426,7 @@ def command(argv: list[str]) -> int:
             raise ValueError
         if not args.database.is_file():
             raise ValueError
-        speakers = Speakers(settings.get("speakers", {}).get("model", ""))
+        speakers = Speakers(**settings.get("speakers", {}))
         telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
         with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
             while True:
@@ -425,7 +437,7 @@ def command(argv: list[str]) -> int:
                 try:
                     _process(db, run, config, args.call, counts, lock)
                     if args.call is None:
-                        counts["labels"] = speakers.update(db)
+                        counts["labels"] = speakers.update(db, run)
                 except BaseException:
                     job.finish(error=RuntimeError("speech job failed"))
                     raise
