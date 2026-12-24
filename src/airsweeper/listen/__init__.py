@@ -393,7 +393,7 @@ def decode_channel(
                         (folder / file).rename(target)
                         file = target.name
                     signal = iq[call.sample : min(tx.stop, call.sample + round(call.seconds * fs))]
-                    power = float(np.mean(np.abs(signal) ** 2)) if signal.size else 0
+                    power = analogue.mean_power(signal)
                     if analogue_mode:
                         details.update(
                             level_db=round(10 * np.log10(max(power, 1e-15)), 2),

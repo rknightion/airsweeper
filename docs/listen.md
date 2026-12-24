@@ -47,6 +47,10 @@ The call fields include the file start, carrier onset, duration, input level in
 dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
 audio. This estimates signal to noise after demodulation and before de-emphasis,
 using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
+For long calls the reader reports the strongest qualifying four-second window,
+including any access tone found there. It keeps one gain and one file per call.
+Memory use stays bounded. Allow scratch space for filtered samples and a mono
+WAV, about 1.04 GB per hour of broadcast FM or 173 MB per hour of narrow audio.
 
 ## Keep a digital squelch code without speech
 

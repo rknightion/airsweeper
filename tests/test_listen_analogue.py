@@ -162,3 +162,48 @@ def test_broadcast_cannot_wrap_at_band_edge(tmp_path, monkeypatch, capsys):
     )
     assert "usable recording bandwidth" in capsys.readouterr().err
     assert not list(out.glob("*.mp3"))
+
+
+@pytest.mark.parametrize("mode", ["broadcast-fm", "nfm", "airband-am", "usb"])
+def test_continuous_call_across_blocks(tmp_path, monkeypatch, mode):
+    from airsweeper.listen import analogue as reader
+
+    rng = np.random.default_rng(2)
+    if mode == "broadcast-fm":
+        x = broadcast.stereo_fm(rng, 3)[::2]
+    elif mode == "nfm":
+        x = analogue.nfm(rng, 3, "dcs")
+    elif mode == "usb":
+        x = analogue.ssb(rng, 3)
+        if np.angle(np.vdot(x[:-1], x[1:])) < 0:
+            x = x.conj()
+    else:
+        x = analogue.am(rng, 3)
+    x = x[:-17]
+    outputs = []
+    for blocks in (200, 17):
+        monkeypatch.setattr(reader, "BLOCK_FRAMES", blocks)
+        [span] = intervals(x, mode)
+        [call], fields = render(tmp_path, span, x)
+        assert call.wav is not None
+        outputs.append((span, fields, call.wav.read_bytes()))
+    assert outputs[0] == outputs[1]
+
+
+def test_long_broadcast_workspace(tmp_path):
+    import tracemalloc
+
+    # Allocate the input before measuring the workspace, as for a file-backed channel.
+    block = broadcast.stereo_fm(np.random.default_rng(2), 1)[::2]
+    peaks = []
+    for repetitions in (6, 18):
+        iq = np.tile(block, repetitions)
+        tracemalloc.start()
+        try:
+            [span] = intervals(iq, "broadcast-fm")
+            [call], _ = render(tmp_path, span, iq)
+            assert call.seconds == pytest.approx(repetitions, abs=0.02)
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert peaks[1] < peaks[0] * 1.25
