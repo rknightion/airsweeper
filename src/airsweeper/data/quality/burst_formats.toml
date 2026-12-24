@@ -1,0 +1,33 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[fsk-length-30k]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[fsk-pairs]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[ppm-24]
+experimental = false
+weak = true
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[ppm-36]
+experimental = false
+weak = true
+floor = 0.4
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

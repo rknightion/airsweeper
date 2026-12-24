@@ -1,0 +1,31 @@
+[ppm-24]
+label = "Repeated 24-bit pulse positions"
+kind = "signal"
+told_by = "marker"
+description = "Three matching rows with short pulses and a longer separator. Format measured, no checksum."
+widths_hz = [500, 50000]
+waveform = ["on_off"]
+
+[ppm-36]
+label = "Repeated 36-bit pulse positions"
+kind = "signal"
+told_by = "marker"
+description = "Three matching rows with half-millisecond pulses. Format measured, no checksum."
+widths_hz = [500, 50000]
+waveform = ["on_off"]
+
+[fsk-pairs]
+label = "Paired 5 kbaud bursts"
+kind = "signal"
+told_by = "marker"
+description = "Long and short bursts with separate clock fits, repeated on a half-second grid. Format measured, no checksum."
+widths_hz = [3000, 30000]
+waveform = ["constant_envelope"]
+
+[fsk-length-30k]
+label = "Length-prefixed 30 kbaud bursts"
+kind = "signal"
+told_by = "marker"
+description = "An alternating preamble and sync followed by a length that agrees with the burst duration. Format measured, no checksum."
+widths_hz = [50000, 140000]
+waveform = ["constant_envelope"]
