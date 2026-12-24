@@ -568,7 +568,7 @@ def decode_channel(
                 for call in decoded:
                     metadata = {}
                     if tx.mode == "dmr" and dmr_rows is not None:
-                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx)
+                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, decoded)
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     if call.encrypted:
                         diagnostics.log("skip", "Encrypted")

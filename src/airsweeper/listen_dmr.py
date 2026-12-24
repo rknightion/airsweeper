@@ -1039,7 +1039,15 @@ def _payload(header, pdu):
     return result
 
 
-def voice_call(call, rows, tx):
+def _fits_link(call, link):
+    if call.slot and link["slot"] and call.slot != link["slot"]:
+        return False
+    if call.source not in ("", "0") and call.source != str(link["source"]):
+        return False
+    return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
+
+
+def voice_call(call, rows, tx, decoded=()):
     """Match a checked link within this transmission, without guessing between slots."""
     from dataclasses import replace
 
@@ -1051,13 +1059,13 @@ def voice_call(call, rows, tx):
             "voice link terminator",
         ):
             continue
-        if call.slot and link["slot"] and call.slot != link["slot"]:
-            continue
-        if call.source not in ("", "0") and str(link["source"]) != call.source:
-            continue
-        if call.talkgroup not in ("", "0") and str(link["destination"]) != call.talkgroup:
+        if not _fits_link(call, link):
             continue
         protected |= link["protected"]
+        # A single link in the stretch can fit several WAVs. DSD estimates
+        # their starts, so nearest start cannot disambiguate them.
+        if any(other is not call and _fits_link(other, link) for other in decoded):
+            continue
         # Missing CACH does not identify a second call. Require both IDs before
         # using a slotless link to enrich audio on a known slot.
         if (

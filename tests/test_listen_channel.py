@@ -206,3 +206,19 @@ with wave.open("calls/20010101_000000_TGT_0_SRC_0.wav","wb") as wav:
         assert conn.execute(
             "select count(*) from messages where text='samplecall' and passed=1"
         ).fetchone()[0] == int(save_data)
+
+
+def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, monkeypatch):
+    from airsweeper import listen
+    from airsweeper.listen.decoder import Call
+    from airsweeper.synth.dmr_data import signalling_call
+
+    iq = signalling_call(np.random.default_rng(5))
+    named = Call(None, 0, 0.5, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
+    unknown = Call(None, RATE // 2, 0.5, slot=1)
+    monkeypatch.setattr(listen, "decode", lambda *_: ([named, unknown], []))
+    batch = decode_channel(cut, HZ, iq, "dmr", work=tmp_path)
+    first, second = batch.calls
+    assert first["source"] == named.source and first["destination"] == named.talkgroup
+    assert not second["source"] and not second["destination"]
+    assert second["group"] is None and not second.get("parties")
