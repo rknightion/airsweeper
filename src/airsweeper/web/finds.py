@@ -19,12 +19,13 @@ from airsweeper.sigmf import RecordingError, meta_path
 from airsweeper.web.collection import (
     LEVELS,
     LIMIT,
+    Identification,
     add_media,
+    apply_import,
     example,
     identifier,
     policy,
     resolve,
-    trim,
 )
 from airsweeper.web.plates import render
 
@@ -215,13 +216,6 @@ def add(db: sqlite3.Connection, f: Find) -> None:
     known = types.get(kind)
     name = known.label if known else f.kind
     rule = policy(kind + " " + name)
-    if rule == "omit":
-        # Reanalysis may identify a previously unknown event as excluded.
-        old = db.execute("SELECT slug FROM sightings WHERE id=?", (f.key,)).fetchone()
-        if old:
-            db.execute("DELETE FROM examples WHERE id=?", (f.key,))
-            db.execute("DELETE FROM sightings WHERE id=?", (f.key,))
-        return
     if known and types.is_a(kind, "mobile-network"):
         rule = "metadata"
     band = next(
@@ -242,15 +236,15 @@ def add(db: sqlite3.Connection, f: Find) -> None:
         f.level = 0
     slug = identifier(kind, band, shape)
     f.facts["width_hz"] = f.width or None
-    previous = db.execute("SELECT slug,certainty FROM sightings WHERE id=?", (f.key,)).fetchone()
-    if f.encrypted:
-        db.execute("DELETE FROM media WHERE example=? AND role='audio'", (f.key,))
-    if rule == "metadata":
-        db.execute("DELETE FROM examples WHERE id=?", (f.key,))
-    if previous and previous["certainty"] > f.level:
+    action = apply_import(
+        db, Identification(f.key, name, f.level, rule, items=((f.key, f.encrypted),))
+    )
+    if action in ("keep", "omit"):
         return
-    if previous and previous["certainty"] == f.level:
-        slug = previous["slug"]
+    previous = db.execute(
+        "SELECT slug FROM sightings WHERE id=? UNION ALL SELECT slug FROM examples WHERE id=?",
+        (f.key, f.key),
+    ).fetchone()
     db.execute(
         "INSERT OR IGNORE INTO entries(slug,name,category,band) VALUES(?,?,?,?)",
         (slug, name, known.kind if known else "signal", band),
@@ -262,7 +256,7 @@ def add(db: sqlite3.Connection, f: Find) -> None:
     if previous and previous["slug"] != slug:
         old = previous["slug"]
         db.execute("UPDATE examples SET slug=? WHERE id=?", (slug, f.key))
-        trim(db, slug)
+        apply_import(db, trim_slug=slug)
         db.execute("UPDATE sightings SET slug=? WHERE id=?", (slug, f.key))
         if not db.execute("SELECT 1 FROM sightings WHERE slug=?", (old,)).fetchone():
             # Unlike a manual merge, this pointer applies only to an empty
@@ -287,7 +281,7 @@ def add(db: sqlite3.Connection, f: Find) -> None:
             json.dumps(f.facts),
         ),
     )
-    if rule == "metadata":
+    if action == "strip media":
         return
     update_example(db, slug, f, kind)
 
@@ -296,7 +290,7 @@ def update_example(db: sqlite3.Connection, slug: str, f: Find, kind: str) -> Non
     existing = db.execute("SELECT details,pinned FROM examples WHERE id=?", (f.key,)).fetchone()
     if not existing:
         threshold = db.execute(
-            "SELECT quality FROM examples WHERE slug=? AND pinned=0 ORDER BY quality DESC LIMIT 1 OFFSET ?",
+            "SELECT quality FROM disposable WHERE slug=? ORDER BY quality DESC LIMIT 1 OFFSET ?",
             (slug, LIMIT - 1),
         ).fetchone()
         if threshold and threshold[0] >= f.quality:
@@ -361,21 +355,28 @@ def update_example(db: sqlite3.Connection, slug: str, f: Find, kind: str) -> Non
             ):
                 raise
     if recording:
+        data = recording.read_bytes()
         if can_replace:
-            db.execute("DELETE FROM media WHERE example=? AND role='audio'", (f.key,))
-        media["audio"] = (".mp3", recording.read_bytes())
+            digest = hashlib.sha256(data).hexdigest()
+            db.execute(
+                "UPDATE media SET extension='.mp3',digest=?,data=? WHERE example=? AND role='audio'",
+                (digest, data, f.key),
+            )
+            db.execute("INSERT OR REPLACE INTO generated VALUES(?,'audio',?)", (f.key, digest))
+        else:
+            media["audio"] = (".mp3", data)
     if "audio" in media and media["audio"][0] == ".wav":
         details["_preview"] = hashlib.sha256(media["audio"][1]).hexdigest()
     elif recording or not preview:
         details.pop("_preview", None)
         details.pop("demod", None)
     if existing:
-        add_media(db, f.key, media)
+        add_media(db, f.key, media, automatic=True)
         encoded = json.dumps(details)
         if existing["details"] != encoded:
             db.execute("UPDATE examples SET details=? WHERE id=?", (encoded, f.key))
     elif media:
-        example(db, slug, f.key, f.quality, details, media)
+        example(db, slug, f.key, f.quality, details, media, automatic=True)
 
 
 def collect(

@@ -173,14 +173,7 @@ def test_reclassified_legacy_snapshot(tmp_path: Path, new_name: str):
             assert replayed["name"] == "DAB" and not replayed["examples"]
 
 
-@pytest.mark.parametrize("edited", [False, True])
-def test_legacy_import_order(tmp_path: Path, edited: bool):
-    """Every permutation has the same winner, including across database reopens."""
-    import itertools
-    import json
-
-    from airsweeper.web.collection import main
-
+def import_cases():
     weak = ("Original", "likely")
     suspect = ("AIS", "likely")
     blocked = ("AIS", "measured")
@@ -189,7 +182,7 @@ def test_legacy_import_order(tmp_path: Path, edited: bool):
     forbidden = ("ACARS", "decoded")
     metadata = ("DAB", "measured")
     # Three snapshots, expected identification, expected publication policy.
-    cases = [
+    return [
         ((weak, blocked, weak), blocked, "omit"),
         ((suspect, clear, strong), strong, "keep"),
         ((suspect, clear, forbidden), forbidden, "omit"),
@@ -212,6 +205,17 @@ def test_legacy_import_order(tmp_path: Path, edited: bool):
         ((weak, clear, ("Another", "measured")), clear, "keep"),
         ((blocked, ("ACARS", "measured"), weak), blocked, "omit"),
     ]
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_legacy_import_order(tmp_path: Path, edited: bool):
+    """Every permutation has the same winner, including across database reopens."""
+    import itertools
+    import json
+
+    from airsweeper.web.collection import main
+
+    cases = import_cases()
     old = tmp_path / "old"
     old.mkdir()
     for suffix in ("data", "meta"):
@@ -242,9 +246,13 @@ def test_legacy_import_order(tmp_path: Path, edited: bool):
         folder = tmp_path / str(number)
         config.write_text(f'[storage]\ncollection="{number}"')
 
-        def load_snapshot(entries):
+        retained = set()
+
+        def load_snapshot(entries, folder=folder, retained=retained):
             (old / "index.json").write_text(json.dumps({"entries": entries}))
             main(["--config", str(config), "legacy", str(old)])
+            for entry in json.loads((folder / "site/index.json").read_text())["entries"]:
+                retained.update(item["id"] for item in entry["examples"])
 
         if edited:
             load_snapshot([snapshot(i, ("Initial", "unidentified")) for i in range(len(cases))])
@@ -285,7 +293,13 @@ def test_legacy_import_order(tmp_path: Path, edited: bool):
                 if rule == "omit"
             }
             expected = sum(rule == "keep" for _, _, rule in cases)
-            assert db.execute("SELECT count(*) FROM examples").fetchone()[0] == expected
+            # Legacy examples start pinned. A reclassification withdraws
+            # them from publication without deleting the private originals.
+            assert {r[0] for r in db.execute("SELECT id FROM examples")} == retained
+            assert {r[0] for r in db.execute("SELECT id FROM examples WHERE pinned=1")} == retained
+            assert {
+                r[0] for r in db.execute("SELECT example FROM media WHERE role='iq'")
+            } == retained
             assert len(list((site / "media").glob("*.sigmf-data"))) == expected
 
 
@@ -324,3 +338,214 @@ def test_upgrade_unknown_exclusion(tmp_path: Path):
             (tmp_path / "index.json").write_text(json.dumps({"entries": [entry]}))
             migrate(db, tmp_path)
             assert db.execute("SELECT count(*) FROM sightings").fetchone()[0] == int(visible)
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_native_import_order(tmp_path: Path, edited: bool):
+    import itertools
+    import json
+
+    from airsweeper.web.finds import Find, add
+    from airsweeper.web.gallery import publish
+
+    audio = tmp_path / "fixture.mp3"
+    audio.write_bytes(b"fixture")
+    levels = {"unidentified": 0, "likely": 1, "measured": 2, "decoded": 3}
+
+    def event(identity):
+        name, level = identity
+        return Find(
+            "event",
+            name,
+            150_000_000,
+            "2025-01-01",
+            1000,
+            levels[level],
+            12,
+            "Test",
+            name,
+            {"Identification": name},
+            None,
+            count=5,
+            audio=audio,
+            call=True,
+        )
+
+    for i, (inputs, (name, certainty), rule) in enumerate(import_cases()):
+        for j, order in enumerate(itertools.permutations(range(3))):
+            folder = tmp_path / f"{i}-{j}"
+            site = folder / "site"
+            context = (inputs, order)
+            with closing(connect(folder)) as db, db:
+                if edited:
+                    # Seed the user's group at the lowest possible certainty.
+                    add(db, event((name if rule == "keep" else "Original", "unidentified")))
+                    slug = db.execute("SELECT slug FROM sightings").fetchone()[0]
+                    edit(db, "rename", slug, "My correction")
+                    edit(db, "note", slug, "Keep this")
+                    edit(db, "pin", slug, "event")
+                for pos in order:
+                    add(db, event(inputs[pos]))
+                publish(db, site)
+                if edited:
+                    assert tuple(
+                        db.execute(
+                            "SELECT corrected,note FROM entries WHERE slug=?", (slug,)
+                        ).fetchone()
+                    ) == ("My correction", "Keep this")
+                    assert [
+                        tuple(r)
+                        for r in db.execute(
+                            "SELECT data,pinned FROM media JOIN examples ON example=id WHERE example='event'"
+                        )
+                    ] == [(b"fixture", 1)], context
+                entries = json.loads((site / "index.json").read_text())["entries"]
+                assert len(entries) == int(rule != "omit"), context
+                assert len(list((site / "media").glob("*.mp3"))) == int(rule == "keep"), context
+                if rule == "omit":
+                    assert not db.execute("SELECT 1 FROM sightings").fetchone()
+                if not edited and rule != "keep":
+                    assert not db.execute("SELECT 1 FROM media").fetchone()
+                if entries:
+                    (entry,) = entries
+                    assert entry["certainty"] == certainty and entry["count"] == 5, context
+                    assert entry["measurements"]["Identification"] == name, context
+                    if rule == "keep":
+                        assert entry["name"] == ("My correction" if edited else name), context
+                        assert entry["note"] == ("Keep this" if edited else "")
+                    assert len(entry["examples"]) == int(rule == "keep"), context
+
+
+def test_import_deletions_stay_in_the_collection_policy():
+    import ast
+    import re
+
+    from airsweeper.web import collection
+
+    deletes = re.compile(r'\bDELETE\s+FROM\s+["\x60\[]?(sightings|examples|media)\b', re.IGNORECASE)
+    for path in Path(collection.__file__).parent.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        for node in tree.body:
+            if (
+                path.name == "collection.py"
+                and isinstance(node, ast.FunctionDef)
+                and node.name in {"apply_import", "edit"}
+            ):
+                continue
+            for part in ast.walk(node):
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    assert not deletes.search(part.value), (path.name, part.lineno)
+
+
+def test_weaker_replay_cannot_remove_a_pinned_call(tmp_path: Path):
+    from dataclasses import replace
+
+    from airsweeper.web.finds import Find, add
+
+    audio = tmp_path / "fixture.mp3"
+    audio.write_bytes(b"fixture")
+    clear = Find(
+        "event",
+        "Confirmed",
+        150_000_000,
+        "2025-01-01",
+        1000,
+        3,
+        12,
+        "Test",
+        "CRC",
+        {},
+        None,
+        audio=audio,
+        call=True,
+    )
+    with closing(connect(tmp_path)) as db, db:
+        add(db, clear)
+        slug = db.execute("SELECT slug FROM sightings").fetchone()[0]
+        edit(db, "pin", slug, "event")
+        for kind in ("AIS", "DAB", "Confirmed"):
+            add(db, replace(clear, kind=kind, level=1, encrypted=True))
+            assert [
+                tuple(r)
+                for r in db.execute(
+                    "SELECT certainty,pinned,data FROM sightings s JOIN examples e ON s.id=e.id JOIN media m ON m.example=e.id"
+                )
+            ] == [(3, 1, b"fixture")]
+
+
+def test_added_audio_survives_encryption_and_reclassification(tmp_path: Path):
+    from dataclasses import replace
+
+    from airsweeper.web.collection import add_media
+    from airsweeper.web.finds import Find, add
+    from airsweeper.web.gallery import publish
+
+    site = tmp_path / "site"
+    original = Find(
+        "event", "Test", 150_000_000, "2025-01-01", 1000, 1, 12, "Test", "Shape", {}, None
+    )
+    with closing(connect(tmp_path)) as db, db:
+        add(db, original)
+        slug = db.execute("SELECT slug FROM sightings").fetchone()[0]
+        example(db, slug, "event", 1, {}, {})
+        add_media(db, "event", {"audio": (".mp3", b"added")})
+        for n in range(4):
+            example(db, slug, str(n), n + 2, {}, {"iq": (".sigmf-data", b"test")}, automatic=True)
+        publish(db, site)
+        audio = site / "media/event-audio.mp3"
+        assert audio.read_bytes() == b"added"
+        for kind, level, encrypted in (("Test", 1, True), ("DAB", 2, False), ("AIS", 3, False)):
+            add(db, replace(original, kind=kind, level=level, encrypted=encrypted))
+            publish(db, site)
+            assert not audio.exists()
+            assert (
+                db.execute("SELECT data FROM media WHERE example='event'").fetchone()[0] == b"added"
+            )
+        add(db, replace(original, level=3))
+        publish(db, site)
+        assert audio.read_bytes() == b"added"
+
+
+def test_excluding_one_merged_event_keeps_the_other_visible(tmp_path: Path):
+    import json
+    from dataclasses import replace
+
+    from airsweeper.web.finds import Find, add
+    from airsweeper.web.gallery import publish
+
+    audio = tmp_path / "fixture.mp3"
+    audio.write_bytes(b"fixture")
+    a = Find(
+        "a",
+        "First",
+        150_000_000,
+        "2025-01-01",
+        1000,
+        1,
+        12,
+        "Test",
+        "Shape",
+        {},
+        None,
+        audio=audio,
+        call=True,
+    )
+    b = replace(a, key="b", kind="Second")
+    with closing(connect(tmp_path)) as db, db:
+        add(db, a)
+        add(db, b)
+        groups = dict(db.execute("SELECT id,slug FROM sightings"))
+        edit(db, "pin", groups["a"], "a")
+        edit(db, "merge", groups["a"], groups["b"])
+        for event, expected in (
+            (replace(a, kind="AIS", level=2), {"b"}),
+            (a, {"b"}),
+            (replace(a, level=3), {"a", "b"}),
+        ):
+            add(db, event)
+            publish(db, tmp_path / "site")
+            (entry,) = json.loads((tmp_path / "site/index.json").read_text())["entries"]
+            assert {ex["id"] for ex in entry["examples"]} == expected
+            assert entry["slug"] == groups["b"]
+            assert entry["count"] == len(expected)
+            assert db.execute("SELECT count(*) FROM media").fetchone()[0] == 2

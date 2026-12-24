@@ -416,7 +416,11 @@ python -m airsweeper.web.collection export NEW_BACKUP_FOLDER
 Open `my-signals/site/index.html` locally. Each page gives the entry and example identifiers.
 The site includes downloadable samples and may contain speech. Keep it private.
 A merge keeps the destination name if both names were corrected, combines notes and keeps the old link.
-Use `unpin` to put an example back into automatic selection.
+Use `unpin` to put an automatically generated example back into selection.
+Imports preserve pinned clips and media you added yourself. If a stronger identification
+excludes a format or limits it to metadata, those clips stay in the private database
+and its backups. The next build removes them from the site. The same rule hides
+sound for encrypted calls. A weaker identification cannot undo the stronger one.
 
 The legacy importer reads the original static index and its media together.
 Imported examples start pinned. Excluded formats leave an explanation at the old address.

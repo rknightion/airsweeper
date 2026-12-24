@@ -11,7 +11,9 @@ from typing import Any
 
 from airsweeper.web.collection import (
     LEVELS,
+    Identification,
     add_media,
+    apply_import,
     example,
     identifier,
     policy,
@@ -47,12 +49,6 @@ def legacy_media(root: Path, item: dict[str, Any]) -> dict[str, tuple[str, bytes
     return result
 
 
-def identification_rank(level: int, name: str) -> tuple[int, int, str]:
-    # Equal evidence can restore an entry. Break remaining ties by the source
-    # name so replay order and manual corrections cannot change the winner.
-    return level, {"omit": 0, "metadata": 1, "keep": 2}[policy(name)], name
-
-
 def migrate(db: sqlite3.Connection, root: Path) -> None:
     root = root.resolve()
     for entry in json.loads((root / "index.json").read_text())["entries"]:
@@ -60,45 +56,14 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
         name = entry["name"]
         rule = policy(name)
         event = identifier("legacy", original)
-        previous = db.execute(
-            """SELECT certainty,name FROM omitted WHERE slug=?
-               UNION ALL SELECT s.certainty,e.name FROM sightings s
-               JOIN entries e ON e.slug=? WHERE s.id=?""",
-            (original, original, event),
-        ).fetchone()
         level = LEVELS.index(entry["certainty"])
-        if previous:
-            if previous["certainty"] is None:
-                # Historical exclusions have no rank until the original
-                # evidence is replayed. Only the highest level is certain
-                # to match or beat the lost certainty.
-                if rule != "omit" and level < LEVELS.index("decoded"):
-                    continue
-            elif identification_rank(level, name) < identification_rank(
-                previous["certainty"], previous["name"]
-            ):
-                continue
-        # Keep the original owner across manual merges. A later snapshot can
-        # withdraw media without listing any of the old files.
-        db.executemany(
-            "INSERT OR IGNORE INTO legacy_examples VALUES(?,?)",
-            (
-                (identifier(original, item["iq"]), original)
-                for item in entry.get("examples", [])
-                if item.get("iq")
-            ),
+        items = tuple(
+            (identifier(original, item["iq"]), bool(item.get("encrypted")))
+            for item in entry.get("examples", [])
+            if item.get("iq")
         )
-        if rule != "keep":
-            db.execute(
-                "DELETE FROM examples WHERE id IN (SELECT id FROM legacy_examples WHERE original=?)",
-                (original,),
-            )
-        if rule == "omit":
-            db.execute("DELETE FROM sightings WHERE id=?", (event,))
-            db.execute(
-                "INSERT OR REPLACE INTO omitted(slug,name,certainty) VALUES(?,?,?)",
-                (original, name, level),
-            )
+        action = apply_import(db, Identification(event, name, level, rule, original, items))
+        if action in ("keep", "omit"):
             continue
         db.execute(
             """INSERT INTO entries(slug,name,category,band) VALUES(?,?,?,?)
@@ -106,7 +71,6 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
                category=excluded.category,band=excluded.band""",
             (original, name, entry["category"], ", ".join(entry["bands"])),
         )
-        db.execute("DELETE FROM omitted WHERE slug=?", (original,))
         slug = resolve(db, original)
         method = " · ".join(" / ".join(str(v) for v in m[:3] if v) for m in entry["methods"])
         facts = {
@@ -135,13 +99,11 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
                 json.dumps(facts),
             ),
         )
-        if rule == "metadata":
+        if action == "strip media":
             continue
         for item in entry["examples"]:
             key = identifier(original, item["iq"])
             if db.execute("SELECT 1 FROM examples WHERE id=?", (key,)).fetchone():
-                if item.get("encrypted"):
-                    db.execute("DELETE FROM media WHERE example=? AND role='audio'", (key,))
                 present = {
                     r[0] for r in db.execute("SELECT role FROM media WHERE example=?", (key,))
                 }
@@ -182,11 +144,15 @@ def plates(
     blocks = []
     examples = []
     for row in db.execute(
-        "SELECT * FROM examples WHERE slug=? ORDER BY pinned DESC,quality DESC,id", (slug,)
+        """SELECT e.*,w.silent FROM examples e LEFT JOIN withheld w ON w.id=e.id
+           WHERE e.slug=? AND coalesce(w.hidden,0)=0 ORDER BY pinned DESC,quality DESC,e.id""",
+        (slug,),
     ):
         key = safe_slug(row["id"])
         info = json.loads(row["details"])
         marker = info.pop("_preview", None)
+        if row["silent"]:
+            info.pop("demod", None)
         info.update(id=key, pinned=bool(row["pinned"]))
         parts = [
             f"<article><h3>{'Pinned' if row['pinned'] else 'Example'} <code>{key}</code></h3>",
@@ -211,6 +177,8 @@ def plates(
             "SELECT role,extension,digest,data FROM media WHERE example=? ORDER BY role DESC",
             (key,),
         ):
+            if role == "audio" and row["silent"]:
+                continue
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError("Damaged example " + key)
             if role not in (*ROLES, "iqmeta", "clipmeta") or ext not in (
