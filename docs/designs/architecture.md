@@ -124,11 +124,13 @@ packet can account for both. The analyser keeps findings on its component tones 
 guesses about those tones from the names. Repeated FSK bits also outweigh a guess from pulse lengths.
 
 The steady comb detector compares the line powers in the survey with the calculated 100BASE-TX idle
-spectrum. An Ethernet trial needs a wider slice than the usual 2.4 MS/s. A generator can set
+spectrum. When a link is idle for only part of the recording, the detector checks for steady lines
+during their shared interval. An Ethernet trial needs a wider slice than the usual 2.4 MS/s. A generator can set
 `min_rate_hz` for this, and the trial raises its sampling rate to match.
 
-The burst map resolves frame and mains rates. Display timing also needs a line rate in the power
-of the tuned samples that gives a recognised number of lines per frame. Mains pulses need harmonics
+The burst map resolves frame and mains rates within an active train, keeping the gaps between pulses.
+For display timing the detector tunes the samples while both lines are active. Their measured line
+and frame rates must give a recognised number of lines per frame. Mains pulses need harmonics
 and a short duty cycle to distinguish them from hum. Drifting harmonics need simultaneous sweeps
 with matching fractional slopes at integer multiples of a common frequency. The catalogue keeps
 even a single pulsing line separate from a radio observation at the same frequency.

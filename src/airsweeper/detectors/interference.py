@@ -16,10 +16,19 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import fft, stats
 
-from airsweeper.candidates import band_power
+from airsweeper.candidates import band_power, merge_spans
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context, SliceSubject
-from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
+from airsweeper.model import (
+    Candidate,
+    Certainty,
+    Evidence,
+    Fact,
+    Span,
+    overlap_s,
+    score_count,
+    score_db,
+)
 
 SPACING_HZ = (20_000, 320_000)
 TEETH = 8
@@ -105,7 +114,7 @@ def _idle_match(subject: SliceSubject) -> tuple[float, float] | None:
 
 class SteadyComb:
     name = "steady-comb"
-    version = 3
+    version = 4
     scope = "slice"
     types = ("comb-steady", "ethernet-100tx")
     needs: tuple[str, ...] = ()
@@ -121,18 +130,30 @@ class SteadyComb:
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         everything = sorted(subject.candidates, key=lambda c: c.centre_hz)
         left = [c for c in everything if c.duty > 0.85]
-        if len(left) >= TEETH and (idle := _idle_match(subject)):
+        if len(everything) >= TEETH and (idle := _idle_match(subject)):
             score, phase = idle
             step = 2 * IDLE_HZ
-            teeth = [
+            # The spectrum covers the whole recording. A link need only
+            # be steady while it is idle, which may be part of that time.
+            lines = [
                 c
-                for c in left
-                if abs((c.centre_hz - context.centre_hz - phase + step / 2) % step - step / 2)
+                for c in everything
+                if c.spans
+                and abs((c.centre_hz - context.centre_hz - phase + step / 2) % step - step / 2)
                 <= TOOTH_SLACK_HZ
             ]
+            spans = [max(c.spans, key=lambda s: s.seconds) for c in lines if c.longest_s >= 0.2]
+            teeth = [c for c in lines if c.duty > 0.85]
+            if len(teeth) < TEETH and len(spans) >= TEETH:
+                window = Span(
+                    float(np.median([s.start for s in spans])),
+                    float(np.median([s.stop for s in spans])),
+                )
+                lines = [c for c in lines if overlap_s(c.spans, [window]) > 0]
+                teeth = [c for c in lines if overlap_s(c.spans, [window]) > 0.85 * window.seconds]
             if len(teeth) >= TEETH:
                 teeth = self._weak_teeth(
-                    everything, teeth, step, context.centre_hz + phase, TOOTH_SLACK_HZ
+                    lines, teeth, step, context.centre_hz + phase, TOOTH_SLACK_HZ
                 )
                 facts = {
                     "spacing": round(4 * IDLE_HZ, 1),
@@ -296,12 +317,22 @@ class Pulses:
 VIDEO_LINES = (525, 625, 750, 1125, 2250)
 
 
-def _periodic(subject: SliceSubject, c: Candidate) -> tuple[float, bool] | None:
+def _periodic(subject: SliceSubject, c: Candidate) -> tuple[float, bool, Span] | None:
     """Look for a coherent envelope clock. Clip isolated strong transmissions."""
     survey = subject.survey
     step = survey.burst_row_s
-    power = band_power(survey, c.low_hz, c.high_hz)[: round(4 / step)]
-    if power.size * step < 0.5 or step >= 1 / 130:
+    # Join gaps of a few cycles, keeping quiet time between pulses in
+    # the spectrum. Centre the bounded FFT on the longest active train.
+    trains = merge_spans(c.spans, 0.08)
+    if not trains or step >= 1 / 130:
+        return None
+    train = max(trains, key=lambda s: s.seconds)
+    middle = (train.start + train.stop) / 2
+    window = Span(max(train.start, middle - 2), min(train.stop, middle + 2))
+    power = band_power(survey, c.low_hz, c.high_hz)[
+        round(window.start / step) : round(window.stop / step)
+    ]
+    if power.size * step < 0.30:
         return None
     limit = np.percentile(power, 94)
     level = np.minimum(power, limit)
@@ -323,17 +354,22 @@ def _periodic(subject: SliceSubject, c: Candidate) -> tuple[float, bool] | None:
         np.mean(level > 0.35 * level.max()) < 0.30
         and min(spectrum[2 * peak], spectrum[3 * peak]) > 0.38 * top
     )
-    return rate, bool(pulsed)
+    return rate, bool(pulsed), window
 
 
-def _line_rate(subject: SliceSubject, centre: float, spacing: float) -> float | None:
+def _line_rate(subject: SliceSubject, centre: float, spacing: float, shared: Span) -> float | None:
     """Verify the high rate in the instantaneous power across the lines."""
     rate = 400_000
-    iq = subject.tune(centre, 2.5 * spacing, 0, 0.2, rate)
+    if shared.seconds < 0.1:
+        return None
+    duration = min(0.2, shared.seconds)
+    start = shared.start + (shared.seconds - duration) / 2
+    iq = subject.tune(centre, 2.5 * spacing, start, duration, rate)
     if iq.size < rate // 10:
         return None
     power = np.abs(iq) ** 2
-    power = np.minimum(power, np.percentile(power, 90))
+    # A 30 ms radio burst can occupy 15% of this short window.
+    power = np.minimum(power, np.percentile(power, 75))
     power -= power.mean()
     spectrum = np.abs(fft.rfft(power))
     hz = rate / power.size
@@ -348,7 +384,7 @@ class EnvelopeTiming:
     """Pulse trains and video timing. Line totals follow CTA-861 video timings."""
 
     name = "envelope-timing"
-    version = 1
+    version = 2
     scope = "slice"
     types = ("display-timing", "mains-pulses")
     needs: tuple[str, ...] = ()
@@ -362,11 +398,11 @@ class EnvelopeTiming:
         return (
             not candidate.teeth
             and candidate.width_hz < 45_000
-            and (candidate.duty > 0.35 or len(candidate.spans) >= 12)
+            and (candidate.longest_s >= 0.30 or len(candidate.spans) >= 12 or candidate.duty > 0.35)
         )
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
-        if subject.survey.bursts is None or context.seconds < 0.5:
+        if subject.survey.bursts is None or context.seconds < 0.30:
             return
         clocks = [
             (c, hit)
@@ -374,10 +410,10 @@ class EnvelopeTiming:
             if (hit := _periodic(subject, c))
         ]
         used = set()
-        for i, (first, (rate, _)) in enumerate(clocks):
+        for i, (first, (rate, _, a)) in enumerate(clocks):
             if first.id in used or context.rate_hz < 400_000:
                 continue
-            for second, (other, _) in clocks[i + 1 :]:
+            for second, (other, _, b) in clocks[i + 1 :]:
                 spacing = second.centre_hz - first.centre_hz
                 if spacing > 145_000:
                     break
@@ -386,13 +422,17 @@ class EnvelopeTiming:
                 if min(abs(spacing / rate - lines) for lines in VIDEO_LINES) > 20:
                     continue
                 centre = (first.centre_hz + second.centre_hz) / 2
-                line = _line_rate(subject, centre, spacing)
+                if not overlap_s(first.spans, second.spans):
+                    continue
+                shared = Span(max(a.start, b.start), min(a.stop, b.stop))
+                line = _line_rate(subject, centre, spacing, shared)
                 if not line or min(abs(line / rate - lines) for lines in VIDEO_LINES) > 3:
                     continue
                 teeth = [
                     c
-                    for c, (r, _) in clocks
+                    for c, (r, _, window) in clocks
                     if c.id not in used
+                    and overlap_s([window], [shared]) >= 0.1
                     and abs(r - rate) < 0.25
                     and abs((c.centre_hz - first.centre_hz + line / 2) % line - line / 2) < 1800
                 ]
@@ -404,7 +444,7 @@ class EnvelopeTiming:
                 used.update(c.id for c in teeth)
                 break
         pulses: list[Candidate] = []
-        for c, (rate, pulsed) in clocks:
+        for c, (rate, pulsed, _) in clocks:
             if (
                 pulsed
                 and c.id not in used

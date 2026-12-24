@@ -255,3 +255,40 @@ def test_no_timing_on_hum_wrong_clocks_or_noise() -> None:
         places = [Placement(wave, 150_143_000, 20)] if wave else []
         found = analyse(places, 150_000_000, 1, rate_hz=1_200_000, detectors=LOCAL)
         assert not any(o.findings for o in found)
+
+
+@pytest.mark.parametrize(
+    "name", ["display-timing", "mains-pulses", "drifting-harmonics", "ethernet-100tx"]
+)
+@pytest.mark.parametrize("when", ["late", "early", "middle"])
+def test_local_source_during_part_of_a_recording(name: str, when: str) -> None:
+    hz, centre, rate, total = 150_073_000, 150_000_000, 400_000, 5.1
+    if name == "drifting-harmonics":
+        hz, centre, rate, total = 40_200_000, 40_125_000, 1_200_000, 1.7
+    if name == "ethernet-100tx":
+        hz, centre, rate, total = 150_008_450, 150_000_000, 4_800_000, 1.7
+    length = 0.45 if when == "middle" else 0.8
+    start = {"early": 0, "late": total - length, "middle": (total - length) / 2}[when]
+    signal = Placement(generators()[name], hz, 17, start, length)
+    found = analyse([signal], centre, total, rate_hz=rate, detectors=[*LOCAL, "steady-comb"])
+    (pattern,) = [o for o in found if o.named.type == name]
+    assert pattern.named.certainty == Certainty.MEASURED
+    assert any(s.start < start + length and s.stop > start for s in pattern.candidate.spans)
+
+
+def test_matching_clocks_at_different_times_are_not_one_display() -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import mains
+
+    tone = replace(generators()["mains-pulses"], make=partial(mains, rate=60, smooth=True))
+    found = analyse(
+        [Placement(tone, 150_030_000, 18, 0, 0.6), Placement(tone, 150_097_500, 18, 0.8, 0.6)],
+        150_000_000,
+        1.5,
+        rate_hz=400_000,
+        detectors=LOCAL,
+    )
+    assert len(found) >= 2
+    assert not any(o.findings for o in found)
