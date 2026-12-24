@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Literal
 
@@ -454,8 +454,25 @@ def _groups(level: NDArray[np.floating]) -> Iterator[tuple[float, tuple[str, ...
             yield starts[0] / 100, code
 
 
+@dataclass(frozen=True, slots=True)
+class Identification:
+    """Private repeated Morse group and its onset times in seconds."""
+
+    letters: str
+    times: tuple[float, ...]
+    period_s: float
+    tone_hz: float
+    localiser_depths: tuple[float, float] | None = None
+
+
 def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
-    """Compare complete keyed groups in memory. Return only the number of letters.
+    """Expose only a count to detectors."""
+    result = identification(envelope, rate)
+    return len(result.letters) if result else None
+
+
+def identification(envelope: NDArray[np.floating], rate: int) -> Identification | None:
+    """Compare complete keyed groups in memory.
 
     AM detection combines the sidebands. Downconvert the identification tone, then
     estimate its residual frequency before measuring dots and dashes at 100 Hz.
@@ -483,7 +500,7 @@ def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
     return _repeat(ident, float(audio.mean()))
 
 
-def _repeat(ident: NDArray, reference: float) -> int | None:
+def _repeat(ident: NDArray, reference: float) -> Identification | None:
     n = 4 * len(ident)
     spectrum = np.fft.fft(ident, n)
     peak = int(abs(spectrum).argmax())
@@ -504,7 +521,8 @@ def _repeat(ident: NDArray, reference: float) -> int | None:
     times = [t for t, other in groups if code == other]
     if any(abs(dt * 100 - round(dt * 100 / lag) * lag) > 18 for dt in np.diff(times)):
         return None
-    return len(code)
+    offset = (peak if peak <= n // 2 else peak - n) * 100 / n
+    return Identification("".join(MORSE[c] for c in code), tuple(times), lag / 100, 1020 + offset)
 
 
 VOR_REACH_HZ = 11_500  # the 9,960 Hz subcarrier and its swing
@@ -618,6 +636,11 @@ class Vor:
 
 
 def _localiser(iq: Complex, rate: int) -> int | None:
+    result = localiser_identification(iq, rate)
+    return len(result.letters) if result else None
+
+
+def localiser_identification(iq: Complex, rate: int) -> Identification | None:
     """Combine the two identification sidebands relative to the stronger carrier.
 
     A dual-frequency localiser can have poor AM contrast in the full envelope.
@@ -648,7 +671,14 @@ def _localiser(iq: Complex, rate: int) -> int | None:
 
     ref = ndimage.uniform_filter1d(mix(centre), 9)
     ident = mix(centre + 1020) * ref.conj() + mix(centre - 1020).conj() * ref
-    return _repeat(ndimage.uniform_filter1d(ident, 9), float(np.mean(abs(ref) ** 2)))
+    result = _repeat(ndimage.uniform_filter1d(ident, 9), float(np.mean(abs(ref) ** 2)))
+    if result is None:
+        return None
+    # Each AM sideband has half the modulation amplitude. Use the weaker
+    # sideband of each tone to limit the effect of a second carrier.
+    return replace(
+        result, localiser_depths=(2 * float(np.sqrt(depth(90))), 2 * float(np.sqrt(depth(150))))
+    )
 
 
 class Ils:
@@ -804,13 +834,23 @@ class Dme:
         return _Pulses((edge + shift) / self.RATE, power[places], noise, length)
 
     def _judge(self, survey: Survey, hz: float, found: list[_Pulses]) -> Iterator[Evidence]:
+        result = self.measure(found)
+        if result is None:
+            return
+        facts, snr, duty, margin = result
+        candidate = _found(survey, hz, 400_000, snr, duty)
+        yield Evidence("dme", Certainty.MEASURED, score_db(margin), facts, candidate)
+
+    def measure(self, found: list[_Pulses]) -> tuple[dict, float, float, float] | None:
+        """Apply the same pulse width and pair tests to a slice or a pre-tuned channel."""
         total = sum(p.times.size for p in found)
         if total < 20:
-            return
-        length = float(np.median([p.length for p in found if p.length]) if total else 0)
+            return None
+        widths = [p.length for p in found if p.length]
+        length = float(np.median(widths)) if widths else 0
         # the filter makes a true pulse 1.4 times as long; this drops data chips and radar
         if not 3.9e-6 < length < 6.2e-6:
-            return
+            return None
         gaps = []
         for p in found:
             for ahead in (1, 2, 3):
@@ -825,13 +865,12 @@ class Dme:
         count = int(counts[best])
         needed = max(15.0, 5 * other + 10, 0.15 * total)
         if count < needed:
-            return
+            return None
         seconds = self.CHUNK * len(found)
         power = np.concatenate([p.power for p in found])
         noise = float(np.mean([p.noise for p in found]))
         # from the peak behind the matched filter to the mean over a pulse in its own width
         snr = float(np.median(power)) / noise * 0.25
-        candidate = _found(survey, hz, 400_000, snr, total / seconds * 7e-6)
         mode = self.SPACINGS[best][1]
         facts = {
             "spacing": round(float(np.median(gap[near[best]])), 1),
@@ -840,7 +879,7 @@ class Dme:
             "carries": "position",
         }
         margin = 10 * np.log10(count / needed)
-        yield Evidence("dme", Certainty.MEASURED, score_db(margin), facts, candidate)
+        return facts, snr, total / seconds * 7e-6, float(margin)
 
 
 # UAT ----------------------------------------------------------------------------------------------
