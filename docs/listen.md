@@ -18,7 +18,7 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
   --from 2026-01-01T00:00:00Z --to 2026-01-01T00:03:00Z --format aac
 ```
 
-The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. Choose a fresh output folder for another run. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
+The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
 
 ## What it reads
 
@@ -34,6 +34,12 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 
 Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
 
-Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. A missing program, a timeout or a decoder error stops the export.
+Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If a decoder fails or times out, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status.
+
+## Continue an export
+
+The command creates a private output folder. If you supply an existing folder, only its owner may have access. The command leaves its permissions alone.
+
+After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.

@@ -41,8 +41,14 @@ def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
 
 def aprs(iq: IQ) -> Iterator[Fix]:
     """Bell 202, using the same AX.25 flag, stuffing, FCS and address checks as the detector."""
-    seen: dict[bytes, int] = {}
+    seen: dict[bytes, list[int]] = {}
     for first in range(0, iq.size, 5 * RATE):
+        # Keep every reception in the overlap between adjacent windows.
+        seen = {
+            data: [n for n in times if n >= first - RATE // 20]
+            for data, times in seen.items()
+            if max(times) >= first - RATE // 20
+        }
         block = iq[first : first + 8 * RATE]
         if block.size < RATE // 10:
             continue
@@ -57,11 +63,11 @@ def aprs(iq: IQ) -> Iterator[Fix]:
                 if (
                     not packet
                     or not packet.aprs
-                    or abs(seen.get(data, -RATE) - sample) < RATE // 20
+                    or any(abs(n - sample) < RATE // 20 for n in seen.get(data, ()))
                 ):
                     continue
                 if fix := _aprs(packet.info, "aprs", sample):
-                    seen[data] = sample
+                    seen.setdefault(data, []).append(sample)
                     yield fix
 
 

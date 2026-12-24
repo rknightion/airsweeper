@@ -207,7 +207,7 @@ def test_cli_both_slots_two_frequencies_and_cleanup(programs):
     assert {p.suffix for p in out.iterdir()} == {".csv", ".jsonl", ".geojson", ".aac"}
 
 
-def test_failure_does_not_publish_or_leave_channel_files(programs, capsys):
+def test_failure_is_counted_and_no_diagnostic_is_published(programs, capsys):
     _tool(programs, "dsd-fme", 'print("private diagnostic")\nraise SystemExit(3)')
     write_scene(
         programs / "recordings", "a", f.make_dmr_base(np.random.default_rng(2), 2), HZ, RATE
@@ -215,8 +215,108 @@ def test_failure_does_not_publish_or_leave_channel_files(programs, capsys):
     out = programs / "result"
     assert cli.main(["listen", "440", "--data", str(programs), "--out", str(out)]) == 1
     err = capsys.readouterr().err
-    assert "status 3" in err and "private diagnostic" not in err
-    assert not list(out.iterdir())
+    assert "1 failed" in err and "private diagnostic" not in err
+    with (out / "calls.csv").open() as stream:
+        [row] = csv.DictReader(stream)
+    assert row["status"] == "failed" and not row["file"] and row["mode"] == "dmr"
+    assert float(row["seconds"]) > 1
+    assert all(
+        p.suffix in {".jsonl", ".csv", ".geojson"} and b"private diagnostic" not in p.read_bytes()
+        for p in out.iterdir()
+    )
+
+
+def test_progress_survives_failure_and_skips_finished_channels(programs, monkeypatch, capsys):
+    import airsweeper.listen as export
+
+    out = programs / "result"
+    gen = replace(generators()["dmr"], make=f.make_dmr_base)
+    iq = mix(
+        [Placement(gen, HZ, 22), Placement(gen, HZ + 30000, 20)],
+        HZ,
+        120000,
+        3,
+        np.random.default_rng(2),
+    )
+    for stem in ("a", "b", "c"):
+        write_scene(programs / "recordings", stem, iq, HZ, 120000)
+    real = export.extract
+    log = []
+
+    def extract(cut, wanted, *args):
+        if cut.data.name.startswith("b.") and len(log) == 1:
+            assert len(list(out.glob("*.mp3"))) == 1
+            assert len((out / "calls.jsonl").read_text().splitlines()) == 2
+            _tool(programs, "dsd-fme", "raise SystemExit(3)")
+        elif cut.data.name.startswith("c."):
+            (programs / "dsd-fme").write_text(tool)
+        log.append((cut.data.name, list(wanted)))
+        return real(cut, wanted, *args)
+
+    tool = (programs / "dsd-fme").read_text()
+    monkeypatch.setattr(export, "extract", extract)
+    args = ["listen", "440", "--data", str(programs), "--out", str(out)]
+    assert cli.main(args) == 1
+    assert "1 failed" in capsys.readouterr().err
+    assert len(list(out.glob("*.mp3"))) == 2
+    assert len(log) == 3
+    assert cli.main([*args[:2], "440.03", *args[2:]]) == 0
+    assert [freq for _, freq in log[3:]] == [[HZ + 30000], [HZ, HZ + 30000], [HZ + 30000]]
+    assert len(list(out.glob("*.mp3"))) == 6
+    assert len((out / "calls.jsonl").read_text().splitlines()) == 12
+    assert "failed" not in (out / "calls.csv").read_text()
+    assert cli.main(args) == 0
+    assert len(log) == 6
+
+
+def test_resume_after_interruption_keeps_finished_recording(programs, monkeypatch):
+    import airsweeper.listen as export
+
+    out = programs / "result"
+    gen = replace(generators()["dmr"], make=f.make_dmr_base)
+    iq = mix([Placement(gen, HZ, 22)], HZ, RATE, 3, np.random.default_rng(2))
+    for stem in ("a", "b"):
+        write_scene(programs / "recordings", stem, iq, HZ, RATE)
+    real = export.extract
+    seen = []
+
+    def interrupt(cut, *args):
+        seen.append(cut.data)
+        if len(seen) == 2:
+            raise KeyboardInterrupt
+        return real(cut, *args)
+
+    monkeypatch.setattr(export, "extract", interrupt)
+    args = ["listen", "440", "--data", str(programs), "--out", str(out)]
+    assert cli.main(args) == 0
+    assert len(list(out.glob("*.mp3"))) == 1
+    assert not list(out.glob(".listen-*"))
+    assert cli.main(args) == 0
+    assert len(seen) == 3 and seen[0] != seen[1] == seen[2]
+    assert len(list(out.glob("*.mp3"))) == 2
+    assert len((out / "calls.jsonl").read_text().splitlines()) == 4
+
+
+def test_missing_tool_precedes_reading(programs, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(programs))
+    (programs / "ffmpeg").unlink()
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "--in",
+                str(programs / "missing"),
+                "--out",
+                str(programs / "out"),
+                "--data",
+                str(programs),
+            ]
+        )
+        == 1
+    )
+    assert "ffmpeg" in capsys.readouterr().err
+    assert not (programs / "listen.sqlite").exists()
 
 
 def test_noise_does_not_run_decoder(programs):
@@ -308,3 +408,29 @@ def test_freedv_1600_codec2_loopback():
     finally:
         api.freedv_close(tx)
         api.freedv_close(rx)
+
+
+def test_existing_shared_output_stops_before_reading(programs, capsys):
+    out = programs / "shared calls"
+    out.mkdir()
+    out.chmod(0o755)
+    assert cli.main(["listen", "440", "--out", str(out), "--data", str(programs)]) == 1
+    err = capsys.readouterr().err
+    assert "chmod 700" in err and str(out) in err
+    assert out.stat().st_mode & 0o777 == 0o755
+    assert not list(out.iterdir()) and not (programs / "listen.sqlite").exists()
+
+
+def test_equal_aprs_packets_keep_both_receptions_once():
+    from airsweeper.listen.positions import aprs
+    from airsweeper.synth import hdlc
+
+    data = hdlc.ax25("APZTST", "TEST1", 3, 0xF0, b"!0000.00N/00000.00E-TEST1")
+    packet = hdlc.frame(data)
+    bits = np.concatenate(
+        [np.tile(hdlc.FLAG, 12), packet, hdlc.FLAG, packet, np.tile(hdlc.FLAG, 3)]
+    )
+    burst = hdlc.bell202(np.random.default_rng(2), bits)
+    hits = list(aprs(np.pad(burst, (5 * RATE, RATE))))
+    assert len(hits) == 2
+    assert hits[1].sample - hits[0].sample > RATE // 20

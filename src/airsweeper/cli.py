@@ -300,7 +300,7 @@ class App:
 
         args = self.args
         try:
-            saved, skipped, positions = listen(
+            saved, skipped, positions, failed = listen(
                 self.folder,
                 args.inputs,
                 args.out,
@@ -315,6 +315,8 @@ class App:
         print(
             f"{saved} calls saved, {skipped} encrypted calls skipped, {positions} checked positions"
         )
+        if failed:
+            raise Failure(f"{failed} failed stretches, rerun to retry them")
         return OK
 
     def analyse(self) -> int:
