@@ -3,6 +3,9 @@
 import math
 import struct
 
+import numpy as np
+from scipy import signal
+
 from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
@@ -184,52 +187,73 @@ def meter(b, layout):
     return result
 
 
+_WIZE_WIDTH = 2050
+
+
+def _wize_frames(iq, rate):
+    for burst in bursts(iq, rate, "wize-ld1200"):
+        if not 0.405 <= burst.seconds <= 0.53:
+            continue
+        candidates = (
+            bits[at : at + telemetry.MASK.size]
+            for bits in telemetry._sample(burst.iq, rate, _WIZE_WIDTH)
+            for at in telemetry._match(bits, telemetry.CHANGES, 4)
+        )
+        for symbols in candidates:
+            if data := telemetry._wize_data(symbols):
+                yield burst.start_s, data
+                break
+
+
+def _wize(iq, rate):
+    if rate <= 2 * _WIZE_WIDTH or len(iq) < 0.405 * rate:
+        return
+    # Keep existing onsets and off-centre packets. A neighbour or broadband
+    # noise can extend the envelope, so also gate on the Wize passband.
+    found = list(_wize_frames(iq, rate))
+    taps = signal.firwin(129, _WIZE_WIDTH, fs=rate).astype(np.float32)
+    narrow = signal.oaconvolve(iq, taps, mode="same")
+    for start, data in _wize_frames(narrow, rate):
+        # Two separate transmissions are at least one frame (405 ms) apart.
+        if not any(data == prior and abs(start - at) < 0.2 for at, prior in found):
+            found.append((start, data))
+    yield from sorted(found)
+
+
 def read(iq, rate, mode):
     if mode not in MODES:
         raise ValueError("unknown meter")
-    if mode in ("wize-ld1200", "zigbee-subghz"):
+    if mode == "wize-ld1200":
+        for delay, b in _wize(iq, rate):
+            yield (
+                delay,
+                "LDPC and CRC-8",
+                {
+                    "length": b[0],
+                    "layout": "length, joined LDPC data, CRC-8",
+                    "frame_hex": b.hex(),
+                    "body_hex": b[1:-1].hex(),
+                },
+            )
+        return
+    if mode == "zigbee-subghz":
         for burst in bursts(iq, rate, mode):
-            if mode == "wize-ld1200":
-                if not 0.405 <= burst.seconds <= 0.53:
-                    continue
-                for bits in telemetry._sample(burst.iq, rate, 2050):
-                    b = next(
-                        (
-                            v
-                            for at in telemetry._match(bits, telemetry.CHANGES, 4)
-                            if (v := telemetry._wize_data(bits[at : at + telemetry.MASK.size]))
-                        ),
-                        None,
-                    )
-                    if b:
-                        yield (
-                            burst.start_s,
-                            "LDPC and CRC-8",
-                            {
-                                "length": b[0],
-                                "layout": "length, joined LDPC data, CRC-8",
-                                "frame_hex": b.hex(),
-                                "body_hex": b[1:-1].hex(),
-                            },
-                        )
-                        break
-            else:
-                spec = next(m for m in srd.MODES if m.type == mode)
-                # Relative tuning. The detector checks offsets from a grid point.
-                grid = srd.ZIGBEE_CHANNELS[0][0]
-                for frame, baud in srd._sun_fsk(burst, rate, grid, spec):
-                    yield (
-                        max(0.0, burst.start_s - burst.lead_s + frame.onset / baud),
-                        "PSDU CRC-16/KERMIT",
-                        {
-                            "type": "SUN-FSK PHY header",
-                            "symbol_rate": baud,
-                            "psdu_bytes": frame.size,
-                            "fcs_bytes": 2,
-                            "whitened": True,
-                            "coded": False,
-                        },
-                    )
+            spec = next(m for m in srd.MODES if m.type == mode)
+            # Relative tuning. The detector checks offsets from a grid point.
+            grid = srd.ZIGBEE_CHANNELS[0][0]
+            for frame, baud in srd._sun_fsk(burst, rate, grid, spec):
+                yield (
+                    max(0.0, burst.start_s - burst.lead_s + frame.onset / baud),
+                    "PSDU CRC-16/KERMIT",
+                    {
+                        "type": "SUN-FSK PHY header",
+                        "symbol_rate": baud,
+                        "psdu_bytes": frame.size,
+                        "fcs_bytes": 2,
+                        "whitened": True,
+                        "coded": False,
+                    },
+                )
         return
     for delay, item in _links(iq, rate, mode):
         yield (
