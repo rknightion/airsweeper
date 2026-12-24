@@ -662,6 +662,12 @@ order, so interleave small inputs with large ones to use spare capacity.
 Allow for idle processes, the writer and system work outside the budget.
 The operating system still enforces the hard memory limit.
 
+Use `gate_sensors=True` on `harvest.run` to skip the external sensor
+reader on quiet windows while still observing the channel. This uses
+the existing activity test on both serial and parallel paths. A weak
+packet may fall below both thresholds, so the default still runs every
+window. Saved cuts and audit samples always reach the reader.
+
 For managed runs, the pinned worker count remains the ceiling.
 `service.control` accepts an optional `worker_limit` on start or
 resume. Pause before changing the limit on a live run. When it thaws,

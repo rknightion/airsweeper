@@ -18,6 +18,7 @@ from importlib import import_module
 from pathlib import Path
 
 from airsweeper import diagnostics, listen_fields, telemetry
+from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.model import Certainty, Evidence
@@ -223,6 +224,7 @@ class Work:
     # Construct inside the worker. A saved window has no full-band source.
     observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
     checkpoint: bool = False
+    gate_sensors: bool = False
 
 
 @dataclass
@@ -354,6 +356,11 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
 SENSOR = "packet-sensor-rtl433"
 
 
+def _active(channel: Channel) -> bool:
+    candidate = channel.candidate
+    return candidate.snr_db >= 4 or candidate.peak_db >= 8
+
+
 def _restricted(tune, protected):
     return any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected)
 
@@ -375,9 +382,14 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
 
     pending = deque()
     for frame, extra in stream:
-        _, tune, channel, _ = frame
+        minute, tune, channel, _ = frame
         # A preceding wide classifier may just have restricted this band.
-        if tune not in eligible or by_tune[tune][0] in errors or _restricted(tune, protected):
+        if (
+            tune not in eligible
+            or by_tune[tune][0] in errors
+            or _restricted(tune, protected)
+            or (work.gate_sensors and not _active(channel) and not sampled(work, tune, minute))
+        ):
             while pending:
                 yield pending.popleft()
             yield frame, extra, None, None
@@ -650,7 +662,7 @@ def _scan(
             candidate = channel.candidate
             elapsed = elapsed + channel.seconds if work.saved else max(elapsed, stop / meta.rate_hz)
             transform += time.monotonic() - started
-            active = candidate.snr_db >= 4 or candidate.peak_db >= 8
+            active = _active(channel)
             forced = not work.gated or active or bool(work.saved)
             first = round(channel.times[0].start * meta.rate_hz)
             saved = retained.get((tune.centre, tune.width, channel.times[0].start))
@@ -718,6 +730,11 @@ def _scan(
                 if (
                     metadata_only
                     or (restricted and not recogniser(request.decoder))
+                    or (
+                        work.gate_sensors
+                        and request.decoder == SENSOR
+                        and not (active or audit or work.saved)
+                    )
                     or (
                         not (forced or audit)
                         and request.decoder != "dvbt-tps"

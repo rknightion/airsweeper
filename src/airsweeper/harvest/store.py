@@ -13,7 +13,7 @@ from airsweeper import listen_store
 from airsweeper.sigmf import Meta, read_meta
 
 from . import checkpoint
-from .decode import Errors, Request, Results, Work, build
+from .decode import SENSOR, Errors, Request, Results, Work, build
 
 SCHEMA = """
 pragma journal_mode=WAL;
@@ -212,6 +212,7 @@ def claim(
     from_cache: bool,
     cache_types: tuple[str, ...] = (),
     cache_limit: int = 0,
+    gate_sensors: bool = False,
 ) -> Work | None:
     if from_cache:
         return cached(db, path, requests, folder, repeat)
@@ -260,6 +261,9 @@ def claim(
             settings = json.dumps(
                 {
                     **source,
+                    **(
+                        {"gate_sensors": True} if gate_sensors and request.decoder == SENSOR else {}
+                    ),
                     "build": build(request.decoder),
                     **({"admission_reason": request.reason} if request.reason else {}),
                 }
@@ -287,6 +291,7 @@ def claim(
             folder,
             retain,
             stamp=stamp,
+            gate_sensors=gate_sensors,
             replaced=replaced,
             protected=tuple(protected),
             cache_types=cache_types,
