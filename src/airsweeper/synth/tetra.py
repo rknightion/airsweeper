@@ -42,10 +42,10 @@ def _turns(bits: Bits) -> NDArray[np.int64]:
     return TURNS[pairs[:, 0], pairs[:, 1]]
 
 
-def _scrambling(count: int) -> Bits:
+def _scrambling(count: int, seed: int = 3) -> Bits:
     """The sequence for the synchronisation block, where the colour code counts as zero (8.2.5.2)."""
     taps = (1, 2, 4, 5, 7, 8, 10, 11, 12, 16, 22, 23, 26, 32)
-    past = [1, 1] + [0] * 30  # p(-31), p(-30), p(-29) ... p(0)
+    past = [(seed >> i) & 1 for i in range(32)]  # p(-31), p(-30), p(-29) ... p(0)
     for _ in range(count):
         past.append(sum(past[-t] for t in taps) % 2)
     return np.array(past[32:], np.uint8)
@@ -77,7 +77,9 @@ def _adjust(turns: NDArray[np.int64], place: int, first: int, last: int) -> None
     turns[place - 1] = total if total < 4 else total - 8
 
 
-def _down_slot(rng: np.random.Generator, block: Bits | None) -> NDArray[np.int64]:
+def _down_slot(
+    rng: np.random.Generator, block: Bits | None, info: Bits | None = None
+) -> NDArray[np.int64]:
     edge = _bits(NORMAL_3)
     hole = np.zeros(2, np.uint8)
     if block is None:
@@ -86,6 +88,8 @@ def _down_slot(rng: np.random.Generator, block: Bits | None) -> NDArray[np.int64
         border = 122
     else:
         middle = [_bits(FREQUENCY), block, _bits(SYNC), random_bits(rng, 246)]
+        if info is not None:
+            middle[-1][30:] = info
         border = 108
     turns = _turns(np.concatenate([edge[10:], hole, *middle, hole, edge[:10]]))
     _adjust(turns, 7, 8, border)
@@ -93,7 +97,7 @@ def _down_slot(rng: np.random.Generator, block: Bits | None) -> NDArray[np.int64
     return turns
 
 
-def make_down(rng: np.random.Generator, seconds: float) -> IQ:
+def make_down(rng: np.random.Generator, seconds: float, *, sysinfo: bool = False) -> IQ:
     count = round(seconds * RATE)
     slots = count // (SLOT * SPS) + 3
     colour = int(rng.integers(1, 64))
@@ -104,7 +108,9 @@ def make_down(rng: np.random.Generator, seconds: float) -> IQ:
         block = None
         if frame == 18 and (multiframe + slot) % 4 == 3:
             block = _sync_block(colour, slot - 1, frame, multiframe)
-        turns.append(_down_slot(rng, block))
+        turns.append(
+            _down_slot(rng, block, _sysinfo(colour) if sysinfo and block is not None else None)
+        )
     phase = np.cumsum(np.concatenate(turns)) % 8
     train = np.zeros(phase.size * SPS, np.complex128)
     train[::SPS] = np.exp(0.25j * np.pi * phase)
@@ -162,3 +168,23 @@ GENERATORS = (
     ),
     Generator("tetra-up", RATE, 21_000, (380_000_000, 385_000_000), make_up, min_seconds=1.0),
 )
+
+
+def _sysinfo(colour: int) -> Bits:
+    data = np.zeros(124, np.uint8)
+    data[:22] = np.concatenate([bits_of(8, 4), bits_of(123, 12), bits_of(4, 4), bits_of(1, 2)])
+    data[82:96] = bits_of(1234, 14)
+    data[118] = 1
+    check = crc(data, 0x1021, 16, 0xFFFF) ^ 0xFFFF
+    padded = np.concatenate(
+        [np.zeros(4, np.uint8), data, bits_of(check, 16), np.zeros(4, np.uint8)]
+    )
+    coded = []
+    for k in range(4, len(padded)):
+        coded.append(padded[k] ^ padded[k - 1] ^ padded[k - 4])
+        if k % 2 == 0:
+            coded.append(padded[k] ^ padded[k - 2] ^ padded[k - 3] ^ padded[k - 4])
+    mixed = np.zeros(216, np.uint8)
+    for i, bit in enumerate(coded, 1):
+        mixed[101 * i % 216] = bit
+    return mixed ^ _scrambling(216, (COUNTRY << 22) | (NETWORK << 8) | (colour << 2) | 3)
