@@ -7,11 +7,13 @@ FAMILIES = {
         "fhss-23000": 100000,
         "e9ca": 100000,
         "cc-76800": 250000,
+        "cc-50000": 250000,
         "si443x": 250000,
         "paired-fsk": 250000,
         "paired-2400": 250000,
         "v23-kermit": 48000,
     },
+    "pulses": {"repeated-ppm": 250000, "fsk-30000": 250000, "fsk-2504": 500000},
     "mesh": {"lora": 500000, "meshtastic": 500000, "meshcore": 250000},
     "meters": {
         "mbus-2400": 48000,

@@ -143,3 +143,48 @@ def test_repeated_frames_in_one_burst(tmp_path):
     assert abs(b[0] - a[0] - len(frame)) < 48
     elapsed = (datetime.fromisoformat(b[1]) - datetime.fromisoformat(a[1])).total_seconds()
     assert elapsed == pytest.approx(len(frame) / rate, abs=0.0002)
+
+
+@pytest.mark.parametrize("mode", ["cc-50000", "repeated-ppm", "fsk-30000", "fsk-2504"])
+def test_coherent_and_observations(tmp_path, mode):
+    from airsweeper.synth import cc50, pulses
+
+    rng = np.random.default_rng(7)
+    if mode == "cc-50000":
+        g = cc50.GENERATORS[0]
+        iq, rate = g.make(rng, 1.0), int(g.rate_hz)
+    elif mode == "repeated-ppm":
+        iq, rate = pulses.ppm(rng, 36, 3)
+    elif mode == "fsk-30000":
+        iq, rate = pulses.fsk(rng, 25)
+    else:
+        iq, rate = generated(mode)
+    write_scene(tmp_path / "recordings", "test", iq.astype("c8"), 440000000, rate)
+    db = tmp_path / "store.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    for _ in range(2):
+        assert cli.main(args) == 0
+        with closing(sqlite3.connect(db)) as conn:
+            checked = conn.execute(
+                "SELECT count(*) FROM messages WHERE protocol=? AND passed=1", (mode,)
+            ).fetchone()[0]
+            observed = conn.execute(
+                "SELECT count(*) FROM observations WHERE protocol=?", (mode,)
+            ).fetchone()[0]
+            if mode == "cc-50000":
+                assert checked > 0 and observed == 0
+            else:
+                assert checked == 0 and observed > 0
+                assert conn.execute("SELECT count(*) FROM messages").fetchone() == (0,)
