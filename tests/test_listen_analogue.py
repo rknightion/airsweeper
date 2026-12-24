@@ -1,0 +1,118 @@
+"""Offline analogue export from invented, frequency-shifted transmissions."""
+
+import json
+import os
+import sqlite3
+import sys
+import wave
+from contextlib import closing
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper import cli
+from airsweeper.listen.analogue import intervals, render
+from airsweeper.synth import analogue, broadcast, fourfsk
+from airsweeper.synth.scene import mix, write_scene
+
+
+def _calls(folder, x, mode):
+    for span in intervals(x, mode):
+        calls, fields = render(folder, span, x)
+        for call in calls:
+            with wave.open(str(call.wav)) as wav:
+                assert wav.getframerate() == (48000 if mode == "broadcast-fm" else 8000)
+                assert wav.getnframes() > 750
+            yield fields
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "airband-am",
+        "military-am",
+        "nfm",
+        "marine-fm",
+        "amateur-fm",
+        "business-fm",
+        "repeater-fm",
+        "usb",
+        "lsb",
+        "broadcast-fm",
+    ],
+)
+def test_analogue_call_and_squelch(tmp_path, mode):
+    rng = np.random.default_rng(2)
+    rate = 48000
+    if mode == "broadcast-fm":
+        x = broadcast.stereo_fm(rng, 2)[::2]
+        rate = 240000
+    elif mode.endswith("-am"):
+        x = analogue.am(rng, 2)
+    elif mode in ("usb", "lsb"):
+        x = analogue.ssb(rng, 2)
+        if (np.angle(np.vdot(x[:-1], x[1:])) < 0) != (mode == "lsb"):
+            x = x.conj()
+    else:
+        x = analogue.nfm(rng, 2, "dcs")
+    noise = mix([], 0, rate, 2, rng, noise_rms=0.1)
+    shift = np.exp(2j * np.pi * 110 * np.arange(x.size) / rate).astype(np.complex64)
+    [row] = _calls(tmp_path, x * shift + noise, mode)
+    assert row["snr_db"] > 4
+    if mode.endswith("-fm") and rate == 48000:
+        assert row["dcs_code"] == "023"
+    assert not list(_calls(tmp_path, noise, mode))
+    assert not list(_calls(tmp_path, noise + shift, mode))
+
+
+def test_no_digital_or_adjacent_fm(tmp_path):
+    rng = np.random.default_rng(3)
+    x = analogue.nfm(rng, 2)
+    adjacent = x * np.exp(2j * np.pi * 17000 * np.arange(x.size) / 48000)
+    noise = mix([], 0, 48000, 2, rng, noise_rms=0.1)
+    for other in (adjacent, fourfsk.make_dmr_base(rng, 2)):
+        assert not list(_calls(tmp_path, noise + other, "nfm"))
+
+
+def test_analogue_cli(tmp_path, monkeypatch):
+    rng = np.random.default_rng(4)
+    x = analogue.nfm(rng, 2, "ctcss")
+    noise = mix([], 0, 48000, 2.85, rng, noise_rms=0.05)
+    noise[: x.size] += x
+    noise[-12000:] += analogue.nfm(np.random.default_rng(1), 0.25, "none")
+    write_scene(tmp_path / "recordings", "test", noise, 440000000, 48000)
+    tool = tmp_path / "ffmpeg"
+    tool.write_text(
+        f"#!{sys.executable}\nimport sys,pathlib\npathlib.Path(sys.argv[-1]).write_bytes(b'encoded')"
+    )
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    out = tmp_path / "saved"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--data",
+        str(tmp_path),
+        "--mode",
+        "short-fm",
+        "--database",
+        str(db),
+        "--out",
+        str(out),
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute(
+            "select seconds,mp3,fields from calls where status='audio' order by utc"
+        ).fetchall()
+    assert len(rows) == 2
+    assert {Path(row[1]) for row in rows} == set(out.glob("*.mp3"))
+    first, last = [json.loads(row[2]) for row in rows]
+    assert first["ctcss_hz"] == 67
+    assert first["sample_offset"] == 0
+    assert first["snr_db"] > 5 and first["level_db"] == first["dbfs"]
+    assert 2.48 < last["sample_offset"] / 48000 < 2.56
+    assert 0.29 < rows[-1][0] < 0.37
+    assert not list(out.rglob("*.wav"))

@@ -1,5 +1,5 @@
 ---
-description: Export clear digital voice calls and checked positions from recordings you may use.
+description: Export analogue and clear digital voice calls and checked positions from recordings you may use.
 kind: guide
 reader: operator
 ---
@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper on the computer holding the recordings. Install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
+Install airsweeper on the computer holding the recordings. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
 
 Give the centre frequency in MHz. To include extra recordings, repeat `--in` with a folder, a metadata file or its data file. For example, with invented frequencies and dates, run
 
@@ -19,6 +19,33 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 ```
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
+
+## Save analogue transmissions
+
+Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.
+These modes require FFmpeg alone. To keep each file and its measurements in a
+private database, add `--database calls/listen.db`.
+
+| Mode | Channel width | De-emphasis |
+| --- | --- | --- |
+| `airband-am` | 8 kHz | none |
+| `am`, `military-am` | 10 kHz | none |
+| `nfm`, `business-fm`, `short-fm` | 12.5 kHz | 300 µs |
+| `amateur-fm`, `repeater-fm` | 15 kHz | 300 µs |
+| `marine-fm` | 18 kHz | 300 µs |
+| `usb`, `lsb` | 3 kHz on the chosen side of the supplied carrier | none |
+| `broadcast-fm` | 200 kHz, mono | 50 µs |
+
+Give the suppressed carrier frequency for sideband speech. Broadcast FM needs at
+least 200,000 input samples a second. Squelch tests 20 ms blocks and keeps up to
+80 ms either side of each transmission. A transmission must span at least 100 ms.
+The reader filters and levels each file and rejects unmodulated carriers. It checks
+longer narrow channels for speech. Weak calls and short access tones can be missed.
+
+The call fields include the file start, carrier onset, duration, input level in
+dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
+audio. This estimates signal to noise after demodulation and before de-emphasis,
+using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
 
 ## Reuse the decoder on Linux
 

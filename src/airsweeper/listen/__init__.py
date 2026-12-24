@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from airsweeper import listen_store
+from airsweeper.listen import analogue
 from airsweeper.listen.bank import IQ, RATE, extract, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
@@ -48,6 +49,15 @@ FIELDS = (
     "frequency_hz",
     "dbfs",
     "code",
+    "ctcss_hz",
+    "dcs_code",
+    "measurements",
+    "snr_db",
+    "decoder",
+    "decoder_version",
+    "sample_offset",
+    "width_hz",
+    "level_db",
 )
 MODES = {"ysf": "fusion", "p25-1": "p25", "p25-2": "p25p2", "x2-tdma": "x2"}
 
@@ -241,7 +251,7 @@ def decode_channel(
     upgrade: bool = False,
     database: bool = True,
 ) -> Batch:
-    """Opt in to private content for one contiguous 48 kHz channel.
+    """Opt in to private content for one contiguous channel (240 kHz broadcast FM, otherwise 48 kHz).
 
     Sample zero is cut.start. The source file is never reopened. Give each job a
     private staging directory. Publish the audio basenames in calls before saving
@@ -250,9 +260,13 @@ def decode_channel(
     Database output uses stable names, loose reports use descriptive names.
     """
     if iq.ndim != 1 or iq.dtype != np.complex64:
-        raise ValueError("expected one complex64 channel at 48000 samples a second")
+        raise ValueError("expected one complex64 channel")
     mode = _canonical(mode)
-    if mode not in FLAGS and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk"):
+    if (
+        mode not in analogue.PROFILES
+        and mode not in FLAGS
+        and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk")
+    ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
         raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
@@ -300,7 +314,10 @@ def decode_channel(
     if mode == "aprs":
         return batch
     decoder = decoder or Dsd()
-    for tx in transmissions(iq, mode):
+    fs = analogue.rate(mode)
+    analogue_mode = mode in analogue.PROFILES
+    reader = analogue.intervals if analogue_mode else transmissions
+    for tx in reader(iq, mode):
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue
@@ -308,7 +325,12 @@ def decode_channel(
         try:
             with tempfile.TemporaryDirectory(dir=work) as name:
                 folder = Path(name)
-                decoded, fixes = decode(decoder, folder, tx, iq)
+                details = {}
+                if analogue_mode:
+                    decoded, details = analogue.render(folder, tx, iq)
+                    fixes = []
+                else:
+                    decoded, fixes = decode(decoder, folder, tx, iq)
                 if (
                     tx.mode == "dmr"
                     and not tx.encrypted
@@ -325,7 +347,7 @@ def decode_channel(
                 if data_only:
                     continue
                 for call in decoded:
-                    when = start_utc + timedelta(seconds=call.sample / RATE)
+                    when = start_utc + timedelta(seconds=call.sample / fs)
                     file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
                     if file:
                         target = work / file
@@ -356,14 +378,18 @@ def decode_channel(
                         (folder / file).chmod(0o600)
                         (folder / file).rename(target)
                         file = target.name
-                    signal = iq[
-                        call.sample : min(tx.stop, call.sample + round(call.seconds * RATE))
-                    ]
+                    signal = iq[call.sample : min(tx.stop, call.sample + round(call.seconds * fs))]
                     power = float(np.mean(np.abs(signal) ** 2)) if signal.size else 0
+                    if analogue_mode:
+                        details.update(
+                            level_db=round(10 * np.log10(max(power, 1e-15)), 2),
+                            sample_offset=cut.first + round(call.sample * cut.rate / fs),
+                        )
                     calls.append(
                         {
+                            **details,
                             "utc": when.isoformat(),
-                            "onset_utc": (start_utc + timedelta(seconds=tx.onset / RATE))
+                            "onset_utc": (start_utc + timedelta(seconds=tx.onset / fs))
                             .isoformat(timespec="microseconds")
                             .replace("+00:00", "Z"),
                             "seconds": call.seconds,
@@ -405,8 +431,8 @@ def decode_channel(
             batch.retry.append(tx.first)
             calls.append(
                 {
-                    "utc": (start_utc + timedelta(seconds=tx.onset / RATE)).isoformat(),
-                    "seconds": (tx.stop - tx.onset) / RATE,
+                    "utc": (start_utc + timedelta(seconds=tx.onset / fs)).isoformat(),
+                    "seconds": (tx.stop - tx.onset) / fs,
                     "frequency_hz": hz,
                     "mhz": f"{hz / 1e6:.6f}",
                     "mode": MODES.get(tx.mode, tx.mode),
@@ -511,7 +537,11 @@ def listen(
         ExitStack() as stack,
     ):
         if mode not in ("aprs", "mpt", "telemetry-4fsk"):
-            for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
+            for program in (
+                ("dsd-fme", "ffmpeg")
+                if decoder is None and mode not in analogue.PROFILES
+                else ("ffmpeg",)
+            ):
                 if not shutil.which(program):
                     raise ValueError(f"{program} is required for digital voice export")
         store = None
@@ -600,7 +630,12 @@ def listen(
                     for key in faults.values():
                         fault(key)
                     continue
-                files = extract(cut, pending, work, max(1, workers - 1))
+                if mode == "broadcast-fm":
+                    if cut.rate < 200000:
+                        raise ValueError("broadcast FM needs at least 200000 samples a second")
+                    files = extract(cut, pending, work, max(1, workers - 1), analogue.rate(mode))
+                else:
+                    files = extract(cut, pending, work, max(1, workers - 1))
             except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
                 # An output or scratch failure is fatal for the whole export.
                 if isinstance(error, OSError) and (
