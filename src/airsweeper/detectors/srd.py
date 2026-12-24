@@ -425,7 +425,7 @@ def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
         for byte in frame:
             total ^= byte
         good = total == 0
-    return _Frame("zwave", mode, good), frame
+    return _Frame("zwave", mode, good, wire=frame if good else b""), frame
 
 
 def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
@@ -592,6 +592,7 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
                 "ramses2",
                 "sum-one" if total else "sum-zero",
                 True,
+                wire=data,
                 message=RAMSES_MESSAGES[data[0] >> 4 & 3],
                 size=len(data),
             )

@@ -41,6 +41,9 @@ def bursts(iq, rate, mode):
 
 def frames(iq, rate, mode):
     for burst in bursts(iq, rate, mode):
+        if mode == "zwave" and (retry := srd._r2_retry(burst, rate)):
+            yield burst.start_s, retry, float(srd.R2.baud)
+            continue
         seen = set()
         for spec in srd.MODES:
             if spec.type != mode or burst.track.size < 70 * rate / spec.baud:
