@@ -11,7 +11,7 @@ from scipy.signal import resample_poly
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
-VERSION = 2
+VERSION = 3
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 
@@ -262,6 +262,54 @@ def telemetry(raw, profile):
     return None, {"type": "sat-telemetry", "certainty": "measured", "octets": len(raw)}
 
 
+def checked_run(path):
+    """CCSDS 131.0-B conventional basis, four interleaved RS(255,223) words."""
+    import numpy as np
+
+    from airsweeper.detectors.reed_solomon import ReedSolomon
+
+    field = ReedSolomon(0x187, 0)
+    powers = np.asarray([*field.exp[:255], 0], dtype=np.uint8)
+    logs = np.asarray(field.log)
+    roots = 11 * np.arange(112, 144)[:, None, None] * np.arange(254, -1, -1)[None, :, None]
+    indices = (roots + logs) % 255
+    indices[:, :, 0] = 255
+    lookup = powers[indices]
+    positions = np.arange(255)
+    best = run = 0
+    with path.open("rb") as stream:
+        while frame := stream.read(1024):
+            if (
+                len(frame) != 1024
+                or not frame.startswith(bytes.fromhex("1acffc1d"))
+                or not any(frame[4:896])
+            ):
+                run = 0
+                continue
+            words = np.frombuffer(frame, dtype=np.uint8, offset=4).reshape(255, 4).T
+            syndromes = np.bitwise_xor.reduce(lookup[:, positions, words], axis=-1)
+            run = 0 if syndromes.any() else run + 1
+            best = max(best, run)
+    return best
+
+
+def image_size(image):
+    from PIL import Image
+
+    try:
+        with image.open("rb") as stream:
+            stream.seek(-12, os.SEEK_END)
+            if stream.read() != bytes.fromhex("0000000049454e44ae426082"):
+                return None
+        with Image.open(image, formats=("PNG",)) as picture:
+            picture.verify()
+        with Image.open(image, formats=("PNG",)) as picture:
+            picture.load()
+            return picture.size
+    except OSError, ValueError, SyntaxError, Image.DecompressionBombError:
+        return None
+
+
 def pictures(work, source, mode, params, duration):
     """Require a run of transfer frames and an actual image from the same private job."""
     import hashlib
@@ -278,48 +326,47 @@ def pictures(work, source, mode, params, duration):
     if not folder or not Path(folder).is_dir() or Path(folder).stat().st_mode & 0o077:
         raise ReaderError("set SATDUMP_PICTURES to a private output directory")
     _run(["satdump", "pipeline", pipeline, "baseband", str(source), str(work), *params], work)
-    for path in work.glob("*.cadu"):
-        consecutive = 0
-        count = 0
-        with path.open("rb") as stream:
-            while frame := stream.read(1024):
-                if len(frame) == 1024 and frame.startswith(bytes.fromhex("1acffc1d")):
-                    consecutive += 1
-                    count = max(count, consecutive)
-                else:
-                    consecutive = 0
-        if count < 3:
+    count = max(
+        (checked_run(path) for path in work.glob("*.cadu") if not path.is_symlink()), default=0
+    )
+    for image in work.rglob("*.png"):
+        if image.is_symlink() or not image.is_file():
             continue
-        for image in work.rglob("*.png"):
-            if image.is_symlink() or not image.is_file():
-                continue
-            with image.open("rb") as stream:
-                head = stream.read(24)
-                if (
-                    len(head) < 24
-                    or not head.startswith(b"\x89PNG\r\n\x1a\n")
-                    or head[12:16] != b"IHDR"
-                ):
-                    continue
-                stream.seek(0)
-                name = hashlib.file_digest(stream, "sha256").hexdigest() + ".png"
-            with TemporaryDirectory(dir=folder) as staging:
-                copy = Path(staging) / name
-                shutil.copyfile(image, copy)
-                copy.chmod(0o600)
-                copy.replace(Path(folder) / name)
+        size = image_size(image)
+        if not size:
+            continue
+        if count < 3:
             yield (
                 0.0,
-                "SatDump CADU sync run",
+                None,
                 {
                     "type": mode,
                     "variant": pipeline,
-                    "image": name,
+                    "certainty": "measured",
                     "frames_in_run": count,
-                    "width": int.from_bytes(head[16:20], "big"),
-                    "height": int.from_bytes(head[20:24], "big"),
                     "timing": "window",
                     "time_window_s": duration,
                 },
             )
-        return
+            return
+        with image.open("rb") as stream:
+            name = hashlib.file_digest(stream, "sha256").hexdigest() + ".png"
+        with TemporaryDirectory(dir=folder) as staging:
+            copy = Path(staging) / name
+            shutil.copyfile(image, copy)
+            copy.chmod(0o600)
+            copy.replace(Path(folder) / name)
+        yield (
+            0.0,
+            "CCSDS Reed-Solomon (255,223)",
+            {
+                "type": mode,
+                "variant": pipeline,
+                "image": name,
+                "frames_in_run": count,
+                "width": size[0],
+                "height": size[1],
+                "timing": "window",
+                "time_window_s": duration,
+            },
+        )

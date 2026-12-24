@@ -21,7 +21,7 @@ Every release has the file `debian-sources.tar` attached: the Debian source pack
 
 ## Python packages in the image
 
-NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
+NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), Pillow (MIT-CMU), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
 
 ## Optional noise reduction
 

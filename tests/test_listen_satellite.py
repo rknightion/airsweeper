@@ -208,16 +208,30 @@ def test_satdump_requires_frames_for_images(tmp_path, monkeypatch):
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     )
 
+    data = np.random.default_rng(11).integers(0, 256, (12, 223))
+    words = np.concatenate([data, sat.reed_solomon(data)], axis=1).astype("u1")
+    marker = bytes.fromhex("1acffc1d")
+    valid = b"".join(marker + frame.T.tobytes() for frame in words.reshape(3, 4, 255))
+    png = image
+
     def external(args, work):
-        (work / "scene.png").write_bytes(image)
-        (work / "test.cadu").write_bytes((bytes.fromhex("1acffc1d") + bytes(1020)) * count)
+        (work / "scene.png").write_bytes(png)
+        (work / "test.cadu").write_bytes(frames)
 
     monkeypatch.setattr(listen_space, "_run", external)
-    count = 2
-    assert not list(listen_space.read(np.zeros(100), 1000000, "lrpt"))
-    assert not list(folder.iterdir())
-    count = 3
+    for sample in ((marker + bytes(1020)) * 3, valid[:2048], valid[:-1] + bytes([valid[-1] ^ 1])):
+        frames = sample
+        (observation,) = listen_space.read(np.zeros(100), 1000000, "lrpt")
+        assert not observation[1] and observation[2]["certainty"] == "measured"
+        assert not list(folder.iterdir())
+    frames = valid
+    for damaged in (image[:24], image[:-12], image[:41] + bytes([image[41] ^ 1]) + image[42:]):
+        png = damaged
+        assert not list(listen_space.read(np.zeros(100), 1000000, "lrpt"))
+        assert not list(folder.iterdir())
+    png = image
     (row,) = receive(tmp_path, np.zeros(100), "lrpt", 1000000, 137100000).messages
+    assert "Reed-Solomon" in row["check"]
     assert (folder / row["decoded"]["image"]).read_bytes() == image
 
 
