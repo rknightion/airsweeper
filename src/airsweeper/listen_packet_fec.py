@@ -4,7 +4,7 @@ from airsweeper.detectors import hdlc, packet
 from airsweeper.listen_packet import blocks, distinct
 
 NAME = "packet-fec"
-VERSION = 1
+VERSION = 2
 MODES = ("il2p", "fx25")
 
 
@@ -16,14 +16,12 @@ def _paths(hz, rate):
         step = rate / speed
         if step < 2 or hz.size < 144 * step:
             continue
-        values = hdlc.smooth(hz, step * 0.8)
+        values = hdlc.direct(hz, step)
         for bits in hdlc.slices(values, [(0, hz.size)], step):
             yield bits, speed, True
         if speed == 1200:
-            tones = hdlc.tones(hz, rate, 1200, 2200, 1200)
-            if tones is not None:
-                for bits in hdlc.slices(tones, [(0, hz.size)], step):
-                    yield bits, speed, False
+            for bits in hdlc.afsk(hz, rate, speed, [(0, hz.size)]):
+                yield bits, speed, False
 
 
 def read(iq, rate, mode):
