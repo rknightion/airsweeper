@@ -10,7 +10,7 @@ import pytest
 from airsweeper.channel import Channel
 from airsweeper.detectors import paging as module
 from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.model import Candidate, Certainty, Evidence, Span
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.scene import Placement
@@ -158,3 +158,25 @@ def test_a_partial_batch_needs_consecutive_checked_words(scattered: bool, pager:
     channel = Channel(candidate, 48_000, iq, spans, 0.0001)
     hits = list(detector.examine(channel, Context(0, 48_000, seconds)))
     assert [hit.facts["checked_words"] for hit in hits] == ([] if scattered else [expected])
+
+
+@pytest.mark.parametrize("pager", ["pocsag", "flex", "ermes"])
+def test_a_louder_interval_does_not_mute_continuous_paging(pager: str) -> None:
+    from airsweeper.synth.scene import mix
+
+    rate, seconds = 50_000, 5
+    samples = mix(
+        [Placement(generators()[pager], -850, 25)], 0, rate, seconds, np.random.default_rng(42)
+    )
+    spans = (Span(0, seconds),)
+    candidate = Candidate(0, -7500, 7500, 0, 20, -30, 1, spans)
+    detector = next(d for d in module.DETECTORS if d.name == pager)
+
+    def read(iq: IQ) -> Evidence:
+        channel = Channel(candidate, rate, iq, spans, 0.0001)
+        (hit,) = detector.examine(channel, Context(0, rate, seconds))
+        return hit
+
+    expected = read(samples)
+    samples[rate : rate + rate // 4] *= 5
+    assert read(samples).facts == expected.facts
