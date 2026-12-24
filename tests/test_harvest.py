@@ -731,7 +731,8 @@ def test_checked_frame_in_two_cuts() -> None:
     assert [row["sample_offset"] for _, row in result.output] == [1001, 1001, 2900]
 
 
-def test_registered_packet_version() -> None:
+def test_registered_packet_version(monkeypatch) -> None:
+    import sys
     from types import ModuleType
     from unittest.mock import patch
 
@@ -740,10 +741,10 @@ def test_registered_packet_version() -> None:
 
     module = ModuleType("airsweeper.listen_mpt")
     vars(module)["VERSION"] = 3
-    with (
-        patch.dict("sys.modules", {"airsweeper.listen_mpt": module, "airsweeper.example": module}),
-        patch.dict(MODULES, {"dmr": "example"}),
-    ):
+    # Keep detectors imported by parse() available to the cached registry.
+    monkeypatch.setitem(sys.modules, "airsweeper.listen_mpt", module)
+    monkeypatch.setitem(sys.modules, "airsweeper.example", module)
+    with patch.dict(MODULES, {"dmr": "example"}):
         assert parse([f"{ACTIVE}:15000:mpt"])[0].version == 3
         assert parse([f"{ACTIVE}:15000:packet-dmr"])[0].version == 3
 
@@ -1137,7 +1138,8 @@ def test_changed_original_is_not_accepted(tmp_path: Path) -> None:
         ).fetchall() == [(paths[1],)]
 
 
-def test_standalone_packet_modules() -> None:
+def test_standalone_packet_modules(monkeypatch) -> None:
+    import sys
     from types import ModuleType
     from unittest.mock import patch
 
@@ -1145,10 +1147,8 @@ def test_standalone_packet_modules() -> None:
 
     stub = ModuleType("airsweeper.listen_pulses")
     vars(stub)["MODES"] = ("repeated-ppm",)
-    with (
-        patch.dict("sys.modules", {stub.__name__: stub}),
-        patch.object(decode.listen_fields, "PACKET_READERS", {}, create=True),
-    ):
+    monkeypatch.setitem(sys.modules, stub.__name__, stub)
+    with patch.object(decode.listen_fields, "PACKET_READERS", {}, create=True):
         assert decode.packet_modules()["repeated-ppm"] == "listen_pulses"
 
 
