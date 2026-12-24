@@ -27,6 +27,15 @@ from airsweeper.listen_parakeet import Parakeet
 from airsweeper.listen_speakers import Speakers
 
 VERSION = "1"
+MAX_ATTEMPTS = 3
+
+
+class EmptyAudio(ValueError):
+    """The decoder produced no PCM samples."""
+
+
+class RequestFailure(HTTPException):
+    """Only a numeric HTTP status, never the server's response body."""
 
 
 @dataclass(frozen=True)
@@ -76,7 +85,21 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
         )
         response = client.getresponse()
         if response.status != 200:
-            raise ValueError
+            if response.status in (401, 403, 404, 405) or 300 <= response.status < 400:
+                raise RuntimeError("speech service configuration")
+            try:
+                error = json.loads(response.read(65536))
+            except ValueError:
+                error = None
+            if isinstance(error, dict) and isinstance(error.get("error"), dict):
+                detail = error["error"]
+                if detail.get("param") == "model" or detail.get("code") in (
+                    "model_not_found",
+                    "invalid_model",
+                    "model_not_loaded",
+                ):
+                    raise RuntimeError("speech model unavailable")
+            raise RequestFailure(response.status)
         return json.loads(response.read())
     finally:
         client.close()
@@ -108,7 +131,7 @@ def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
         timeout=60,
     ).stdout
     if not raw:
-        raise ValueError
+        raise EmptyAudio
     return np.frombuffer(raw, "<i2").astype(float) / 32768
 
 
@@ -221,6 +244,15 @@ CREATE TABLE IF NOT EXISTS call_transcripts(
  model TEXT NOT NULL, version TEXT NOT NULL, verifier TEXT NOT NULL, verifier_version TEXT NOT NULL,
  status TEXT NOT NULL, text TEXT, language TEXT, segments TEXT NOT NULL, trust REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS transcript_failures(
+ call INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+ run INTEGER NOT NULL REFERENCES runs(id), profile TEXT NOT NULL,
+ attempts INTEGER NOT NULL, reason TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_transcript_failure AFTER UPDATE ON calls
+WHEN OLD.mp3 IS NOT NEW.mp3 OR OLD.encrypted<>NEW.encrypted OR OLD.seconds IS NOT NEW.seconds
+ OR OLD.event_key<>NEW.event_key OR OLD.run<>NEW.run OR OLD.status IS NOT NEW.status
+BEGIN DELETE FROM transcript_failures WHERE call=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS invalidate_transcript AFTER UPDATE ON calls
 WHEN OLD.mp3 IS NOT NEW.mp3 OR OLD.encrypted<>NEW.encrypted OR OLD.seconds IS NOT NEW.seconds
  OR OLD.event_key<>NEW.event_key OR OLD.run<>NEW.run OR OLD.status IS NOT NEW.status
@@ -246,6 +278,27 @@ def _gpu(lock):
         yield
 
 
+def _read_one(row, config):
+    try:
+        mp3 = Path(row["mp3"]).read_bytes()
+    except FileNotFoundError:
+        return "missing_audio"
+    try:
+        return _read(mp3, config)
+    except TimeoutError, subprocess.TimeoutExpired:
+        return "timeout"
+    except subprocess.CalledProcessError, EmptyAudio:
+        return "invalid_audio"
+    except RequestFailure as exc:
+        return f"http_{exc.args[0]}"
+    except HTTPException, ConnectionResetError, BrokenPipeError:
+        return "http_error"
+    except ValueError, TypeError, KeyError, OverflowError:
+        if not isinstance(config, Settings):
+            raise
+        return "invalid_response"
+
+
 def _process(
     db: sqlite3.Connection,
     run: int,
@@ -257,39 +310,65 @@ def _process(
     db.executescript(_SCHEMA)
     reader = f"{VERSION}-cohere-{config.minimum}" if isinstance(config, Cohere) else VERSION
     version = (reader, config.model, config.version, config.verifier, config.verifier_version)
+    profile = json.dumps(version)
     last = 0 if call is None else call - 1
     while True:
         rows = db.execute(
             """SELECT c.id,c.event_key,c.run,c.mp3 FROM calls c
             LEFT JOIN call_transcripts t ON t.call=c.id
+            LEFT JOIN transcript_failures f ON f.call=c.id
             WHERE c.id>? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL AND c.encrypted=0
-            AND c.status IS NOT 'failed' AND (t.call IS NULL OR
+            AND c.status IS NOT 'failed' AND (t.run IS NULL OR t.run<=?)
+            AND (f.run IS NULL OR (f.run<=? AND (f.profile<>? OR f.attempts<? OR ? IS NOT NULL)))
+            AND (t.call IS NULL OR
             (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))
             ORDER BY c.id LIMIT ?""",
-            (last, call, call, *version, config.batch_size if isinstance(config, Cohere) else 1),
+            (
+                last,
+                call,
+                call,
+                run,
+                run,
+                profile,
+                MAX_ATTEMPTS,
+                call,
+                *version,
+                config.batch_size if isinstance(config, Cohere) else 1,
+            ),
         ).fetchall()
         if not rows:
             return
         last = rows[-1]["id"]
         try:
             if isinstance(config, Cohere):
-                for row, result in config.read(rows, lock, counts):
+                for row, result in config.read(rows, lock):
                     _save(db, run, version, row, result, counts)
             else:
                 row = rows[0]
                 with _gpu(lock):
-                    result = _read(Path(row["mp3"]).read_bytes(), config)
+                    result = _read_one(row, config)
                 _save(db, run, version, row, result, counts)
         except BlockingIOError:
             counts["deferred"] += 1
             return
-        except FileNotFoundError, subprocess.CalledProcessError:
-            counts["failed"] += 1
 
 
 def _save(db, run, version, row, result, counts):
     # No write lock during inference. Discard the result if harvest replaced the call.
     with db:
+        if isinstance(result, str):
+            failed = db.execute(
+                """INSERT INTO transcript_failures(call,run,profile,attempts,reason)
+                SELECT id,?,?,1,? FROM calls
+                WHERE id=? AND event_key=? AND run=? AND mp3=? AND encrypted=0
+                AND NOT EXISTS (SELECT 1 FROM call_transcripts WHERE call=calls.id AND run>=?)
+                ON CONFLICT(call) DO UPDATE SET run=excluded.run,profile=excluded.profile,
+                reason=excluded.reason,attempts=CASE WHEN profile=excluded.profile THEN attempts+1 ELSE 1 END
+                WHERE excluded.run>=transcript_failures.run""",
+                (run, json.dumps(version), result, *row, run),
+            )
+            counts["failed" if failed.rowcount else "superseded"] += 1
+            return
         saved = db.execute(
             """INSERT INTO call_transcripts
            SELECT id,?,?,?,?,?,?,?,?,?,?,? FROM calls
@@ -301,6 +380,8 @@ def _save(db, run, version, row, result, counts):
            WHERE excluded.run>call_transcripts.run""",
             (run, *version, *result, *row),
         )
+        if saved.rowcount:
+            db.execute("DELETE FROM transcript_failures WHERE call=? AND run<=?", (row["id"], run))
         counts[result[0] if saved.rowcount else "superseded"] += 1
 
 

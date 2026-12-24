@@ -96,13 +96,17 @@ class Cohere:
             return "speech_not_understood", None, None, "[]", 0.0
         return "transcribed", text, "en", json.dumps([segment]), trust
 
-    def read(self, rows, lock, counts):
+    def read(self, rows, lock):
         from airsweeper.listen_transcribe import _gpu, _heard, _pcm
 
         pending = []
         for row in rows:
             try:
                 mp3 = Path(row["mp3"]).read_bytes()
+            except FileNotFoundError:
+                yield row, "missing_audio"
+                continue
+            try:
                 audio = _pcm(mp3)
                 if not _heard(audio):
                     yield row, ("no_speech", None, None, "[]", 0.0)
@@ -110,8 +114,10 @@ class Cohere:
                     yield row, ("speech_not_understood", None, None, "[]", 0.0)
                 else:
                     pending.append((row, audio, _pcm(mp3, 16000).astype(np.float32)))
-            except FileNotFoundError, subprocess.CalledProcessError:
-                counts["failed"] += 1
+            except subprocess.CalledProcessError, ValueError:
+                yield row, "invalid_audio"
+            except subprocess.TimeoutExpired:
+                yield row, "timeout"
         if not pending:
             return
         samples = [x for _, _, x in pending]
@@ -119,9 +125,17 @@ class Cohere:
         try:
             with _gpu(lock):
                 results = self.decode(samples + repeats)
-        except subprocess.CalledProcessError:
-            counts["failed"] += len(pending)
+        except subprocess.TimeoutExpired:
+            for row, _, _ in pending:
+                yield row, "timeout"
+            return
+        except ValueError, TypeError:
+            for row, _, _ in pending:
+                yield row, "invalid_response"
             return
         for i, (row, audio, x) in enumerate(pending):
             verifier = self.second._decode(x).text.strip()
-            yield row, self.decide(audio, results[i], results[i + len(samples)], verifier)
+            try:
+                yield row, self.decide(audio, results[i], results[i + len(samples)], verifier)
+            except ValueError, KeyError, TypeError, OverflowError:
+                yield row, "invalid_response"

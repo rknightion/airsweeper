@@ -139,6 +139,13 @@ job do not read this view. A `no_speech` or `speech_not_understood` row has no t
 These results count as complete too. Each call commits separately. Rerun after an error to
 resume. Changing either model version replaces each result on success.
 
+The queue tries each failed call once per pass, up to three automatic attempts for the
+same recording and model settings. The local `transcript_failures` table records the count
+and a reason without any response body. A failed call does not block later calls. Use
+`--call` to retry it explicitly after a repair. New audio or a model version change
+allows fresh attempts. Success clears the failure. Missing models and configuration
+errors stop the command. An older watcher skips calls handled by a newer run.
+
 ### Continuous transcription
 
 Use the user unit in `deploy/airsweeper-transcribe.service` with the paths of your private
