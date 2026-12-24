@@ -59,3 +59,32 @@ def test_narrow(tmp_path, mode, gen, reader, count):
                     f["status"] == 42 and f["source"] == 21 and f["destination"] == 23
                     for f in fields
                 )
+
+
+@pytest.mark.parametrize("idas", [True, False])
+def test_slow_signalling(idas):
+    iq = tx.slow(idas=idas)
+    rows = [f for _, f in nxdn.frames(receive(iq))]
+    if idas:
+        assert len(rows) == 4
+        assert all(f["message"] == "site" and f["site_code"] == 5 for f in rows)
+    else:
+        (row,) = rows
+        assert row["variant"] == "sacch" and row["ran"] == 7 and row["status"] == 42
+    assert not list(nxdn.frames(receive(tx.slow(idas=idas, damage=True))))
+    assert not list(nxdn.frames(receive(np.random.default_rng(9).permutation(iq))))
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_packet(short):
+    def decode(**kwargs):
+        return [f for _, f in nxdn.frames(receive(tx.packet(short=short, **kwargs)))]
+
+    header, packet = decode()
+    assert packet["type"] == "data-packet"
+    assert bytes.fromhex(packet["data_hex"]) == b"123456789" * (1 if short else 3)
+    assert packet["frame_hex"].startswith(header["frame_hex"])
+    assert decode(damage=True) == [header]
+    assert decode(reorder=True) == [header]
+    (protected,) = decode(cipher=1)
+    assert protected["encrypted"] and "data_hex" not in protected

@@ -296,7 +296,7 @@ class Dsd:
                 )
             )
         for pair, event_slot, label in sorted(encrypted):
-            # DSD events have no recording time. A repeated DMR pair
+            # DSD events have no recording time. A repeated pair
             # cannot tell us which WAV the event belongs to.
             indices = wave_indices[pair]
             if tx.mode == "dmr":
@@ -306,11 +306,9 @@ class Dsd:
                     if (not event_slot or calls[i].slot == event_slot)
                     and (not label or calls[i].code == label)
                 ]
-            if indices and (
-                tx.mode != "dmr" or (len(indices) == 1 and all(v not in ("", "0") for v in pair))
-            ):
-                for i in indices:
-                    calls[i] = replace(calls[i], wav=None, encrypted=True)
+            if len(indices) == 1 and all(v not in ("", "0") for v in pair):
+                i = indices[0]
+                calls[i] = replace(calls[i], wav=None, encrypted=True)
                 continue
             calls.append(
                 Call(
@@ -324,5 +322,9 @@ class Dsd:
                     basis="range" if tx.mode == "dmr" else "onset",
                 )
             )
-        fixes = [] if encrypted or tx.encrypted else list(dict.fromkeys(checked(tx.mode, log)))
+        fixes = (
+            []
+            if tx.encrypted or (tx.mode == "dmr" and encrypted)
+            else list(dict.fromkeys(checked(tx.mode, log)))
+        )
         return calls, fixes

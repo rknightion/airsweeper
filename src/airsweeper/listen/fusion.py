@@ -109,10 +109,73 @@ def _frame(header: bytes, levels: np.ndarray | None) -> dict:
     return fields
 
 
+class _Data:
+    """Collect checked Data FR channels in frame order (table 4-5)."""
+
+    def __init__(self):
+        self.parts = bytearray()
+        self.control = b""
+        self.previous = None
+        self.names = []
+
+    def accept(self, fields: dict, adjacent: bool) -> None:
+        bn, bt, fn, ft = (fields[k] for k in ("bn", "bt", "fn", "ft"))
+        previous, self.previous = self.previous, None
+        if (
+            fields["fi"] != 1
+            or fields["dt"] != 1
+            or fields["cs"] != 2
+            or bn > bt
+            or fn > ft
+            or ft < 1
+            or (bn < bt and ft != 7)
+            or "dch1_hex" not in fields
+            or "dch2_hex" not in fields
+        ):
+            return
+        first = bytes.fromhex(fields["dch1_hex"])
+        second = bytes.fromhex(fields["dch2_hex"])
+        if not bn and not fn:
+            self.parts.clear()
+            self.names = fields["parties"].copy()
+            self.control = first + second
+        else:
+            if (
+                not adjacent
+                or previous is None
+                or any(
+                    fields[k] != previous[k] for k in ("cm", "sc", "sql", "bt", "voip", "dev", "mr")
+                )
+            ):
+                return
+            if fn == 0:
+                if (
+                    previous["fn"] != 7
+                    or previous["bn"] + 1 != bn
+                    or self.control != first + second
+                ):
+                    return
+            else:
+                if previous["bn"] != bn or previous["ft"] != ft or previous["fn"] + 1 != fn:
+                    return
+                if fn == 1:
+                    if bn == 0:
+                        self.names.extend(fields["parties"])
+                    self.parts.extend(second)
+                else:
+                    self.parts.extend(first + second)
+        self.previous = fields
+        if fn == ft and bn == bt:
+            # The last DT field can include padding. Its length is application specific.
+            fields.update(data_hex=self.parts.hex(), blocks=bt + 1, parties=self.names.copy())
+            self.previous = None
+
+
 def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
     """One result per sync, requiring both channel checks or a second FICH on the grid."""
     wave = radio._RRC_4800
     last = None
+    data = _Data()
     parts = b""
     for start in range(0, len(iq), 4 * RATE):
         base = max(0, start - RATE // 4)
@@ -133,6 +196,7 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
             adjacent = last is not None and abs(sample - last[0] - 4800) < 96
             if last is not None and (last[2] or adjacent):
                 yield last[0], last[1]
+            data.accept(fields, adjacent)
             dt, fn = fields["dt"], fields["fn"]
             first = 6 if dt == 2 else 3
             if (
@@ -155,6 +219,8 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                     parts += bytes.fromhex(fields["dch1_hex"])
                 else:
                     parts = b""
+                if fn == fields["ft"] and parts:
+                    fields["data_hex"] = parts.hex()
                 if fn == fields["ft"] and (fix := _ysf(parts)):
                     fields.update(
                         latitude=fix.latitude, longitude=fix.longitude, gps_hex=parts.hex()
@@ -175,7 +241,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "ysf",
-            "decoder_version": "1",
+            "decoder_version": "2",
         }
         if "latitude" in fields:
             batch.positions.append(

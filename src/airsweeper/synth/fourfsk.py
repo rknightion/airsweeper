@@ -399,13 +399,15 @@ def make_p25_2(rng: np.random.Generator, seconds: float) -> IQ:
 # ---------------------------------------------------------------- YSF
 
 
-def fich(frame: int, *, kind: int = 1, mode: int = 2, last: int = 7) -> Bits:
+def fich(
+    frame: int, *, kind: int = 1, mode: int = 2, last: int = 7, block: int = 0, final: int = 0
+) -> Bits:
     """Frame information: a direct call, wide deviation."""
     data = np.concatenate(
         [
             bits_of(value, size)
             for value, size in (
-                (kind, 2), (2, 2), (0, 2), (0, 2), (0, 2), (frame % 8, 3), (last, 3), (0, 1),
+                (kind, 2), (2, 2), (0, 2), (block, 2), (final, 2), (frame % 8, 3), (last, 3), (0, 1),
                 (0, 1), (0, 3), (0, 1), (mode, 2), (0, 1), (0, 7),
             )
         ]

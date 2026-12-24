@@ -14,9 +14,19 @@ def _block(data: bytes, damage: bool) -> np.ndarray:
 
 
 def frame(
-    number: int, data: bytes, *, mode: int = 2, kind: int = 1, damage: bool = False
+    number: int,
+    data: bytes,
+    *,
+    mode: int = 2,
+    kind: int = 1,
+    damage: bool = False,
+    last: int = 7,
+    block: int = 0,
+    final: int = 0,
 ) -> np.ndarray:
-    header = tx.fich(number, kind=kind, mode=mode, last=1 if mode == 3 else 7)
+    header = tx.fich(
+        number, kind=kind, mode=mode, last=1 if mode == 3 else last, block=block, final=final
+    )
     body = np.zeros((5, 144), np.uint8)
     if kind != 1 or mode == 1:
         body[:, :72] = _block(data[:20], damage).reshape(5, 72)

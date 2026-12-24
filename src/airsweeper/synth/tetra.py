@@ -78,13 +78,21 @@ def _adjust(turns: NDArray[np.int64], place: int, first: int, last: int) -> None
 
 
 def _down_slot(
-    rng: np.random.Generator, block: Bits | None, info: Bits | None = None
+    rng: np.random.Generator,
+    block: Bits | None,
+    info: Bits | None = None,
+    normal: Bits | None = None,
 ) -> NDArray[np.int64]:
     edge = _bits(NORMAL_3)
     hole = np.zeros(2, np.uint8)
     if block is None:
         training = _bits(NORMAL_1 if rng.random() < 0.5 else NORMAL_2)
         middle = [random_bits(rng, 230), training, random_bits(rng, 232)]
+        if normal is not None:
+            middle[0][:216] = normal[:216]
+            middle[1] = _bits(NORMAL_1 if len(normal) == 432 else NORMAL_2)
+            if len(normal) == 432:
+                middle[2][16:] = normal[216:]
         border = 122
     else:
         middle = [_bits(FREQUENCY), block, _bits(SYNC), random_bits(rng, 246)]
@@ -97,19 +105,31 @@ def _down_slot(
     return turns
 
 
-def make_down(rng: np.random.Generator, seconds: float, *, sysinfo: bool = False) -> IQ:
+def make_down(
+    rng: np.random.Generator,
+    seconds: float,
+    *,
+    sysinfo: bool = False,
+    broadcast: Bits | None = None,
+) -> IQ:
     count = round(seconds * RATE)
     slots = count // (SLOT * SPS) + 3
     colour = int(rng.integers(1, 64))
     start = int(rng.integers(0, 60 * 18 * 4))
     turns = []
+    normal = signalling(broadcast, colour) if broadcast is not None else None
     for n in range(start, start + slots):
         slot, frame, multiframe = n % 4 + 1, n // 4 % 18 + 1, n // 72 % 60 + 1
         block = None
         if frame == 18 and (multiframe + slot) % 4 == 3:
             block = _sync_block(colour, slot - 1, frame, multiframe)
         turns.append(
-            _down_slot(rng, block, _sysinfo(colour) if sysinfo and block is not None else None)
+            _down_slot(
+                rng,
+                block,
+                _sysinfo(colour) if sysinfo and block is not None else None,
+                normal if slot == 2 else None,
+            )
         )
     phase = np.cumsum(np.concatenate(turns)) % 8
     train = np.zeros(phase.size * SPS, np.complex128)
@@ -175,6 +195,10 @@ def _sysinfo(colour: int) -> Bits:
     data[:22] = np.concatenate([bits_of(8, 4), bits_of(123, 12), bits_of(4, 4), bits_of(1, 2)])
     data[82:96] = bits_of(1234, 14)
     data[118] = 1
+    return signalling(data, colour)
+
+
+def signalling(data: Bits, colour: int) -> Bits:
     check = crc(data, 0x1021, 16, 0xFFFF) ^ 0xFFFF
     padded = np.concatenate(
         [np.zeros(4, np.uint8), data, bits_of(check, 16), np.zeros(4, np.uint8)]
@@ -184,7 +208,9 @@ def _sysinfo(colour: int) -> Bits:
         coded.append(padded[k] ^ padded[k - 1] ^ padded[k - 4])
         if k % 2 == 0:
             coded.append(padded[k] ^ padded[k - 2] ^ padded[k - 3] ^ padded[k - 4])
-    mixed = np.zeros(216, np.uint8)
+    size = len(coded)
+    stride = 101 if size == 216 else 103
+    mixed = np.zeros(size, np.uint8)
     for i, bit in enumerate(coded, 1):
-        mixed[101 * i % 216] = bit
-    return mixed ^ _scrambling(216, (COUNTRY << 22) | (NETWORK << 8) | (colour << 2) | 3)
+        mixed[stride * i % size] = bit
+    return mixed ^ _scrambling(size, (COUNTRY << 22) | (NETWORK << 8) | (colour << 2) | 3)

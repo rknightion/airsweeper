@@ -325,7 +325,7 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         private: dict[int, set[Tuning]] = defaultdict(set)
         for (request, minute), row in rows.items():
             for kind, item in row.output:
-                if kind == "calls" and item.get("metadata_only"):
+                if kind == "calls" and (item.get("metadata_only") or item.get("encrypted")):
                     end = item["sample_offset"] + item.get("length_samples", 0)
                     for m in range(minute, 1 + end // (60 * work.meta.rate_hz)):
                         private[m].add(request.tuning)
@@ -743,12 +743,6 @@ def _scan(
                     collector.finish()
                 except Exception as exc:  # noqa: BLE001 - same request boundary as feed
                     errors[req] = type(exc).__name__
-        for row in rows.values():
-            row.output = [
-                (kind, item)
-                for kind, item in row.output
-                if kind != "calls" or not item.get("encrypted")
-            ]
         if not rows:
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}

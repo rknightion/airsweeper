@@ -279,7 +279,9 @@ with open("events","w") as events:
         """import sys
 from pathlib import Path
 source = Path(sys.argv[sys.argv.index("-i")+1]).name
-if "_ysf_" in sys.argv[-1]:
+if source == "test_TGT_2_SRC_1.wav":
+    assert "_dmr_" not in sys.argv[-1] and "_tg2_src1_" in sys.argv[-1]
+elif "_ysf_" in sys.argv[-1]:
     assert source in ("0_TGT_2_SRC_1.wav", "1_TGT_2_SRC_1.wav")
 else:
     assert source.endswith("_SRC_1234567.wav")
@@ -842,3 +844,29 @@ with wave.open("input.wav","rb") as source:
     args = ["listen", "440", "--mode", mode, "--data", str(programs), "--out", str(out)]
     assert cli.main(args) == 0
     assert len(list(out.glob("*.mp3"))) == expected
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_nxdn48_accepts_idas_sync(programs, encrypted):
+    """Type D uses the same demodulator but dsd-fme reports IDAS on every sync."""
+    _tool(
+        programs,
+        "dsd-fme",
+        """import sys, wave
+from pathlib import Path
+assert sys.argv[1] == "-fi"
+print("Sync: +IDAS Voice\\n" * 24)
+Path("events").touch()
+Path("calls").mkdir()
+with wave.open("input.wav", "rb") as source, wave.open("calls/test_TGT_2_SRC_1.wav", "wb") as call:
+    call.setparams((1, 2, 8000, 0, "NONE", ""))
+    call.writeframes(source.readframes(8000))
+"""
+        + ('Path("events").write_text("TGT: 2; SRC: 1; ENC;")' if encrypted else ""),
+    )
+    iq = f.make_nxdn(np.random.default_rng(5), 2)
+    write_scene(Folder(programs).recordings, "demo", iq, HZ, RATE)
+    out = programs / "result"
+    args = ["listen", "440", "--mode", "nxdn48", "--data", str(programs), "--out", str(out)]
+    assert cli.main(args) == 0
+    assert len(list(out.glob("*.mp3"))) == int(not encrypted)
