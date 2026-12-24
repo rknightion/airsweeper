@@ -17,6 +17,8 @@ from airsweeper.channel import Channel
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
 
+from .calls import Calls
+
 type Event = tuple[str, dict]
 METADATA = frozenset({"wfm", "rds", "dab", "gsm", "umts", "wcdma", "lte", "nr"})
 ANALOGUE = {
@@ -362,7 +364,9 @@ def picture_mode(mode: str) -> bool:
     return mode in {"sstv", "feldhell"} or mode.startswith(("atv-", "datv-"))
 
 
-def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> Iterator[Event]:
+def voice(
+    meta: Meta, channel: Channel, mode: str, folder: Path, path: Path, *, pcm: bool = False
+) -> Iterator[Event]:
     """Share the standalone reader. Only publish clear calls after a complete batch."""
     from scipy.signal import resample_poly
 
@@ -400,7 +404,10 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
         np.complex64, copy=False
     )
     with tempfile.TemporaryDirectory(dir=root) as staging:
-        batch = listen.decode_channel(cut, hz, iq, mode, work=Path(staging))
+        if pcm:
+            batch = listen.decode_channel(cut, hz, iq, mode, codec="wav", work=Path(staging))
+        else:
+            batch = listen.decode_channel(cut, hz, iq, mode, work=Path(staging))
         channel_id = (
             hashlib.sha256(memoryview(channel.iq).cast("B")).digest() if batch.calls else b""
         )
@@ -414,7 +421,9 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
         ):
             for row in rows:
                 if row.get("encrypted") or row.get("status") == "encrypted-skip":
-                    continue
+                    if not pcm or kind != "calls":
+                        continue
+                    row.update(encrypted=True, file="")
                 if (
                     kind in {"observations", "messages"}
                     and picture_mode(mode)
@@ -448,21 +457,34 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
                     row.update(timing="measurement", group_id=f"{mode}:{hz}")
                 elif kind == "positions":
                     row.update(passed=True, check=listen_store.POSITION_CHECKS[row["format"]])
+                elif kind == "calls" and row.get("encrypted"):
+                    pass
                 elif kind == "calls" and row.get("status") == "privacy-unknown":
                     # The reader resolves the whole call. Keep the verdict and
                     # timing, but never publish a staged file for an unknown call.
                     row.update(file="", metadata_only=True)
                 elif kind == "calls":
                     name = row["file"]
-                    if not name or name != Path(name).name or not name.endswith(".mp3"):
+                    suffix = ".wav" if pcm else ".mp3"
+                    if not name or name != Path(name).name or not name.endswith(suffix):
                         raise ValueError("missing audio")
                     source = Path(staging) / name
                     # Codec output is not byte stable. Key retries by the source
                     # samples and call, so a failed transaction cannot overwrite
                     # the previous audio or create another copy on every replay.
-                    identity = (meta.start, hz, row["utc"], row["mode"], row.get("slot"))
+                    identity = (
+                        cut.first,
+                        cut.stop,
+                        meta.start,
+                        hz,
+                        row["utc"],
+                        row["mode"],
+                        row.get("slot"),
+                        row.get("source"),
+                        row.get("destination"),
+                    )
                     target = (
-                        hashlib.sha256(channel_id + repr(identity).encode()).hexdigest() + ".mp3"
+                        hashlib.sha256(channel_id + repr(identity).encode()).hexdigest() + suffix
                     )
                     source.chmod(0o600)
                     if source.stat().st_size == 0:
@@ -487,6 +509,7 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
 
 
 def call_window(
+    calls: Calls,
     meta: Meta,
     core: Channel,
     merged: Channel,
@@ -496,7 +519,7 @@ def call_window(
     first: int,
     stop: int,
 ) -> list[Event]:
-    """Retry any split call and unresolved DMR signalling on the same contiguous source."""
+    """Decode with guard samples. Only an unresolved DMR verdict needs a wider retry."""
     from dataclasses import replace
 
     from airsweeper.model import Span
@@ -509,22 +532,18 @@ def call_window(
     narrow = Channel(
         replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
     )
-    batch = list(voice(meta, narrow, mode, folder, path))
+    batch = list(voice(meta, narrow, mode, folder, path, pcm=True))
     # Adjacent windows carry no call identifier. Use the reader's complete
     # replacement batch, never the verdict of a neighbouring call.
     if (left or right < len(merged.iq)) and any(
-        kind == "calls"
-        and (
-            row.get("status") == "privacy-unknown"
-            or row["sample_offset"] <= first
-            or row["sample_offset"] + round(row.get("seconds", 0) * meta.rate_hz) >= stop
-        )
-        for kind, row in batch
+        kind == "calls" and row.get("status") == "privacy-unknown" for kind, row in batch
     ):
         # Auto can also return positions and checked messages. Those are
         # independent of the call and already belong to the guarded batch.
         batch = [(kind, row) for kind, row in batch if kind != "calls"]
         batch.extend(
-            (kind, row) for kind, row in voice(meta, merged, mode, folder, path) if kind == "calls"
+            (kind, row)
+            for kind, row in voice(meta, merged, mode, folder, path, pcm=True)
+            if kind == "calls"
         )
-    return [(kind, row) for kind, row in batch if first <= row["sample_offset"] < stop]
+    return calls.feed(batch, first, stop)

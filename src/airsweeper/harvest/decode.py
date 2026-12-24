@@ -24,6 +24,7 @@ from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
 from . import amateur, events, slices
+from . import calls as assembly
 from .stream import Tuning, windows
 
 
@@ -132,7 +133,7 @@ def build(name: str) -> str:
                 )
             )
         if name[7:] in amateur.CALLS:
-            files.append(Path(amateur.__file__))
+            files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
@@ -407,6 +408,11 @@ def _scan(
         frames = source(
             work, set(by_tune), digest.update if digest else None, disk.update if disk else None
         )
+        joins = {
+            r: assembly.Calls(meta, staging)
+            for r in work.requests
+            if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
+        }
         frames_before = {
             req: amateur.FrameHistory(
                 amateur.HISTORY[req.decoder[7:]], adjacent=req.decoder[7:] in amateur.CALLS
@@ -513,7 +519,15 @@ def _scan(
                                 )
                             if aligned is not None and mode in amateur.CALLS:
                                 out = events.call_window(
-                                    meta, channel, aligned, mode, staging, work.path, own, stop
+                                    joins[request],
+                                    meta,
+                                    channel,
+                                    aligned,
+                                    mode,
+                                    staging,
+                                    work.path,
+                                    own,
+                                    stop,
                                 )
                             elif aligned is not None:
                                 out = [
@@ -549,7 +563,8 @@ def _scan(
                     if saved and saved.get("warm_up"):
                         timings[request.decoder] += time.monotonic() - before
                         continue
-                    if out and name in EXTRA:
+                    present = bool(out) or (request in joins and joins[request].present)
+                    if present and name in EXTRA:
                         row.state = "found"
                         row.protocol = (
                             name.removeprefix("listen-")
@@ -567,7 +582,7 @@ def _scan(
                         events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
                         row.output.extend(out)
                         if not restricted and (
-                            active or out or best or (name == "observe" and not work.gated)
+                            active or present or best or (name == "observe" and not work.gated)
                         ):
                             if not work.saved and not metadata_only:
                                 cache = bool(
@@ -596,7 +611,7 @@ def _scan(
                                         saved.update(current)
                                 row.cuts.append(saved)
                             kind = best.type if best else "unknown"
-                            if not out and kind not in reported:
+                            if not present and kind not in reported:
                                 unknown = list(events.observations(meta, channel, name, best))
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
@@ -608,13 +623,22 @@ def _scan(
                                 first,
                                 stop,
                                 saved["name"] if saved else None,
-                                "found" if out or best else "empty",
+                                "found" if present or best else "empty",
                             )
                         )
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
                     errors[request] = type(exc).__name__
                 timings[request.decoder] += time.monotonic() - before
             started = time.monotonic()
+        for req, collector in joins.items():
+            if req not in errors:
+                collector.finish()
+        for row in rows.values():
+            row.output = [
+                (kind, item)
+                for kind, item in row.output
+                if kind != "calls" or not item.get("encrypted")
+            ]
         if not rows:
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}

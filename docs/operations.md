@@ -144,12 +144,15 @@ ARDOP the previous 20 seconds. Each gets one more second for decoder
 output. Only the interval containing the end owns the result. Replay
 stops at gaps and leaves adjacent results in place.
 
-All explicit and automatic voice readers use a second of guard samples
-on each side when available. For any call touching a boundary or a DMR
-call with an unresolved privacy verdict,
-the reader can retry with the adjacent channel windows. Only the interval
-containing the onset owns the call. The merged decode supplies the verdict.
-It cannot borrow a clear verdict from a different call. A `privacy-unknown`
+Explicit and automatic voice readers decode with one second of context
+on either side when available. Each interval contributes only the PCM
+samples inside it. Adjacent audio with the same channel, format, slot and
+call identity stays open until silence or the end of the input. The writer
+encodes one MP3 and records the first sample. A continuous carrier splits
+every 30 minutes and `previous_part_sample` links each part to its predecessor.
+If the worker stops mid-call, a fresh claim replays the unfinished recording.
+An unresolved DMR call can be checked against adjacent IQ before joining.
+A `privacy-unknown`
 row retains its sample offset and reason without an MP3. The interval
 index lets you replay from the original. The harvest withholds new sample
 caches on overlapping channels during the affected minutes. Use

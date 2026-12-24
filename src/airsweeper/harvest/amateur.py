@@ -65,9 +65,7 @@ HISTORY = {
         ("ardop", "packet-2400", "packet-2400-j", "packet-4800", "packet-19200", "packet-38400"), 20
     ),
 }
-# A busy bank may emit four-second cores. Include the next two in
-# recovery so a short transmission can span more than one boundary.
-RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1), **dict.fromkeys(CALLS, 8)}
+RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1)}
 
 
 class FrameHistory:
