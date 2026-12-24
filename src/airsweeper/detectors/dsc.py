@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
-from airsweeper.detectors.hdlc import Bits, heard, slices, to_rate, tones
+from airsweeper.detectors.hdlc import Bits, afsk, heard, slices, to_rate
 from airsweeper.model import CARRIES, Candidate, Certainty, Evidence, Fact, score_count
 
 PHASING = {**{2 * k: 125 for k in range(6)}, **{2 * k + 1: 111 - k for k in range(8)}}
@@ -161,7 +161,7 @@ def report(type_id: str, streams: Iterable[Bits]) -> Iterable[Evidence]:
 
 class DscVhf:
     name = "dsc-vhf"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("dsc-vhf",)
     needs = ()
@@ -174,10 +174,11 @@ class DscVhf:
         on_air = heard(subject, 12.0, 0.2)
         if on_air.hz.size < 0.2 * on_air.rate:
             return
-        audio = tones(np.clip(on_air.hz, -8000, 8000), on_air.rate, 1300.0, 2100.0, 1200.0)
-        if audio is not None:
-            streams = slices(audio, on_air.stretches, on_air.rate / 1200)
-            yield from report("dsc-vhf", streams)
+        hz = np.clip(on_air.hz, -8000, 8000)
+        streams = afsk(
+            hz, on_air.rate, 1200, on_air.stretches, tones_hz=(1300, 2100), min_rate=8000
+        )
+        yield from report("dsc-vhf", streams)
 
 
 class DscMf:

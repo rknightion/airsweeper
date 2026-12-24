@@ -406,15 +406,25 @@ def _passband(rate: int, baud: int) -> Floats:
     )
 
 
-def afsk(hz: Floats, rate: int, baud: int, stretches: list[tuple[int, int]]) -> Iterator[Bits]:
+def afsk(
+    hz: Floats,
+    rate: int,
+    baud: int,
+    stretches: list[tuple[int, int]],
+    *,
+    tones_hz: tuple[int, int] | None = None,
+    min_rate: int = 12000,
+) -> Iterator[Bits]:
     """Measure both the tone power and its reference in the same audio band."""
     if rate <= 2 * (2900 if baud == 1200 else 2000):
         return
     # Decimate only after filtering and map the bounds to the new sample clock.
-    stride = max(1, rate // 12000)
+    stride = max(1, rate // min_rate)
     filtered = signal.oaconvolve(hz, _passband(rate, baud), mode="same")[::stride]
-    one, zero = (1200, 2200) if baud == 1200 else (1600, 1800)
-    values = tones(filtered, rate / stride, one, zero, baud)
+    one, zero = tones_hz or ((1200, 2200) if baud == 1200 else (1600, 1800))
+    # Express each frequency at the original clock. This keeps the
+    # oscillator period exact even for a stride of three at 25 kS/s.
+    values = tones(filtered, rate, one * stride, zero * stride, baud * stride)
     if values is not None:
         bounds = [(a // stride, (b + stride - 1) // stride) for a, b in stretches if a < b]
         yield from slices(values, bounds, rate / stride / baud)
