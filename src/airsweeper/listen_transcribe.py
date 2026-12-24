@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from airsweeper import listen_store, telemetry
+from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
 from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
@@ -107,7 +107,7 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
 
 
 def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
-    raw = subprocess.run(
+    raw = diagnostics.run_program(
         [
             "ffmpeg",
             "-nostdin",
@@ -320,33 +320,44 @@ def _process(
     )
     version = (reader, config.model, config.version, config.verifier, config.verifier_version)
     profile = json.dumps(version)
-    last = 0 if call is None else call - 1
-    while True:
-        rows = db.execute(
-            """SELECT c.id,c.event_key,c.run,c.mp3 FROM calls c
+    pending = """ FROM calls c
             LEFT JOIN call_transcripts t ON t.call=c.id
             LEFT JOIN transcript_failures f ON f.call=c.id
             WHERE c.id>? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL AND c.encrypted=0
             AND c.status IS NOT 'failed' AND (t.run IS NULL OR t.run<=?)
             AND (f.run IS NULL OR (f.run<=? AND (f.profile<>? OR f.attempts<? OR ? IS NOT NULL)))
             AND (t.call IS NULL OR
-            (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))
-            ORDER BY c.id LIMIT ?""",
-            (
-                last,
-                call,
-                call,
-                run,
-                run,
-                profile,
-                MAX_ATTEMPTS,
-                call,
-                *version,
-                config.batch_size if isinstance(config, Cohere) else 1,
-            ),
+            (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))"""
+    filters = (call, call, run, run, profile, MAX_ATTEMPTS, call, *version)
+    last = 0 if call is None else call - 1
+    refresh = 0.0
+
+    def age():
+        # Reuse the reader's eligibility check, including deferred and retried calls.
+        # Use the producer's clock, never the time of the original transmission.
+        stamp = db.execute(
+            "SELECT min((SELECT unixepoch(coalesce(ended,started)) FROM runs WHERE id=c.run))"
+            + pending,
+            (0, *filters),
+        ).fetchone()[0]
+        telemetry.oldest(stamp)
+
+    while True:
+        rows = db.execute(
+            "SELECT c.id,c.event_key,c.run,c.mp3" + pending + " ORDER BY c.id LIMIT ?",
+            (last, *filters, config.batch_size if isinstance(config, Cohere) else 1),
         ).fetchall()
         if not rows:
+            if telemetry.enabled() and (
+                counts["failed"] or counts["superseded"] or counts["deferred"]
+            ):
+                age()
+            else:
+                telemetry.oldest(None)
             return
+        if telemetry.enabled() and time.monotonic() >= refresh:
+            age()
+            refresh = time.monotonic() + 10
         last = rows[-1]["id"]
         try:
             if isinstance(config, Cohere):
@@ -361,6 +372,8 @@ def _process(
                     result = _read_one(row, config)
                 _save(db, run, version, row, result, counts)
         except BlockingIOError:
+            if telemetry.enabled():
+                age()
             counts["deferred"] += 1
             return
 
@@ -435,9 +448,11 @@ def command(argv: list[str]) -> int:
                 job = telemetry.start(kind="command")
                 job.phase("decode")
                 try:
-                    _process(db, run, config, args.call, counts, lock)
-                    if args.call is None:
-                        counts["labels"] = speakers.update(db, run)
+                    with job.reader("transcribe"):
+                        _process(db, run, config, args.call, counts, lock)
+                        if args.call is None:
+                            counts["labels"] = speakers.update(db, run)
+                    job.outcome("transcribe", counts["transcribed"], failed=bool(counts["failed"]))
                 except BaseException:
                     job.finish(error=RuntimeError("speech job failed"))
                     raise
