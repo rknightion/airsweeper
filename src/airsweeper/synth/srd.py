@@ -401,8 +401,8 @@ def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1)
     return out
 
 
-def e9ca(rng: np.random.Generator, *, bad: bool = False) -> IQ:
-    body = [23, *rng.bytes(23)]
+def e9ca(rng: np.random.Generator, *, bad: bool = False, payload: int = 23) -> IQ:
+    body = [payload, *rng.bytes(payload)]
     check = crc(_bits(body), 0x8005, 16, 0xFFFF) ^ int(bad)
     frame = [*body, check >> 8, check & 255]
     mask = [int(f"{v:08b}"[::-1], 2) for v in ccitt_whitened([0] * len(frame))]
@@ -432,11 +432,13 @@ def hopper_packet(
     return gfsk(bits, 8, 184_000, 11_500, 0)
 
 
-def mbus_2400(rng: np.random.Generator, *, bad: bool = False, damage_last: bool = False) -> IQ:
-    head = [51, *rng.bytes(9)]
+def mbus_2400(
+    rng: np.random.Generator, *, bad: bool = False, damage_last: bool = False, length: int = 51
+) -> IQ:
+    head = [length, *rng.bytes(9)]
     frame = head + _mbus_crc(head)
     frame[-1] ^= int(bad)
-    body = list(rng.bytes(42))
+    body = list(rng.bytes(length - 9))
     for start in range(0, len(body), 16):
         block = body[start : start + 16]
         frame += block + _mbus_crc(block)
@@ -445,8 +447,8 @@ def mbus_2400(rng: np.random.Generator, *, bad: bool = False, damage_last: bool 
     return gfsk(bits, 20, 48_000, 2350, 0)
 
 
-def v23(rng: np.random.Generator, *, bad: bool = False) -> IQ:
-    body = list(rng.bytes(12))
+def v23(rng: np.random.Generator, *, bad: bool = False, payload: int = 12) -> IQ:
+    body = list(rng.bytes(payload))
     frame = [1, *body, *_low_first(body, 0x1021, bad)]
     bits = [1] * 30
     for byte in frame:

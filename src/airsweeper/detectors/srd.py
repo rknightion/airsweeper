@@ -551,17 +551,27 @@ def _hopper_packet(bits: Bits) -> bool:
     )
 
 
-def _hopper(burst: _Burst, rate_hz: int) -> _Frame | None:
+def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | None:
     """Lock to the preamble and hold the clock across the long low tone."""
-    period = rate_hz / 23_000
-    if not 591 * period <= burst.iq.size <= 2 * 592 * period:
+    nominal = rate_hz / mode.baud
+    symbols_in_burst = burst.iq.size / nominal
+    if not 591 / (1 + mode.tolerance) <= symbols_in_burst <= 1184 / (1 - mode.tolerance):
         return None
     # The alternating preamble gives the midpoint even when the low tone
     # dominates the rest of the packet. Skip the leading power ramp.
-    middle = float(burst.track[round(8 * period) : round(56 * period)].mean())
+    middle = float(burst.track[round(8 * nominal) : round(56 * nominal)].mean())
     phase = -2j * np.pi * np.arange(burst.iq.size) / rate_hz
     upper = burst.iq * np.exp((middle + 11_500) * phase)
     lower = burst.iq * np.exp((middle - 11_500) * phase)
+
+    def tones(size: int) -> tuple[Floats, Floats]:
+        high = np.abs(ndimage.uniform_filter1d(upper, size)) ** 2
+        return high, high - np.abs(ndimage.uniform_filter1d(lower, size)) ** 2
+
+    # With so few transitions the power ramp can skew a phase discriminator.
+    # The energy in the two tones gives a cleaner clock through the long low tone.
+    high, delta = tones(round(nominal))
+    period = _packet_period(delta, nominal, mode.tolerance)
     prefix = _bits("10" * 32 + f"{0x2DD4:016b}")
     grid = np.rint(np.arange(592) * period).astype(int)
     starts = burst.iq.size - grid[-1]
@@ -569,9 +579,8 @@ def _hopper(burst: _Burst, rate_hz: int) -> _Frame | None:
         return None
     offsets = grid[:80].tolist()
     for width in (1.0, 1.25, 1.5):
-        size = round(width * period)
-        high = np.abs(ndimage.uniform_filter1d(upper, size)) ** 2
-        delta = high - np.abs(ndimage.uniform_filter1d(lower, size)) ** 2
+        if width != 1.0:
+            high, delta = tones(round(width * period))
         # Walk the sampling phase one sample at a time. Every candidate
         # must have a complete body, an exact sync and an alternating lead.
         # Accumulate one symbol at a time so memory grows only with the burst.
@@ -589,7 +598,7 @@ def _hopper(burst: _Burst, rate_hz: int) -> _Frame | None:
         body = symbols[80:]
         bits = (body > 0).astype(np.uint8)
         if _hopper_packet(bits):
-            return _Frame("fhss-23000", "ARC", True, size=64)
+            return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
         # Average only the sparse section. Preserve isolated, strong high
         # symbols and leave the header, early data and CRC untouched.
         quiet = slice(56, 496)
@@ -599,7 +608,7 @@ def _hopper(burst: _Burst, rate_hz: int) -> _Frame | None:
                 body[quiet] > 12 * floor
             )
             if _hopper_packet(bits):
-                return _Frame("fhss-23000", "ARC", True, size=64)
+                return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
     return None
 
 
@@ -681,17 +690,15 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
 def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, float]]:
     """Hold the symbol clock through unmodulated stretches and the last few chips."""
     if mode.name == "Hopper":
-        if hop := _hopper(burst, rate_hz):
-            yield hop, mode.baud
+        if hop := _hopper(burst, rate_hz, mode):
+            yield hop
         return
-
-    period = rate_hz / mode.baud
+    nominal = rate_hz / mode.baud
     if mode.name == "V.23":
-        track = _box(_v23_track(burst.track, rate_hz), 0.5 * period)
+        track = _box(_v23_track(burst.track, rate_hz), 0.5 * nominal)
     else:
-        track = _box(burst.track, 0.7 * period)
-    if mode.name not in {"N", "V.23", "E9CA"}:
-        period = _packet_period(track, period, mode.tolerance)
+        track = _box(burst.track, 0.7 * nominal)
+    period = _packet_period(track, nominal, mode.tolerance)
     grids = []
     for phase in (0.5, 0.25, 0.75, 0.0):
         # A fractional step can round the last point up to the exclusive end.
@@ -952,7 +959,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 4
+    version = 5
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1101,7 +1108,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 4
+    version = 5
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

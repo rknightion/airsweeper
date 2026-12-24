@@ -394,6 +394,10 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("si443x", 9600, 260),
         ("si443x", 4800, 255),
         ("telemetry-crc8", 2420.25, 11),
+        ("e9ca", 10_000, 255),
+        ("fhss-23000", 23_000, 64),
+        ("mbus-2400", 2400, 255),
+        ("v23-kermit", 1200, 118),
     ],
 )
 def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float) -> None:
@@ -408,6 +412,10 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
 
     generator = generators()[name]
     makers = {
+        "e9ca": partial(synth.e9ca, payload=255),
+        "fhss-23000": synth.hopper_packet,
+        "mbus-2400": partial(synth.mbus_2400, length=255),
+        "v23-kermit": partial(synth.v23, payload=115),
         "ramses2": partial(synth.ramses, payload=64),
         "toyota-tpms": synth.toyota,
         "si443x": partial(synth.si443x, baud=int(baud), length=baud == 9600, payload=size - 5),
@@ -416,11 +424,12 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
     # Change the transmitter clock independently of the receiver sample rate.
     wave = replace(generator, make=make, rate_hz=generator.rate_hz * (1 + error))
-    rate, seconds = 500_000, 0.55
+    narrow = name in {"mbus-2400", "v23-kermit"}
+    rate, seconds = (25_000, 1.15) if narrow else (500_000, 0.55)
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
-    for places in ([], [Placement(wave, 3250, 20)]):
+    for places in ([], [Placement(wave, 900 if narrow else 3250, 20)]):
         iq = mix(places, 0, rate, seconds, np.random.default_rng(13))
         channel = Channel(candidate, rate, iq, spans, 0.0001)
         hits = list(srd.ShortRange().examine(channel, Context(0, rate, seconds)))
@@ -432,6 +441,8 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
+        if name == "mbus-2400":
+            assert hit.facts["good_blocks"] == hit.facts["blocks"] == 17
 
 
 def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
