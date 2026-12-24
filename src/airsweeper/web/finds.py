@@ -60,11 +60,19 @@ def timestamp(value: str, offset: float = 0) -> str:
 def survey(path: Path) -> Iterator[Find]:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
-        for r in db.execute("""SELECT o.*,r.start,r.name FROM observation o JOIN recording r ON r.id=o.recording
+        # One observation can have several detectors. Any positive flag wins,
+        # and no flag is distinct from a detector reporting clear traffic.
+        for r in db.execute("""SELECT o.*,r.start,r.name,
+            (SELECT max(CASE json_type(e.facts,'$.encrypted')
+                WHEN 'true' THEN 1 WHEN 'false' THEN 0 END) FROM evidence e
+             WHERE e.observation=o.id) AS encrypted
+            FROM observation o JOIN recording r ON r.id=o.recording
             WHERE o.inside = 0 ORDER BY o.snr_db DESC"""):
             spans = json.loads(r["spans"])
             offset = spans[0][0] if spans else 0
             facts = json.loads(r["measurements"] or "{}")
+            if r["encrypted"] is not None:
+                facts["encrypted"] = bool(r["encrypted"])
             facts.update(duty=r["duty"], bursts=r["bursts"], snr_db=r["snr_db"])
             method = NAMED_BY.get(r["basis"]) or FOUND_BY.get(r["found"], "Energy above noise")
             yield Find(
@@ -82,6 +90,7 @@ def survey(path: Path) -> Iterator[Find]:
                 facts,
                 meta_path(path.parent / "recordings", r["name"]),
                 offset,
+                encrypted=r["encrypted"] == 1,
             )
 
 
@@ -145,7 +154,13 @@ def listen(path: Path, audio: Path | None) -> Iterator[Find]:
         for table, columns in (
             ("calls", "encrypted,mp3,status,t.seconds"),
             ("messages", "encrypted,passed,check_kind,snr"),
-            ("observations", "width_hz,level_db,duration_s,symbol_rate,modulation,deviation_hz"),
+            (
+                "observations",
+                (
+                    "width_hz,level_db,duration_s,symbol_rate,modulation,deviation_hz,"
+                    "json_extract(t.fields,'$.encrypted') AS encrypted"
+                ),
+            ),
         ):
             if table not in tables:
                 continue
@@ -160,7 +175,7 @@ def listen(path: Path, audio: Path | None) -> Iterator[Find]:
                 r = dict(row)
                 if r.get("status") == "failed":
                     continue
-                encrypted = bool(r.get("encrypted"))
+                encrypted = str(r["encrypted"]).lower() not in ("", "none", "0", "false")
                 call = table == "calls"
                 checked = r.get("passed") == 1 and bool(r.get("check_kind"))
                 sound = None
@@ -180,7 +195,8 @@ def listen(path: Path, audio: Path | None) -> Iterator[Find]:
                     )
                     if r.get(k) is not None
                 }
-                facts["encrypted"] = encrypted
+                if r["encrypted"] is not None:
+                    facts["encrypted"] = encrypted
                 seconds = (
                     r["sample"] / r["rate"]
                     if r["sample"] is not None and r["rate"]

@@ -41,11 +41,17 @@ def legacy_media(root: Path, item: dict[str, Any]) -> dict[str, tuple[str, bytes
         path.relative_to(root)
         if path.suffix != suffix:
             raise ValueError("Unexpected media type")
-        result[role] = (suffix, path.read_bytes())
-        if suffix == ".sigmf-data":
-            meta = path.with_suffix(".sigmf-meta").resolve()
-            meta.relative_to(root)
-            result[role + "meta"] = (".sigmf-meta", meta.read_bytes())
+        # A snapshot may precede its files. Retry missing roles next time,
+        # keeping each SigMF pair together.
+        try:
+            data = path.read_bytes()
+            if suffix == ".sigmf-data":
+                meta = path.with_suffix(".sigmf-meta").resolve()
+                meta.relative_to(root)
+                result[role + "meta"] = (".sigmf-meta", meta.read_bytes())
+        except FileNotFoundError:
+            continue
+        result[role] = (suffix, data)
     return result
 
 
@@ -102,6 +108,8 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
         if action == "strip media":
             continue
         for item in entry["examples"]:
+            if not item.get("iq"):
+                continue
             key = identifier(original, item["iq"])
             if db.execute("SELECT 1 FROM examples WHERE id=?", (key,)).fetchone():
                 present = {
@@ -111,9 +119,8 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
                 add_media(db, key, legacy_media(root, missing))
                 continue
             details = {k: item.get(k) for k in ("f", "start", "snr", "burst_ms", "source")}
-            example(
-                db, slug, key, item.get("snr") or 0, details, legacy_media(root, item), pinned=True
-            )
+            if media := legacy_media(root, item):
+                example(db, slug, key, item.get("snr") or 0, details, media, pinned=True)
 
 
 def esc(value: object) -> str:

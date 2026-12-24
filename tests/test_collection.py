@@ -52,8 +52,7 @@ def test_static_import_and_edit(tmp_path: Path):
     cmd = ["--config", str(config)]
     old = tmp_path / "old"
     old.mkdir()
-    for suffix in ("data", "meta"):
-        (old / ("test.sigmf-" + suffix)).write_bytes(b"fixture")
+    (old / "test.sigmf-data").write_bytes(b"fixture")
     common = {
         "category": "signal",
         "bands": ["VHF"],
@@ -75,10 +74,13 @@ def test_static_import_and_edit(tmp_path: Path):
     ]
     (old / "index.json").write_text(json.dumps({"entries": entries}))
     main([*cmd, "legacy", str(old)])
+    site = tmp_path / "private/site"
+    first = json.loads((site / "index.json").read_text())["entries"]
+    assert not next(e for e in first if e["slug"] == "old")["examples"]
+    (old / "test.sigmf-meta").write_bytes(b"fixture")
     main([*cmd, "note", "old", "<test>"])
     main([*cmd, "rename", "old", "Corrected"])
     main([*cmd, "legacy", str(old)])
-    site = tmp_path / "private/site"
     assert {p.stem for p in (site / "e").glob("*.html")} == {"old", "skip", "no"}
     page = (site / "e/old.html").read_text()
     assert "&lt;test&gt;" in page and "Corrected" in page
@@ -87,11 +89,13 @@ def test_static_import_and_edit(tmp_path: Path):
     assert items["old"]["count"] == 5
     (sample,) = items["old"]["examples"]
     assert sample["pinned"] and (site / sample["iqmeta"]).read_bytes() == b"fixture"
-    (old / "test.mp3").write_bytes(b"original")
+
     (old / "test.sigmf-data").write_bytes(b"changed")
     entries[0]["examples"][0]["audio"] = "test.mp3"
     entries[0].update(first="2026", last="2027", count=4)
     (old / "index.json").write_text(json.dumps({"entries": entries}))
+    main([*cmd, "legacy", str(old)])
+    (old / "test.mp3").write_bytes(b"original")
     main([*cmd, "legacy", str(old)])
     updated = next(
         e for e in json.loads((site / "index.json").read_text())["entries"] if e["slug"] == "old"
