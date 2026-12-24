@@ -1,0 +1,65 @@
+"""All signals are generated. None of these formats has a frame check."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy import signal
+
+from airsweeper.channel import Channel
+from airsweeper.detectors.base import Context
+from airsweeper.detectors.burst_formats import BurstFormats
+from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.synth import generators
+from airsweeper.synth.base import IQ
+from airsweeper.synth.burst_formats import framed, pairs, ppm
+from tests.harness import assert_named, evidence
+
+
+@pytest.mark.parametrize("key", BurstFormats.types)
+def test_measured_only(key: str) -> None:
+    observed = assert_named(key, Certainty.MEASURED, detectors=["burst-formats"])
+    found = evidence(observed, key)
+    assert found and found.certainty == Certainty.MEASURED
+    assert not found.facts and not found.content
+
+
+def measure(iq: IQ, rate: int, width: int) -> list[str]:
+    spans = (Span(0, len(iq) / rate),)
+    candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, rate, iq, spans, 0.0001)
+    return [hit.type for hit in BurstFormats().examine(channel, Context(0, rate, channel.seconds))]
+
+
+@pytest.mark.parametrize("size", [24, 36])
+def test_require_three_equal_rows(size: int) -> None:
+    rng = np.random.default_rng(42)
+    for copies, shuffle in [(2, False), (4, True)]:
+        assert not measure(ppm(rng, 1, size=size, copies=copies, shuffle=shuffle), 100000, 10000)
+
+
+def test_require_both_clocks_and_timing() -> None:
+    rng = np.random.default_rng(51)
+    assert not measure(pairs(rng, 2, delay=0.06), 25000, 10000)
+    assert not measure(pairs(rng, 0.55), 25000, 10000)
+
+
+def test_require_length_and_sync() -> None:
+    rng = np.random.default_rng(19)
+    assert not measure(framed(rng, 1, sync=0x2DD5), 240000, 75000)
+    assert not measure(framed(rng, 1, extra=2), 240000, 75000)
+
+
+@pytest.mark.parametrize("key", BurstFormats.types)
+def test_controls(key: str) -> None:
+    rng = np.random.default_rng(123)
+    gen = generators()[key]
+    rate = int(gen.rate_hz)
+    iq = gen.make(rng, 1.5)
+    noise = (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size)).astype(np.complex64)
+    assert measure(iq + noise * 0.03, rate, int(gen.width_hz)) == [key]
+    assert not measure(rng.permutation(iq), rate, int(gen.width_hz))
+    assert not measure(noise, rate, int(gen.width_hz))
+    shifted = iq * np.exp(2j * np.pi * 0.48 * np.arange(iq.size))
+    cut = signal.fftconvolve(shifted, signal.firwin(151, gen.width_hz * 0.55, fs=rate), mode="same")
+    assert not measure((cut + 0.025 * noise).astype(np.complex64), rate, int(gen.width_hz))
