@@ -1,5 +1,17 @@
 """Measured pulse and FSK formats without a published standard or a verified checksum.
 
+The row lengths and high, short, long and separator times in _FORMATS are empirical
+(microseconds). For comparison rtl_433 src/devices/nexus.c describes similar 36-bit
+PPM timing. Timing alone cannot establish Nexus identity. The 24-bit variant and
+both FSK formats have no confirmed public match.
+
+The measured fast FSK layout has about 64 alternating symbols at 30 kbaud, roughly
+19 kHz deviation, a 2DD4 marker and a length of 25 or 28 octets. The measured slow
+layout has a 5 kbaud clock, roughly 4.6 kHz tone separation, bursts near 32 and
+14 ms starting 39 ms apart and a half-second repeat. All tolerances, repeat minima,
+clock search bounds, confidence scores, filter settings, sampling rates, analysis
+windows and power gates are detector choices. None is a protocol requirement.
+
 Only the relative pulse lengths, symbol timing and frame structure are tested. No fixed
 radio channel, device identity, transmitted row or payload enters the result.
 """
@@ -99,7 +111,7 @@ _BAUD = 30_000
 
 
 def _framed(x: IQ, fs: int) -> Iterator[str]:
-    if fs < 125_000 or len(x) < 0.009 * fs:
+    if fs < 100_000 or len(x) < 0.009 * fs:
         return
     step = fs / _BAUD
     taps = signal.firwin(round(fs / 7500) | 1, 45_000, fs=fs).astype("f4")
@@ -157,20 +169,21 @@ def _clock(d: NDArray) -> bool:
     return bool(score.max() >= 0.36)
 
 
-def _pairs(iq: IQ, fs: int) -> Iterator[str]:
-    """Require both burst lengths, two fitted symbol clocks and a second pair."""
+def _bursts(iq: IQ, fs: int) -> Iterator[tuple[int, int]]:
+    """Yield clock-qualified starts and durations in milliseconds within one piece."""
     x = np.asarray(iq, np.complex64)
-    if fs < 16000 or len(x) < 0.54 * fs:
+    if fs < 16000 or len(x) < 0.010 * fs:
         return
     if int(fs) != RATE:
         g = math.gcd(RATE, int(fs))
         x = signal.resample_poly(x, RATE // g, int(fs) // g)
     x = signal.oaconvolve(x, signal.firwin(91, 6000, fs=RATE).astype(np.float32), mode="same")
     power = (abs(x[: len(x) // 25 * 25]) ** 2).reshape(-1, 25).mean(1)
-    active = np.flatnonzero(power > 3.2 * np.percentile(power, 15))
+    # Keep filter ringing out of the burst edges when the quiet interval is silent.
+    threshold = max(3.2 * np.percentile(power, 15), 0.005 * np.percentile(power, 99))
+    active = np.flatnonzero(power > threshold)
     if not len(active):
         return
-    bursts = []
     for block in np.split(active, np.flatnonzero(np.diff(active) > 3) + 1):
         start, stop = int(block[0]), int(block[-1]) + 1
         duration = stop - start
@@ -178,7 +191,12 @@ def _pairs(iq: IQ, fs: int) -> Iterator[str]:
             continue
         y = x[(start + 1) * 25 : (stop - 1) * 25]
         if _clock(np.angle(y[1:] * y[:-1].conj()) * (RATE / (2 * np.pi))):
-            bursts.append((start, duration))
+            yield start, duration
+
+
+def _pairs(bursts: list[tuple[int, int]]) -> Iterator[str]:
+    """Match pairs in recording time, including gaps between retained pieces."""
+    bursts.sort()
     pairs = [
         p for p, q in pairwise(bursts) if p[1] >= 28 and q[1] <= 18 and 36 <= q[0] - p[0] <= 42
     ]
@@ -193,7 +211,7 @@ def _pairs(iq: IQ, fs: int) -> Iterator[str]:
 
 class BurstFormats:
     name = "burst-formats"
-    version = 1
+    version = 2
     types = ("ppm-24", "ppm-36", "fsk-pairs", "fsk-length-30k")
     scope: Literal["channel"] = "channel"
     needs = ()
@@ -205,16 +223,19 @@ class BurstFormats:
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         rate = subject.rate_hz
         found: set[str] = set()
-        for piece in subject.pieces:
+        bursts: list[tuple[int, int]] = []
+        for piece, span in zip(subject.pieces, subject.times, strict=True):
             x = subject.iq[piece]
             if rate <= 100_000:
-                found.update(_pairs(x, rate))
+                origin = round(span.start * 1000)
+                bursts.extend((origin + t, duration) for t, duration in _bursts(x, rate))
             for start in range(0, len(x), rate):
                 window = x[start : start + round(rate * 1.32)]
                 if subject.candidate.width_hz <= 50_000:
                     found.update(_ppm(window, rate))
-                if rate >= 125_000:
+                if rate >= 100_000:
                     found.update(_framed(window, rate))
+        found.update(_pairs(bursts))
         for key in sorted(found):
             yield Evidence(key, Certainty.MEASURED, 0.8, {})
 

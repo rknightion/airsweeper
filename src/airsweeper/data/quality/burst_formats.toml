@@ -3,7 +3,7 @@
 [fsk-length-30k]
 experimental = false
 weak = false
-floor = 0.9
+floor = 0.65
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""

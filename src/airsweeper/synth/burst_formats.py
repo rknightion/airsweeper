@@ -20,19 +20,24 @@ def ppm(
         if shuffle:
             rng.shuffle(gaps)
         for gap in [*gaps, reset]:
-            out[pos : pos + pulse // 10] = 1
-            pos += round((pulse + gap) / 10)
+            high = round(pulse * rng.uniform(0.96, 1.04) / 10)
+            out[pos : pos + high] = 1
+            pos += high + round(gap * rng.uniform(0.96, 1.04) / 10)
     return out
 
 
 def pairs(rng: np.random.Generator, seconds: float, *, delay: float = 0.039) -> IQ:
     rate = 25000
     out = np.zeros(round(rate * seconds), np.complex64)
-    for t in np.arange(0.06, seconds - 0.06, 0.5):
-        for offset, size in ((0, 160), (delay, 68)):
+    deviation = rng.uniform(2100, 2500)
+    for t in np.arange(0.06, seconds - 0.06, rng.uniform(0.498, 0.502)):
+        for offset, size in (
+            (0, int(rng.integers(151, 166))),
+            (delay + rng.uniform(-0.001, 0.001), int(rng.integers(63, 75))),
+        ):
             at = round((t + offset) * rate)
             bits = random_bits(rng, size)
-            wave = fm(np.repeat(np.where(bits, 2300.0, -2300.0), 5), rate)
+            wave = fm(np.repeat(np.where(bits, deviation, -deviation), 5), rate)
             out[at : at + wave.size] = wave[: max(0, out.size - at)]
     return out
 
@@ -44,13 +49,15 @@ def framed(rng: np.random.Generator, seconds: float, *, sync: int = 0x2DD4, extr
         size = int(rng.choice([25, 28]))
         bits = np.concatenate(
             [
-                np.tile(bits_of(1, 2), 32),
+                np.tile(bits_of(1, 2), int(rng.integers(31, 35))),
                 bits_of(sync, 16),
                 bits_of(size, 8),
                 random_bits(rng, 8 * (size + extra)),
             ]
         )
-        wave = fm(np.repeat(np.where(bits, 19000.0, -19000.0), 8), rate)
+        deviation = rng.uniform(17000, 21000)
+        carrier = rng.uniform(-1500, 1500)
+        wave = fm(np.repeat(carrier + np.where(bits, deviation, -deviation), 8), rate)
         out[at : at + wave.size] = wave[: out.size - at]
     return out
 

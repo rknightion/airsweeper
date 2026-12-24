@@ -63,3 +63,17 @@ def test_controls(key: str) -> None:
     shifted = iq * np.exp(2j * np.pi * 0.48 * np.arange(iq.size))
     cut = signal.fftconvolve(shifted, signal.firwin(151, gen.width_hz * 0.55, fs=rate), mode="same")
     assert not measure((cut + 0.025 * noise).astype(np.complex64), rate, int(gen.width_hz))
+
+
+@pytest.mark.parametrize("delay,expected", [(0.5, True), (0.4, False), (0.8, False)])
+def test_pairs_across_channel_pieces(delay: float, expected: bool) -> None:
+    rate = 25000
+    wave = pairs(np.random.default_rng(71), 1.3)
+    # In the last case concatenation would falsely put the pairs 500 ms apart.
+    first = 0.5 if delay == 0.8 else 0.2
+    cut = np.concatenate([wave[: round(rate * first)], wave[rate // 2 : rate // 2 + rate // 5]])
+    spans = (Span(22, 22 + first), Span(22 + delay, 22.2 + delay))
+    candidate = Candidate(0, -5500, 5500, 0, 20, -30, 0.1, spans)
+    ch = Channel(candidate, rate, cut, spans, 0.0001)
+    found = [e.type for e in BurstFormats().examine(ch, Context(0, rate, 30))]
+    assert ("fsk-pairs" in found) == expected
