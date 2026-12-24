@@ -80,6 +80,18 @@ when the slot or both identifiers match and the transmission has one matching
 call. Conflicting matches leave the missing fields unknown. Omit `--save-data`
 to keep only the call records and audio.
 
+Both `dmr` and `auto` check privacy before encoding. A checked voice header,
+embedded link or terminator for the call can establish that it is clear.
+A privacy indication overrides a clear link, even if it arrives later.
+The reader keeps metadata only for `encrypted-skip` and `privacy-unknown`.
+Use `privacy` to distinguish clear, encrypted and unknown calls. The
+`encrypted` flag alone cannot distinguish clear from unknown.
+
+If a cut starts or ends inside a call, supply the surrounding recording
+to the reader as one continuous channel. A window without a matching
+checked link includes `privacy_reason` and an estimated `sample_offset`
+in the original recording. Use them to locate the call for another pass.
+
 ## Read DMR data without exporting voice
 
 For recordings you may decode, run

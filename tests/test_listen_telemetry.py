@@ -56,7 +56,8 @@ def test_listen_channel_workers(programs, receiver, failed):
     assert any(m.name == "radio.job.child.calls" for m in metrics)
     for _, body in receiver:
         assert b"radio.recording" not in body
-        assert b"_tg1_src1" not in body and b"Group Call" not in body
+        assert f"_tg{fourfsk.TALKGROUP}_src{fourfsk.SOURCE}".encode() not in body
+        assert b"Group Call" not in body
         assert b"private diagnostic" not in body
 
 
