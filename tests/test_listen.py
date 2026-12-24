@@ -265,10 +265,10 @@ with wave.open("input.wav","rb") as wav:
     samples=wav.readframes(8000)
 Path("calls").mkdir()
 with open("events","w") as events:
-    for slot in (1,2):
-        print(f"SLOT {slot} TGT={slot} SRC={slot} Group Call")
-        print(f"DMR TGT: 00{slot}; SRC: 00{slot}; CC: 05;"+(" ENC;" if slot==2 else ""),file=events)
-        with wave.open(f"calls/20010101_000000_TGT_{slot}_SRC_{slot}.wav","wb") as w:
+    for slot, tgt, src in ((1,7654321,1234567),(2,2,2)):
+        print(f"SLOT {slot} TGT={tgt} SRC={src} Group Call")
+        print(f"DMR TGT: 00{tgt}; SRC: 00{src}; CC: 05;"+(" ENC;" if slot==2 else ""),file=events)
+        with wave.open(f"calls/20010101_000000_TGT_{tgt}_SRC_{src}.wav","wb") as w:
             w.setparams((1,2,8000,0,"NONE",""))
             w.writeframes(samples)
 """,
@@ -278,7 +278,7 @@ with open("events","w") as events:
         "ffmpeg",
         """import sys
 from pathlib import Path
-assert "_SRC_1.wav" in sys.argv[sys.argv.index("-i")+1]
+assert "_SRC_1234567.wav" in sys.argv[sys.argv.index("-i")+1]
 Path(sys.argv[-1]).write_bytes(b"encoded")
 """,
     )
@@ -328,7 +328,7 @@ def test_cli_both_slots_two_frequencies_and_cleanup(programs):
         if c["encrypted"]:
             assert not c["file"]
         else:
-            assert "_dmr_s1_tg1_src1_" in c["file"]
+            assert "_dmr_s1_tg7654321_src1234567_" in c["file"]
             assert (out / c["file"]).is_file()
     assert len(list(out.glob("*.aac"))) == 2
     assert {p.suffix for p in out.iterdir()} == {".csv", ".jsonl", ".geojson", ".aac"}

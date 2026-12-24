@@ -423,3 +423,56 @@ def test_short_link_stored_once(tmp_path):
         )
         assert variant == "Connect Plus" and len(raw) == 5
         assert json.loads(fields)["decoded"]["network"] == 303
+
+
+def test_voice_requires_positive_privacy_evidence(tmp_path):
+    from dataclasses import replace
+
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling_call
+
+    rows, _ = listen_dmr.read(signalling_call(np.random.default_rng(5)), 48000)
+    t, check, link = rows[0]
+    tx = Transmission(0, 48000, 0, "dmr")
+    call = Call(tmp_path / "audio.wav", 0, 1, slot=1)
+    for evidence in (
+        [],
+        [(t, check, dict(link, type="voice link terminator"))],
+        [(t, check, dict(link, slot=None))],
+        [*rows, (t, check, dict(link, source=3))],
+    ):
+        held, fields = listen_dmr.voice_call(call, evidence, tx)
+        assert fields["privacy"] == "unknown" and held.wav is None and not held.encrypted
+    for later in (dict(link, protected=True), dict(link, type="privacy header")):
+        held, fields = listen_dmr.voice_call(call, [*rows, (t + 0.3, check, later)], tx)
+        assert fields["privacy"] == "encrypted" and held.wav is None and held.encrypted
+    for original, stretch in (
+        (replace(call, encrypted=True), tx),
+        (call, replace(tx, encrypted=True)),
+    ):
+        held, fields = listen_dmr.voice_call(original, rows, stretch)
+        assert fields["privacy"] == "encrypted" and held.wav is None
+
+
+def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth import fourfsk as f
+
+    rng = np.random.default_rng(9)
+    bursts = f.dmr_superframe(rng, f.BS_VOICE)
+    bursts[1][108] ^= 1
+    private = f.by_rows(f.bits_of(f.COLOUR << 3 | 4, 7), f.RESIDUE_16_7, 9)
+    bursts[5][108:116], bursts[5][148:156] = private[:8], private[8:]
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    first = [idle, f.dmr_header(f.LC_HEADER, f.BS_DATA), *bursts, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert len(rows) == 1 and not rows[0][2]["protected"]
+    assert len(privacy) == 1
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(tmp_path / "audio.wav", 0, 0.36, slot=1)
+    held, fields = listen_dmr.voice_call(call, rows, tx, privacy)
+    assert fields["privacy"] == "encrypted" and held.wav is None

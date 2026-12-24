@@ -52,6 +52,7 @@ FIELDS = (
     "recording",
     "headers",
     "encrypted",
+    "privacy",
     "frequency_hz",
     "dbfs",
     "code",
@@ -423,9 +424,10 @@ def decode_channel(
         return read(iq, cut, hz, mode)
 
     dmr_rows = None
+    privacy = []
 
     def dmr_data():
-        rows = listen_dmr.read(iq, RATE)[0]
+        rows = listen_dmr.read(iq, RATE, privacy=privacy)[0]
         for delay, check, fields in rows:
             if previous is not None and previous.data_saved and not upgrade:
                 continue
@@ -553,8 +555,8 @@ def decode_channel(
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue
-        if tx.mode == "dmr" and database and dmr_rows is None:
-            dmr_rows = dmr_data()
+        if tx.mode == "dmr" and dmr_rows is None:
+            dmr_rows = dmr_data() if database else listen_dmr.read(iq, RATE, privacy=privacy)[0]
         nc, np_before = len(calls), len(positions)
         try:
             with tempfile.TemporaryDirectory(dir=work) as name:
@@ -567,7 +569,7 @@ def decode_channel(
                     decoded, fixes = decode(decoder, folder, tx, iq)
                 if (
                     tx.mode == "dmr"
-                    and dmr_rows is None
+                    and not database
                     and not tx.encrypted
                     and not any(call.encrypted for call in decoded)
                 ):
@@ -584,9 +586,15 @@ def decode_channel(
                 for call in decoded:
                     metadata = {}
                     if tx.mode == "dmr" and dmr_rows is not None:
-                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, decoded)
+                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, privacy, decoded)
+                        if not database:
+                            metadata = {"privacy": metadata["privacy"]}
                     when = start_utc + timedelta(seconds=call.sample / fs)
+                    status = "audio"
+                    if metadata.get("privacy") == "unknown":
+                        status = "privacy-unknown"
                     if call.encrypted:
+                        status = "encrypted-skip"
                         diagnostics.log("skip", "Encrypted")
                     with diagnostics.phase("encode"):
                         file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
@@ -648,7 +656,7 @@ def decode_channel(
                             "dbfs": round(10 * np.log10(max(power, 1e-15)), 2),
                             "mhz": f"{hz / 1e6:.6f}",
                             "mode": MODES.get(tx.mode, tx.mode),
-                            "status": "encrypted-skip" if call.encrypted else "audio",
+                            "status": status,
                             "receiver": _csv_text(cut.receiver),
                             "recording": _csv_text(cut.data.name),
                             **metadata,

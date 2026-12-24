@@ -12,7 +12,7 @@ from scipy import signal
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 4
+VERSION = 5
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 SYNCS = {
@@ -91,16 +91,22 @@ def _embedded(dibits):
     """Require a full B through E sequence, four matching EMB codes and valid LC."""
     parts: list[radio.Ints] = []
     colour = None
-    for step, lcss in enumerate((1, 3, 3, 2), 1):
+    for step, lcss in enumerate((1, 3, 3, 2, 0), 1):
         middle = dibits(288 * step, 24)
         if len(middle) != 24:
-            return None
+            break
         bits = np.unpackbits(middle[:, None], axis=1)[:, -2:].ravel()
         word, distance = radio.residue_16_7().nearest(int(radio.number(np.r_[bits[:8], bits[40:]])))
-        if distance or word & 7 != lcss or colour not in (None, word >> 3):
-            return None
+        if not distance and word & 4 and word & 3 == lcss:
+            # An exact privacy indication vetoes audio even if the LC is incomplete.
+            return word >> 3, None
+        if step == 5 or distance or word & 7 != lcss or colour not in (None, word >> 3):
+            # Keep looking for privacy even after a damaged fragment.
+            continue
         colour = word >> 3
         parts.append(bits[8:40])
+    if len(parts) != 4:
+        return None
     lc = radio._embedded_control(parts)
     if lc is None or lc[0] & 192 or (lc[1] and tuple(lc[:2]) not in _VENDOR_LINKS):
         return None
@@ -662,7 +668,7 @@ def _fields(raw, kind):
     return info
 
 
-def read(iq, rate, mode="dmr"):
+def read(iq, rate, mode="dmr", *, privacy=None):
     """Return rows timed at sync and the independent CRC pass and failure totals."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
@@ -698,6 +704,10 @@ def read(iq, rate, mode="dmr"):
                 good += 1
                 continue
             key = attrs.get("slot"), attrs["colour"]
+            if kind is None and dibits is None:
+                if privacy is not None:
+                    privacy.append((t, key[0]))
+                continue
             previous_control = controls.pop(key, None)
             if kind == 5 and previous_control:
                 previous, header, blocks = previous_control
@@ -1217,32 +1227,40 @@ def _fits_link(call, link):
     return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
 
 
-def voice_call(call, rows, tx, decoded=()):
+def voice_call(call, rows, tx, privacy=(), decoded=()):
     """Match a checked link within this transmission, without guessing between slots."""
     from dataclasses import replace
 
     matches = {}
-    protected = False
+
+    def relevant(t, slot):
+        return tx.first <= t * RATE < tx.stop and (not call.slot or not slot or slot == call.slot)
+
+    protected = call.encrypted or tx.encrypted or any(relevant(t, slot) for t, slot in privacy)
+    clear = False
+    identified = call.source not in ("", "0") and call.talkgroup not in ("", "0")
+    conflict = False
     for delay, _, link in rows:
-        if not tx.first <= delay * RATE < tx.stop or link["type"] not in (
-            "voice link header",
-            "voice link terminator",
-        ):
+        if not relevant(delay, link["slot"]):
             continue
-        if not _fits_link(call, link):
+        if link["type"] == "privacy header":
+            protected = True
             continue
+        if link["type"] not in ("voice link header", "voice link terminator"):
+            continue
+        # DSD timestamps are estimated from accumulated WAV lengths. Never use
+        # a clear link to overrule a later privacy flag on the same possible slot.
         protected |= link["protected"]
+        if not _fits_link(call, link):
+            conflict |= not identified
+            continue
         # A single link in the stretch can fit several WAVs. DSD estimates
         # their starts, so nearest start cannot disambiguate them.
         if any(other is not call and _fits_link(other, link) for other in decoded):
             continue
         # Missing CACH does not identify a second call. Require both IDs before
         # using a slotless link to enrich audio on a known slot.
-        if (
-            call.slot
-            and not link["slot"]
-            and (call.source in ("", "0") or call.talkgroup in ("", "0"))
-        ):
+        if call.slot and not link["slot"] and not identified:
             continue
         key = (
             call.slot or link["slot"],
@@ -1252,21 +1270,25 @@ def voice_call(call, rows, tx, decoded=()):
             link["group"],
         )
         matches[key] = link
-    if protected:
-        call = replace(call, encrypted=True, wav=None)
+        clear |= link["type"] == "voice link header" and bool(key[0])
+    held = replace(call, encrypted=protected, wav=None)
+    state = "encrypted" if protected else "unknown"
     colour = call.code.removeprefix("CC ")
-    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
-    if len(matches) != 1 or not (
-        call.slot or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
-    ):
-        return call, extra
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None, "privacy": state}
+    if len(matches) != 1 or not (call.slot or identified):
+        return held, extra
     link = next(iter(matches.values()))
     if extra["colour"] is not None and link["colour"] != extra["colour"]:
-        return call, extra
+        return held, extra
+    if clear and not protected and not conflict:
+        state = "clear"
+    else:
+        call = held
+    extra.update(privacy=state, **{k: link[k] for k in ("colour", "group", "parties")})
     return replace(
         call,
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],
         code=call.code or f"CC {link['colour']:02d}",
-    ), {k: link[k] for k in ("colour", "group", "parties")}
+    ), extra

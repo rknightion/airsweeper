@@ -222,3 +222,28 @@ def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, mo
     assert first["source"] == named.source and first["destination"] == named.talkgroup
     assert not second["source"] and not second["destination"]
     assert second["group"] is None and not second.get("parties")
+
+
+@pytest.mark.parametrize("mode", ["auto", "dmr"])
+@pytest.mark.parametrize("database", [True, False])
+def test_dmr_window_without_link_keeps_metadata_only(programs, cut, mode, database):
+    from airsweeper.synth.dmr_data import signalling_call
+
+    # Remove the only LC header. Voice sync and alias fragments survive the cut.
+    iq = signalling_call(np.random.default_rng(5), private=True)[int(0.12 * RATE) :]
+    work = programs / "window"
+    work.mkdir(mode=0o700)
+    _tool(programs, "ffmpeg", "raise AssertionError('unknown audio reached the encoder')")
+    batch = decode_channel(cut, HZ, iq, mode, work=work, database=database)
+    assert not batch.retry and not list(work.iterdir())
+    assert {c["status"] for c in batch.calls} == {"privacy-unknown", "encrypted-skip"}
+    row = next(c for c in batch.calls if not c["encrypted"])
+    assert row["privacy"] == "unknown" and not row["file"] and row["slot"] == 1
+    if database:
+        with listen_store.run(programs / "listen.db", {}) as store:
+            listen_store.save_batch(store, work, {"path": str(cut.data)}, "one", vars(batch))
+            assert tuple(
+                store[0]
+                .execute("select count(*),count(mp3) from calls where status='privacy-unknown'")
+                .fetchone()
+            ) == (1, 0)
