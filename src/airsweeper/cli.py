@@ -784,6 +784,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.listen_conversations import command as conversations
 
         return conversations(values[2:])
+    if values[:2] == ["listen", "enhance"]:
+        from airsweeper.listen_enhance import command as enhance
+
+        return enhance(values[2:])
     if values[:2] == ["listen", "transcribe"]:
         from airsweeper.listen_transcribe import command as transcribe
 

@@ -23,6 +23,13 @@ Every release has the file `debian-sources.tar` attached: the Debian source pack
 
 NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
 
+## Optional noise reduction
+
+The operator can fetch [Ceva DPDFNet2 weights](https://huggingface.co/Ceva-IP/DPDFNet)
+and install the [DPDFNet runtime](https://github.com/Ceva-IP/DPDFNet) separately.
+Both use the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Neither ships with airsweeper.
+
 ## Data
 
 | Data | From | Terms |

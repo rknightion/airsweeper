@@ -60,6 +60,32 @@ including any access tone found there. It keeps one gain and one file per call.
 Memory use stays bounded. Allow scratch space for filtered samples and a mono
 WAV, about 1.04 GB per hour of broadcast FM or 173 MB per hour of narrow audio.
 
+## Make a second copy for listening
+
+After an export, you can reduce noise on analogue voice MP3s. For example,
+`call.mp3` gains a neighbour called `call.listening.mp3`. The reports, database
+and speech recogniser keep using the original. Compare the two if a word
+sounds doubtful. Noise reduction can also hide speech.
+
+Install the optional software in a separate environment. Only the fetch step
+contacts the model host. It prints the [Ceva DPDFNet2 licence](https://huggingface.co/Ceva-IP/DPDFNet)
+(Apache 2.0) and checks the 10.2 MB download against a pinned SHA-256.
+The weights stay outside the installation.
+
+```sh
+uv venv --python 3.12 .venv-listening
+uv pip install --python .venv-listening/bin/python dpdfnet==0.6.0 soundfile==0.14.0
+model=models/dpdfnet2_8khz.onnx
+airsweeper listen enhance --fetch --model "$model"
+airsweeper listen enhance --out calls --model "$model" --python .venv-listening/bin/python
+```
+
+For a database export replace `--out calls` with `--database calls/listen.db`.
+Run this on your own trusted exports. It checks the model again, reads one
+call at a time and limits attenuation to 12 dB. It skips existing copies,
+broadcast FM, digital modes and encrypted calls. If you replace an original,
+remove its old listening copy before running the command again.
+
 ## Keep a digital squelch code without speech
 
 Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.
