@@ -216,7 +216,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
 | Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter. A matching marker and channel give a measurement. A decoded frame also passes the SUN-FSK length and CRC-16/KERMIT checks. |
-| Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. |
+| Z-Wave | good | synthetic recordings | - | Home automation: switches, locks and sensors that talk to a controller in the house. The two slower rates require two separate checked frames. |
 
 ## telemetry
 

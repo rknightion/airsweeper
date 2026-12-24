@@ -11,7 +11,7 @@ label = "Z-Wave"
 kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
-description = "Home automation: switches, locks and sensors that talk to a controller in the house."
+description = "Home automation: switches, locks and sensors that talk to a controller in the house. The two slower rates require two separate checked frames."
 widths_hz = [40000, 220000]
 waveform = ["constant_envelope"]
 

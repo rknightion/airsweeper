@@ -702,3 +702,88 @@ def test_format_b_requires_a_complete_second_block(size: int) -> None:
             bad = bytearray(frame)
             bad[index] ^= 1
             check(bytes(bad), False)
+
+
+@pytest.mark.parametrize("seed", [14, 15, 16, 17])
+@pytest.mark.parametrize("offset", [0, 8500, 90000])
+def test_r2_shift_and_noise(seed: int, offset: int) -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import zwave_burst
+
+    rate = 400_000
+    rng = np.random.default_rng(seed)
+    frame = np.pad(zwave_burst(rng, "R2"), (4000, 4000))
+    noise = rng.normal(size=frame.size) + 1j * rng.normal(size=frame.size)
+    spans = (Span(0, len(frame) / rate),)
+    candidate = Candidate(0, -40000, 40000, 0, 20, -30, 1, spans)
+    for amplitude in (0.04, 0.28):
+        iq = (
+            frame * np.exp(2j * np.pi * offset * np.arange(frame.size) / rate) + amplitude * noise
+        ).astype(np.complex64)
+        channel = Channel(candidate, rate, iq, spans, 2 * amplitude**2)
+        hits = [
+            hit
+            for hit in srd.ShortRange().examine(channel, Context(0, rate, channel.seconds))
+            if hit.type == "zwave"
+        ]
+        if offset > 40000:
+            assert not hits
+        else:
+            (hit,) = hits
+            assert hit.certainty == Certainty.DECODED
+            assert hit.facts["frames"] == 2
+
+
+def test_r2_timing_votes_are_not_extra_frames() -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import zwave_burst
+
+    rng = np.random.default_rng(19)
+    rate = 400_000
+
+    def read(iq: IQ) -> list:
+        spans = (Span(0, len(iq) / rate),)
+        candidate = Candidate(0, -40000, 40000, 0, 20, -30, 1, spans)
+        channel = Channel(candidate, rate, iq, spans, 0.001)
+        return [
+            e
+            for e in srd.ShortRange().examine(channel, Context(0, rate, channel.seconds))
+            if e.type == "zwave"
+        ]
+
+    wave = zwave_burst(rng, "R2")
+    single = np.pad(wave[: -round(0.0052 * rate)], (1000, 1000))
+    (hit,) = read(single)
+    assert hit.certainty == Certainty.MEASURED and hit.facts["frames"] == 1
+    bad = np.pad(zwave_burst(rng, "R2", bad_check=True), (1000, 1000))
+    assert not any(e.certainty == Certainty.DECODED for e in read(bad))
+    assert not read(rng.permutation(wave))
+    noise = (rng.normal(size=wave.size) + 1j * rng.normal(size=wave.size)).astype(np.complex64)
+    assert not read(noise)
+    (mixed,) = read(np.concatenate([wave, bad]))
+    assert mixed.certainty == Certainty.DECODED and mixed.facts["frames"] == 2
+
+
+def test_r2_fractional_samples() -> None:
+    from scipy import signal
+
+    from airsweeper.channel import Channel
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import zwave_burst
+
+    rate = 250000
+    rng = np.random.default_rng(10)
+    wave = signal.resample_poly(np.pad(zwave_burst(rng, "R2"), (4000, 4000)), 5, 8)
+    noise = rng.normal(size=wave.size) + 1j * rng.normal(size=wave.size)
+    iq = (wave * np.exp(2j * np.pi * 8100 * np.arange(wave.size) / rate) + 0.45 * noise).astype(
+        "c8"
+    )
+    spans = (Span(0, len(iq) / rate),)
+    channel = Channel(
+        Candidate(0, -60000, 60000, 0, 20, -30, 1, spans), rate, iq, spans, 2 * 0.45**2
+    )
+    assert sum(srd._r2_retry(b, rate) is not None for b in srd._bursts(channel)) == 2
