@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import numpy as np
@@ -147,8 +148,6 @@ def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
 
 @pytest.mark.parametrize("save_data", [False, True])
 def test_dmr_audio_and_checked_data_share_one_cut(programs, save_data):
-    import json
-
     from airsweeper import cli
     from airsweeper.synth.dmr_data import signalling_call
     from airsweeper.synth.scene import write_scene
@@ -222,3 +221,176 @@ def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, mo
     assert first["source"] == named.source and first["destination"] == named.talkgroup
     assert not second["source"] and not second["destination"]
     assert second["group"] is None and not second.get("parties")
+
+
+@pytest.mark.parametrize("mode", ["auto", "dmr"])
+@pytest.mark.parametrize("database", [True, False])
+def test_dmr_window_without_link_keeps_audio(programs, cut, mode, database):
+    from airsweeper.synth.dmr_data import signalling_call
+
+    # A diagnostic about a failed check is not an encryption indication.
+    decoder = programs / "dsd-fme"
+    decoder.write_text(decoder.read_text().replace("Group Call", "Group Call CRC ERR Encrypted"))
+    # Remove the only LC header. Voice sync and alias fragments survive the cut.
+    iq = signalling_call(np.random.default_rng(5), private=True)[int(0.12 * RATE) :]
+    work = programs / "window"
+    work.mkdir(mode=0o700)
+    batch = decode_channel(cut, HZ, iq, mode, work=work, database=database)
+    assert not batch.retry
+    assert {c["status"] for c in batch.calls} == {"audio", "encrypted-skip"}
+    row = next(c for c in batch.calls if c["status"] == "audio")
+    assert row["encrypted"] is None and row["slot"] == 1
+    assert "privacy" not in row and "privacy_reason" not in row
+    assert list(work.iterdir()) == [work / row["file"]]
+    assert row["file"].endswith(".mp3")
+    skipped = next(c for c in batch.calls if c["encrypted"])
+    assert not skipped["file"] and skipped["sample_offset"] >= cut.first
+    if database:
+        with listen_store.run(programs / "listen.db", {}) as store:
+            listen_store.save_batch(store, work, {"path": str(cut.data)}, "one", vars(batch))
+            [(fields, mp3)] = store[0].execute(
+                "select fields, mp3 from calls where encrypted=0 and mp3 is not null"
+            )
+            assert json.loads(fields)["encrypted"] is None and mp3 == str(work / row["file"])
+            assert (
+                store[0]
+                .execute("select count(*) from calls where encrypted=1 and mp3 is null")
+                .fetchone()[0]
+                == 1
+            )
+
+
+@pytest.mark.parametrize("anonymous", [True, False])
+def test_encrypted_link_without_decoder_audio_keeps_call_metadata(
+    tmp_path, cut, monkeypatch, anonymous
+):
+    from airsweeper import listen
+    from airsweeper.synth.dmr_data import signalling_call
+
+    iq = signalling_call(np.random.default_rng(5), private=True)
+    calls = [listen.Call(None, 0, 0.5, encrypted=True)] if anonymous else []
+    monkeypatch.setattr(listen, "decode", lambda *_: (calls, []))
+    batch = decode_channel(cut, HZ, iq, "dmr", work=tmp_path)
+    [row] = [c for c in batch.calls if c["source"]]
+    assert len(batch.calls) == 1 + int(anonymous)
+    assert row["encrypted"] is True and row["status"] == "encrypted-skip" and not row["file"]
+    assert row["source"] == str(fourfsk.SOURCE) and row["destination"] == str(fourfsk.TALKGROUP)
+    assert row["group"] is True and row["slot"] == 1 and row["colour"] == fourfsk.COLOUR
+    assert row["seconds"] > 0 and row["sample_offset"] >= cut.first
+
+
+@pytest.mark.parametrize(
+    "starts,slots,at,signal,expected",
+    [
+        ((0, 6), (1, 1), 6.1, "link", [False, True]),
+        ((0, 6), (1, 1), 0.1, "embedded", [True, False]),
+        ((0, 0), (1, 2), 0.1, "header", [True, False]),
+        ((0, 6), (1, 1), 5.88, "header", [False, True]),
+        ((0, 6), (1, 1), 5.87, "header", [False, False]),
+        ((0, 6), (1, 1), 0.1, "other", [False, False]),
+        ((0, 6), (1, 1), 3, "header", [False, False]),
+        ((0, 1), (1, 1), 1, "header", [False, False]),
+        ((0, 0), (1, 2), 0.1, "slotless", [False, False]),
+    ],
+)
+def test_dmr_encryption_belongs_to_one_call(
+    programs, cut, monkeypatch, starts, slots, at, signal, expected
+):
+    from airsweeper import listen, listen_dmr
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling_call
+
+    _, check, link = listen_dmr.read(signalling_call(np.random.default_rng(5)), RATE)[0][0]
+    rows = [(s + 0.2, check, dict(link, slot=k)) for s, k in zip(starts, slots, strict=True)]
+    if signal == "link":
+        rows.append((at, check, dict(link, protected=True)))
+    elif signal == "other":
+        rows.append((at, check, dict(link, protected=True, source=3)))
+    elif signal != "embedded":
+        rows.append(
+            (
+                at,
+                "CRC-16",
+                {
+                    "type": "privacy header",
+                    "protected": True,
+                    "slot": None if signal == "slotless" else 1,
+                },
+            )
+        )
+
+    def read(iq, rate, *, privacy):
+        if signal == "embedded":
+            privacy.append(
+                (at, {"type": "privacy header", "protected": True, "slot": 1, "colour": 5})
+            )
+        return rows, (len(rows), 0)
+
+    tx = Transmission(0, 8 * RATE, 0, "dmr")
+    monkeypatch.setattr(listen_dmr, "read", read)
+    monkeypatch.setattr(listen, "transmissions", lambda *_: [tx])
+    calls = [
+        listen.Call(
+            programs / f"{i}_SRC_1234567.wav",
+            s * RATE,
+            1,
+            k,
+            str(link["destination"]),
+            str(link["source"]),
+        )
+        for i, (s, k) in enumerate(zip(starts, slots, strict=True))
+    ]
+    monkeypatch.setattr(listen, "decode", lambda *_: (calls, []))
+    work = programs / "out"
+    work.mkdir(mode=0o700)
+    batch = decode_channel(cut, HZ, np.zeros(tx.stop, dtype="c8"), "dmr", work=work)
+    assert not batch.retry
+    assert [bool(c["file"]) for c in batch.calls[:2]] == [not v for v in expected]
+    assert [c["encrypted"] for c in batch.calls[:2]] == expected
+    if not any(expected):
+        [orphan] = batch.calls[2:]
+        assert orphan["encrypted"] and not orphan["file"]
+        assert orphan["sample_offset"] == cut.first + round(at * cut.rate)
+    else:
+        assert len(batch.calls) == 2
+
+
+def test_untimed_decoder_event_cannot_block_two_wavs_for_one_pair(tmp_path):
+    import wave
+
+    from airsweeper.listen.decoder import Dsd
+    from airsweeper.listen.sync import Transmission
+
+    (tmp_path / "calls").mkdir()
+    for n in (1, 2):
+        with wave.open(str(tmp_path / f"calls/{n}_TGT_1_SRC_2.wav"), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(16000))
+    (tmp_path / "diagnostics").write_text("SLOT 1 TGT=1 SRC=2")
+    (tmp_path / "events").write_text("TGT: 1; SRC: 2; ENC;")
+    calls, _ = Dsd().read(tmp_path, Transmission(0, 8 * RATE, 0, "dmr"))
+    assert sum(call.wav is not None for call in calls) == 2
+    [event] = [call for call in calls if call.encrypted]
+    assert event.wav is None and event.source == "2" and event.talkgroup == "1"
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_decoder_event_keeps_its_own_slot_and_colour(tmp_path, slot):
+    import wave
+
+    from airsweeper.listen.decoder import Dsd
+    from airsweeper.listen.sync import Transmission
+
+    (tmp_path / "calls").mkdir()
+    with wave.open(str(tmp_path / "calls/1_TGT_1_SRC_2.wav"), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(16000))
+    (tmp_path / "diagnostics").write_text("SLOT 1 TGT=1 SRC=2")
+    (tmp_path / "events").write_text(
+        f"TGT: 1; SRC: 2; CC: 06; ENC; Slot {slot}; \nTGT: 1; SRC: 2; CC: 05; Slot 1; \n"
+    )
+    calls, _ = Dsd().read(tmp_path, Transmission(0, 8 * RATE, 0, "dmr"))
+    voice, event = calls
+    assert voice.wav and voice.slot == 1 and not voice.encrypted
+    assert voice.code == ("CC 05" if slot == 2 else "")
+    assert event.encrypted and event.code == "CC 06" and event.slot == slot

@@ -110,7 +110,9 @@ def signalling(rng, controls):
     for kind, raw in controls:
         b = np.unpackbits(np.frombuffer(raw, np.uint8))
         check = (
-            crc(b, 0x1021, 16) ^ 65535 ^ {3: 0xA5A5, 4: 0xAAAA, 5: 0, 6: 0xCCCC, 11: 0x3333}[kind]
+            crc(b, 0x1021, 16)
+            ^ 65535
+            ^ {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 5: 0, 6: 0xCCCC, 11: 0x3333}[kind]
         )
         slots.append(dmr_data(kind, np.r_[b, bits_of(check, 16)], BS_DATA))
     idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
@@ -148,3 +150,36 @@ def signalling_call(rng, *, private=False, broken=False):
         slots.extend(bursts)
     idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
     return dmr_iq(dmr_downlink(rng, [idle, *slots, idle], [idle] * (len(slots) + 2)))
+
+
+def short_control(rng, word, *, damage=""):
+    """Encode a 28-bit system message across four CACH intervals."""
+    from airsweeper.synth.fourfsk import by_rows
+
+    data = bits_of(word, 28)
+    message = np.r_[data, bits_of(crc(data, 7, 8) ^ (damage == "crc"), 8)]
+    rows = [np.r_[v, bits_of(crc(v, 5, 5), 5)] for v in message.reshape(3, 12)]
+    rows.append(np.bitwise_xor.reduce(rows, axis=0))
+    rows[3][0] ^= damage == "parity"
+    idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
+    bursts = dmr_downlink(rng, [idle] * 4, [idle] * 4).reshape(-1, 288)
+    for index, (part, fragment) in enumerate(
+        zip(np.stack(rows).T.reshape(4, 17), (1, 3, 3, 2), strict=True), 2
+    ):
+        tact = by_rows(bits_of(8 | ((index & 1) << 2) | fragment, 4), (5, 7, 6, 3), 3)
+        if damage == "tact" and index == 4:
+            tact[5] ^= 1
+        common = bursts[index, :24]
+        common[[0, 4, 8, 12, 14, 18, 22]] = tact
+        common[[1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 23]] = part
+    return dmr_iq(bursts.ravel())
+
+
+def vendor_control(rng, payload, *, terminator=False):
+    from airsweeper.synth.fourfsk import reed_solomon
+
+    encoded = reed_solomon(list(payload), 3, 8, 0x11D)
+    encoded[9:] = [b ^ (0x99 if terminator else 0x96) for b in encoded[9:]]
+    frame = dmr_data(2 if terminator else 1, np.unpackbits(np.array(encoded, dtype="u1")), BS_DATA)
+    idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)
+    return dmr_iq(dmr_downlink(rng, [idle, frame, idle], [idle] * 3))

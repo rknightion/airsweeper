@@ -68,7 +68,7 @@ verifier_version = "b"
                     "utc": f"2025-01-01T00:00:0{i}Z",
                     "file": name,
                     "status": "audio",
-                    "encrypted": i == 4,
+                    "encrypted": None if i == 1 else i == 4,
                 },
             )
         )
@@ -91,6 +91,9 @@ verifier_version = "b"
         row = db.execute(
             "select call,model,version,language,text,segments,trust from transcript_document"
         ).fetchone()
+        assert db.execute(
+            "select json_type(fields, '$.encrypted') from calls where id=2"
+        ).fetchone() == ("null",)
         assert row[:5] == (2, "first", "a", "english", "Generated phrase")
         assert json.loads(row[5]) == [{"start": 0, "end": 3, "text": "Generated phrase"}]
         assert 0.9 < row[6] < 1

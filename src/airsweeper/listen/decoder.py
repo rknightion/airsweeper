@@ -43,7 +43,7 @@ class Call:
     talkgroup: str = ""
     source: str = ""
     code: str = ""
-    encrypted: bool = False
+    encrypted: bool | None = None
     headers: int | None = None
     basis: str = "onset"
 
@@ -141,8 +141,7 @@ def _locate(
     from airsweeper.listen import dstar, fusion, m17
 
     samples: dict[tuple[float, float], list[int]] = defaultdict(list)
-    previous: dict[tuple[str, str], int] = {}
-    headers: dict[tuple[str, str], list[int]] = defaultdict(list)
+    headers = defaultdict(list)
     part = iq[tx.first : tx.stop]
     if tx.mode == "dmr":
         frames = ((round(delay * RATE), data) for delay, _, data in listen_dmr.read(part, RATE)[0])
@@ -156,13 +155,18 @@ def _locate(
             samples[fields["latitude"], fields["longitude"]].append(at)
         if fields.get("type") == "voice link header" and not fields.get("protected"):
             pair = str(fields["source"]), str(fields["destination"])
-            if at - previous.get(pair, -RATE) > RATE // 2:
-                headers[pair].append(at)
-            previous[pair] = at
+            headers[pair].append((at, fields))
     timed = []
     for call in calls:
         pair = call.source, call.talkgroup
-        starts = headers.get(pair, [])
+        starts = []
+        previous = -RATE
+        for at, fields in headers.get(pair, []):
+            if not listen_dmr.matches_identity(call, fields):
+                continue
+            if at - previous > RATE // 2:
+                starts.append(at)
+            previous = at
         if (
             len(starts) == 1
             and not call.encrypted
@@ -190,9 +194,8 @@ def _length(path: Path) -> float:
         return wav.getnframes() / wav.getframerate()
 
 
-CIPHER = re.compile(
-    r"\b(?:ENC|Encrypted|Scrambler|Scrambled|Privacy|AES(?:128|256)?|DES|ARC4|RC4)\b", re.IGNORECASE
-)
+ENCRYPTED_EVENT = re.compile(r"(?:^|;)\s*ENC;")
+EVENT_SLOT = re.compile(r";\s*Slot ([12]);\s*$")
 PAIR = re.compile(r"TGT[:=] *([^; ]+).*?SRC[:=] *([^; ]+)")
 CODE = re.compile(r"\b(CC|CAN|NAC|RAN): *([0-9A-F]+)")
 SLOT = re.compile(r"\b(SLOT|VCH) ([012])(?: -)? TG[T]?[:=] *(\d+);? SRC[:=]? *(\d+)")
@@ -228,6 +231,7 @@ class Dsd:
         headers: dict[tuple[str, str], int] = defaultdict(int)
         encrypted = set()
         codes = {}
+        dmr_events = defaultdict(set)
         for line in log.splitlines():
             if slot := SLOT.search(line):
                 pair = (_id(slot[3]), _id(slot[4]))
@@ -235,20 +239,25 @@ class Dsd:
                 number = int(slot[2]) + (slot[1] == "VCH")
                 if number not in slots[pair]:
                     slots[pair].append(number)
-                if CIPHER.search(line):
-                    encrypted.add(pair)
         for line in events.splitlines():
             if match := PAIR.search(line):
                 pair = (_id(match[1]), _id(match[2]))
-                if CIPHER.search(line):
-                    encrypted.add(pair)
-                if code := CODE.search(line):
-                    codes[pair] = code[1] + " " + code[2]
-        # Some modes give no identifiers until late entry. If a privacy indication
-        # cannot be attributed to a particular call, withhold the whole stretch.
-        private = tx.encrypted or bool(CIPHER.search(log) or CIPHER.search(events))
+                code = CODE.search(line)
+                label = code[1] + " " + code[2] if code else ""
+                event_slot = 0
+                if tx.mode == "dmr":
+                    if suffix := EVENT_SLOT.search(line):
+                        event_slot = int(suffix[1])
+                    dmr_events[pair].add((event_slot, label))
+                elif label:
+                    codes[pair] = label
+                if ENCRYPTED_EVENT.search(line):
+                    encrypted.add((pair, event_slot, label if tx.mode == "dmr" else ""))
+        # Free-form diagnostics can mention a damaged frame or a different
+        # slot. Only a per-call decoder event can identify the affected WAV.
+        indication = None if tx.mode == "dmr" else tx.encrypted
         calls = []
-        used = set()
+        wave_indices = defaultdict(list)
         elapsed: dict[int | None, float] = defaultdict(float)
         files = sorted((folder / "calls").glob("*.wav"), key=lambda p: p.stat().st_mtime_ns)
         for wav in files:
@@ -260,36 +269,60 @@ class Dsd:
             slot = slots[pair][0] if slots[pair] else None
             if len(slots[pair]) > 1:
                 slots[pair].pop(0)
-            blocked = pair in encrypted or (private and (not encrypted or pair not in codes))
+            wave_code = codes.get(pair, "")
+            if tx.mode == "dmr":
+                hints = dmr_events[pair]
+                numbers = {number for number, _ in hints if number}
+                if not slot and len(numbers) == 1:
+                    slot = numbers.pop()
+                colours = {
+                    label for number, label in hints if label and (not number or number == slot)
+                }
+                wave_code = colours.pop() if len(colours) == 1 else ""
+            wave_indices[pair].append(len(calls))
             sample = tx.onset + round(elapsed[slot] * RATE)
             elapsed[slot] += seconds
             calls.append(
                 Call(
-                    None if blocked else wav,
+                    wav,
                     sample,
                     seconds,
                     slot,
                     *pair,
-                    codes.get(pair, ""),
-                    blocked,
+                    wave_code,
+                    indication,
                     headers.get(pair),
                     "elapsed" if sample != tx.onset else "onset",
                 )
             )
-            used.add(pair)
-        for pair in sorted(encrypted - used):
+        for pair, event_slot, label in sorted(encrypted):
+            # DSD events have no recording time. A repeated DMR pair
+            # cannot tell us which WAV the event belongs to.
+            indices = wave_indices[pair]
+            if tx.mode == "dmr":
+                indices = [
+                    i
+                    for i in indices
+                    if (not event_slot or calls[i].slot == event_slot)
+                    and (not label or calls[i].code == label)
+                ]
+            if indices and (
+                tx.mode != "dmr" or (len(indices) == 1 and all(v not in ("", "0") for v in pair))
+            ):
+                for i in indices:
+                    calls[i] = replace(calls[i], wav=None, encrypted=True)
+                continue
             calls.append(
                 Call(
                     None,
                     tx.onset,
                     (tx.stop - tx.onset) / RATE,
-                    slots[pair][0] if slots[pair] else None,
+                    event_slot or (slots[pair][0] if slots[pair] else None),
                     *pair,
-                    codes.get(pair, ""),
+                    label or codes.get(pair, ""),
                     True,
+                    basis="range" if tx.mode == "dmr" else "onset",
                 )
             )
-        if private and not calls:
-            calls.append(Call(None, tx.onset, (tx.stop - tx.onset) / RATE, encrypted=True))
-        fixes = [] if private else list(dict.fromkeys(checked(tx.mode, log)))
+        fixes = [] if encrypted or tx.encrypted else list(dict.fromkeys(checked(tx.mode, log)))
         return calls, fixes

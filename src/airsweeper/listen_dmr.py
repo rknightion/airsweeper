@@ -12,7 +12,7 @@ from scipy import signal
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 3
+VERSION = 6
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 SYNCS = {
@@ -91,20 +91,26 @@ def _embedded(dibits):
     """Require a full B through E sequence, four matching EMB codes and valid LC."""
     parts: list[radio.Ints] = []
     colour = None
-    for step, lcss in enumerate((1, 3, 3, 2), 1):
+    for step, lcss in enumerate((1, 3, 3, 2, 0), 1):
         middle = dibits(288 * step, 24)
         if len(middle) != 24:
-            return None
+            break
         bits = np.unpackbits(middle[:, None], axis=1)[:, -2:].ravel()
         word, distance = radio.residue_16_7().nearest(int(radio.number(np.r_[bits[:8], bits[40:]])))
-        if distance or word & 7 != lcss or colour not in (None, word >> 3):
-            return None
+        if not distance and word & 4 and word & 3 == lcss:
+            # An exact privacy indication vetoes audio even if the LC is incomplete.
+            return word >> 3, None, step
+        if step == 5 or distance or word & 7 != lcss or colour not in (None, word >> 3):
+            # Keep looking for privacy even after a damaged fragment.
+            continue
         colour = word >> 3
         parts.append(bits[8:40])
-    lc = radio._embedded_control(parts)
-    if lc is None or lc[0] & 192 or lc[1]:
+    if len(parts) != 4:
         return None
-    return colour, bytes(lc.astype(np.uint8))
+    lc = radio._embedded_control(parts)
+    if lc is None or lc[0] & 192 or (lc[1] and tuple(lc[:2]) not in _VENDOR_LINKS):
+        return None
+    return colour, bytes(lc.astype(np.uint8)), 0
 
 
 def _alias(frames):
@@ -125,10 +131,24 @@ def _alias(frames):
         return None
 
 
+_VENDOR_LINKS = {(4, 16), (9, 104)}
+
+
 def _link(t, key, raw, calls, aliases):
     """Associate only consecutive superframes from this slot and colour."""
     op = raw[0]
-    if op in (0, 3):
+    if (op, raw[1]) == (9, 104):
+        return {
+            "type": "channel grant",
+            "variant": "Hytera XPT",
+            "channel": raw[2] >> 4,
+            "free_repeater": raw[3] >> 4,
+            "handshake": raw[3] & 15,
+            "source": int.from_bytes(raw[7:]),
+            "destination": int.from_bytes(raw[4:6]),
+        }
+    wide_area = (op, raw[1]) == (4, 16)
+    if op in (0, 3) or wide_area:
         aliases.pop(key, None)
         details = {
             "source": int.from_bytes(raw[6:]),
@@ -137,6 +157,14 @@ def _link(t, key, raw, calls, aliases):
             "service_options": raw[2],
             "protected": bool(raw[2] & 64),
         }
+        if wide_area:
+            details.update(
+                variant="Linked Capacity Plus",
+                group=True,
+                rest_slot=raw[6] & 31,
+                source=int.from_bytes(raw[7:]),
+                destination=raw[5],
+            )
         calls[key] = (t, details)
         return {"type": "voice link header", **details}
     last, details = calls.get(key, (-10, {}))
@@ -174,6 +202,95 @@ def _link(t, key, raw, calls, aliases):
     }
 
 
+def _system(code):
+    """Fourteen transmitted MODEL, NET and SITE bits, TS 102 361-4 table 6.5."""
+    model = code >> 12
+    width = (3, 5, 8, 10)[model]
+    return {
+        "model": ("tiny", "small", "large", "huge")[model],
+        "network": (code & 4095) >> width,
+        "site": code & ((1 << width) - 1),
+    }
+
+
+def _short_fields(value):
+    """TS 102 361-4 tables 7.33 and 7.34 and published vendor short link formats."""
+    op = value >> 24
+    data = {"type": "short link control", "short_opcode": op}
+    if op in (2, 3):
+        data.update(
+            variant="Tier III", **_system(value >> 10 & 16383), common_slot_counter=value & 511
+        )
+        if op == 2:
+            data.update(service="control channel", registration_required=bool(value & 512))
+        else:
+            data.update(service="payload channel", composite_control=bool(value & 512))
+    elif op in (9, 10):
+        data.update(
+            variant="Connect Plus",
+            service="control channel" if op == 10 else "traffic channel",
+            network=value >> 12 & 4095,
+            site=value >> 4 & 255,
+        )
+    elif op == 15 and value >> 16 & 255 == 16:
+        data.update(
+            variant="Capacity Plus",
+            service="rest channel",
+            rest_slot=value >> 8 & 31,
+            site=value >> 3 & 31,
+        )
+    elif op == 8 and value >> 16 & 255 in (0, 104):
+        data.update(
+            variant="Hytera XPT",
+            service="repeater status",
+            free_repeater=value >> 12 & 15,
+            priority_repeater=value >> 8 & 15,
+            priority_hash=value & 255,
+        )
+    else:
+        return None
+    return data
+
+
+def _short_link(dibits, first_slot):
+    """Four consecutive CACH fragments. No repair or state across missing bursts."""
+    parts = []
+    for k, expected in enumerate((1, 3, 3, 2)):
+        piece = dibits(k * 144 - 66, 12)
+        if len(piece) != 12:
+            return None
+        bits = np.unpackbits(piece[:, None], axis=1)[:, -2:].ravel()
+        a, b, c, d, p, q, r = map(int, bits[[0, 4, 8, 12, 14, 18, 22]])
+        if (
+            b != (first_slot ^ (k & 1))
+            or 2 * c + d != expected
+            or (p, q, r) != (a ^ b ^ c, b ^ c ^ d, a ^ b ^ d)
+        ):
+            return None
+        parts.append(bits[[1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 23]])
+    # TS 102 361-1 BPTC(68,36), table B.13 and clause B.3.7.
+    matrix = np.concatenate(parts).reshape(17, 4).T
+    if np.bitwise_xor.reduce(matrix, axis=0).any():
+        return None
+    checks = np.array([27, 31, 29, 28, 14, 7, 17, 26, 13, 20, 10, 5], dtype=np.uint8)
+    info = matrix[:3, :12]
+    if np.any(np.bitwise_xor.reduce(info * checks, axis=1) != radio.number(matrix[:3, 12:])):
+        return None
+    word = int(radio.number(info.ravel()))
+    remainder = word
+    for shift in range(27, -1, -1):
+        if remainder & (256 << shift):
+            remainder ^= 0x107 << shift
+    if remainder:
+        return None
+    fields = _short_fields(word >> 8)
+    if fields is not None:
+        fields.update(
+            frame_hex=(word << 4).to_bytes(5).hex(), layout="28 short LC bits, CRC-8, four pad bits"
+        )
+    return fields
+
+
 def _bursts(x, fs):
     if len(x) < 0.030 * fs:
         return
@@ -197,13 +314,18 @@ def _bursts(x, fs):
             a = fm[j + i * 10 : j + (i + n) * 10 : 10] - offset
             return (a < 0).astype("u1") * 2 + (abs(a) > 1296)
 
+        short = None
         if name.startswith("base") and j >= 660:
             bits = np.unpackbits(dibits(-66, 12)[:, None], axis=1)[:, -2:].ravel()
             a, b, c, d, p, q, r = map(int, bits[[0, 4, 8, 12, 14, 18, 22]])
             if (p, q, r) == (a ^ b ^ c, b ^ c ^ d, a ^ b ^ d):
                 attrs["slot"] = 1 + b
+                if (c, d) == (0, 1):
+                    short = _short_link(dibits, b)
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
+            if embedded[2]:
+                attrs["privacy_step"] = embedded[2]
             yield j, attrs, embedded[1]
         if attrs["kind"] == "data" and j >= 50 and j + 290 < len(fm):
             code = 0
@@ -216,6 +338,8 @@ def _bursts(x, fs):
                 if j >= 540 and j + 780 < len(fm):
                     bits = np.r_[dibits(-54, 49), dibits(29, 49)]
                     yield j, attrs, bits
+        if short is not None:
+            yield j, {"kind": "CACH", "slot_type": -1, "colour": attrs.get("colour")}, short
 
 
 _MASKS = {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 6: 0xCCCC, 11: 0x3333}
@@ -345,12 +469,16 @@ def _vendor(raw, info):
                 info.update(
                     service="neighbours",
                     asynchronous=bool(raw[3] & 128),
+                    neighbour_count=raw[3] & 7,
                     site=raw[3] >> 3 & 15,
                     neighbours=[
                         {"site": v >> 4, "rest_slot": v & 15}
                         for v in raw[4 : 4 + min(raw[3] & 7, 6)]
+                        if v >> 4
                     ],
                 )
+                if info["neighbours"]:
+                    info["linked_sites"] = True
             else:
                 info.update(service="site status")
                 if info["segment"] == 3:
@@ -382,7 +510,13 @@ def _activity(data):
 
 def _fields(raw, kind):
     if kind == 0:
-        return {"type": "privacy header", "protected": True}
+        # PI destination group occupies bits 56 to 79.
+        return {
+            "type": "privacy header",
+            "protected": True,
+            "destination": int.from_bytes(raw[7:10]) or None,
+            "group": True,
+        }
     if kind == 11:
         return _lip(raw[:10])
     if kind == 6:
@@ -407,6 +541,16 @@ def _fields(raw, kind):
                 free_repeater=raw[2] >> 4,
                 states=[raw[2] & 15, raw[3] >> 4, raw[3] & 15],
                 slot_hashes=list(raw[4:10]),
+                slot_states=[
+                    {
+                        "logical_slot": sequence * 6 + i + 1,
+                        "state": int.from_bytes(raw[2:4]) >> (10 - 2 * i) & 3,
+                        "target_hash": raw[4 + i],
+                    }
+                    for i in range(6)
+                ]
+                if sequence < 3
+                else [],
             )
         else:
             info.update(
@@ -420,7 +564,9 @@ def _fields(raw, kind):
         return info
     if info["protected"]:
         return info
-    if raw[1]:
+    # Hytera Aloha and announcement CSBKs retain the standard system fields.
+    hytera = kind == 3 and (raw[1], op) in ((104, 25), (104, 40), (8, 40))
+    if raw[1] and not hytera:
         return _vendor(raw, info) if kind == 3 else info
     target = int.from_bytes(raw[4:7])
     source = int.from_bytes(raw[7:10])
@@ -475,6 +621,17 @@ def _fields(raw, kind):
             system=int.from_bytes(raw[5:7]),
             broadcast_parameters_2=source,
         )
+        if info["announcement"] == 6:
+            info.update(
+                service="adjacent site",
+                neighbour={
+                    **_system(info["broadcast_parameters_1"]),
+                    "connected": bool(raw[7] & 64) if raw[7] & 128 else None,
+                    "confirmed_priority": raw[7] >> 3 & 7,
+                    "adjacent_priority": raw[7] & 7,
+                    "channel": int.from_bytes(raw[8:10]) & 4095,
+                },
+            )
     elif op in (28, 31):
         service = raw[3] & 15
         options = raw[2] >> 1
@@ -510,10 +667,16 @@ def _fields(raw, kind):
             additional_info=source,
             group=False,
         )
+    if "system" in info:
+        info.update(
+            variant="Hytera Tier III" if hytera else "Tier III",
+            **_system(info["system"] >> 2),
+            partition=info["system"] & 3,
+        )
     return info
 
 
-def read(iq, rate, mode="dmr"):
+def read(iq, rate, mode="dmr", *, privacy=None):
     """Return rows timed at sync and the independent CRC pass and failure totals."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
@@ -531,7 +694,40 @@ def read(iq, rate, mode="dmr"):
             if not 0 <= delay < 4:
                 continue
             t = start / rate + delay
+            if kind == -1:
+                check = "four TACT, BPTC(68,36) and CRC-8"
+                first = max(0, round((t - 66 * SPS / RATE) * rate))
+                power = float(np.mean(np.abs(iq[first : first + round(0.12 * rate)]) ** 2))
+                dibits.update(
+                    level_db=round(10 * np.log10(max(power, 1e-15)), 2),
+                    kind="CACH",
+                    colour=attrs["colour"],
+                    slot=None,
+                    integrity=check,
+                    decoder=NAME,
+                    decoder_version=VERSION,
+                    width_hz=12500,
+                )
+                rows.append((t, check, dibits))
+                good += 1
+                continue
             key = attrs.get("slot"), attrs["colour"]
+            if kind is None and dibits is None:
+                if privacy is not None:
+                    # The A sync owns this chunk, but EMB is on B through F.
+                    at = t + attrs["privacy_step"] * 288 * SPS / RATE
+                    privacy.append(
+                        (
+                            at,
+                            {
+                                "type": "privacy header",
+                                "protected": True,
+                                "slot": key[0],
+                                "colour": key[1],
+                            },
+                        )
+                    )
+                continue
             previous_control = controls.pop(key, None)
             if kind == 5 and previous_control:
                 previous, header, blocks = previous_control
@@ -612,14 +808,18 @@ def read(iq, rate, mode="dmr"):
                     if kind == 2:
                         info[72:] ^= np.tile(np.unpackbits(np.array([15], dtype="u1")), 3)
                     control = radio._header_control(info)
-                    if control is None or control[0] not in (0, 3) or control[1]:
+                    if control is None or tuple(control[:2]) not in {
+                        (0, 0),
+                        (3, 0),
+                        *_VENDOR_LINKS,
+                    }:
                         continue
                     raw = bytes(control.astype(np.uint8))
                     check = "slot Golay, BPTC and RS(12,9)"
                 fields = _link(t, key, raw, calls, aliases)
                 if fields is None:
                     continue
-                if kind == 2:
+                if kind == 2 and fields["type"] == "voice link header":
                     fields["type"] = "voice link terminator"
                     calls.pop(key, None)
                 if not fields.get("protected"):
@@ -1039,64 +1239,124 @@ def _payload(header, pdu):
     return result
 
 
-def _fits_link(call, link):
-    if call.slot and link["slot"] and call.slot != link["slot"]:
+def _can_take_link(call, sample, link):
+    # Allow two slot cycles for the vocoder's estimated WAV onset and end.
+    margin = round(0.12 * RATE)
+    if not call.sample - margin <= sample <= call.sample + round(call.seconds * RATE) + margin:
         return False
-    if call.source not in ("", "0") and call.source != str(link["source"]):
-        return False
-    return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
+    return matches_identity(call, link)
 
 
-def voice_call(call, rows, tx, decoded=()):
-    """Match a checked link within this transmission, without guessing between slots."""
+def matches_identity(call, link):
+    """Check every known identifier, including when locating an untimed WAV."""
+    slot = link.get("slot")
+    if call.slot and slot and call.slot != slot:
+        return False
+    colour = call.code.removeprefix("CC ")
+    if colour.isdecimal() and link.get("colour") is not None and int(colour) != link["colour"]:
+        return False
+    identified = True
+    for name, value in (("source", call.source), ("destination", call.talkgroup)):
+        if value in ("", "0") or not link.get(name):
+            identified = False
+        elif value != str(link[name]):
+            return False
+    return identified or bool(call.slot and slot)
+
+
+def _voice_metadata(call, links):
     from dataclasses import replace
 
-    matches = {}
-    protected = False
-    for delay, _, link in rows:
-        if not tx.first <= delay * RATE < tx.stop or link["type"] not in (
-            "voice link header",
-            "voice link terminator",
-        ):
-            continue
-        if not _fits_link(call, link):
-            continue
-        protected |= link["protected"]
-        # A single link in the stretch can fit several WAVs. DSD estimates
-        # their starts, so nearest start cannot disambiguate them.
-        if any(other is not call and _fits_link(other, link) for other in decoded):
-            continue
-        # Missing CACH does not identify a second call. Require both IDs before
-        # using a slotless link to enrich audio on a known slot.
-        if (
-            call.slot
-            and not link["slot"]
-            and (call.source in ("", "0") or call.talkgroup in ("", "0"))
-        ):
-            continue
-        key = (
+    if call.encrypted or any(
+        link["type"] == "privacy header" or link["protected"] for link in links
+    ):
+        call = replace(call, encrypted=True, wav=None)
+    colour = call.code.removeprefix("CC ")
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
+    matches = {
+        (
             call.slot or link["slot"],
             link["colour"],
             link["source"],
             link["destination"],
             link["group"],
-        )
-        matches[key] = link
-    if protected:
-        call = replace(call, encrypted=True, wav=None)
-    colour = call.code.removeprefix("CC ")
-    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
-    if len(matches) != 1 or not (
-        call.slot or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
-    ):
+        ): link
+        for link in links
+        if link["type"] != "privacy header"
+    }
+    if not matches and links:
+        codes = {link["colour"] for link in links if link.get("colour") is not None}
+        if len(codes) == 1:
+            extra["colour"] = codes.pop()
+            call = replace(call, code=call.code or f"CC {extra['colour']:02d}")
+        groups = {link["destination"]: link for link in links if link.get("destination")}
+        if len(groups) == 1:
+            dst, header = groups.popitem()
+            call = replace(call, talkgroup=str(dst))
+            extra.update(group=header.get("group"), parties=header.get("parties", []))
+    if len(matches) != 1:
         return call, extra
     link = next(iter(matches.values()))
-    if extra["colour"] is not None and link["colour"] != extra["colour"]:
-        return call, extra
+    extra.update({k: link[k] for k in ("colour", "group", "parties")})
     return replace(
         call,
+        encrypted=bool(call.encrypted),
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],
         code=call.code or f"CC {link['colour']:02d}",
-    ), {k: link[k] for k in ("colour", "group", "parties")}
+    ), extra
+
+
+def voice_calls(decoded, rows, tx, privacy=()):
+    """Assign each checked indication to at most one call on the recording clock."""
+    from airsweeper.listen.decoder import Call
+
+    assigned = [[] for _ in decoded]
+    separate = []
+
+    def assign(delay, link, candidates):
+        sample = round(delay * RATE)
+        if not tx.first <= sample < tx.stop:
+            return
+        owners = [
+            i
+            for i, call in enumerate(candidates)
+            if call.basis != "range" and _can_take_link(call, sample, link)
+        ]
+        if len(owners) == 1:
+            assigned[owners[0]].append(link)
+        elif link["type"] == "privacy header" or link["protected"]:
+            # Only the burst is timed. Do not give it the whole carrier's duration
+            # or let this metadata row compete with the WAVs for later links.
+            seconds = min(0.0275, (tx.stop - sample) / RATE)
+            code = f"CC {link['colour']:02d}" if link.get("colour") is not None else ""
+            event = Call(
+                None, sample, seconds, link["slot"], code=code, encrypted=True, basis="link"
+            )
+            separate.append(_voice_metadata(event, [link]))
+
+    # A checked clear link can supply a missing colour or destination.
+    # Use it before testing any encrypted indication, in either arrival order.
+    protected = []
+    for delay, check, link in rows:
+        if not check or link["type"] not in (
+            "voice link header",
+            "voice link terminator",
+            "privacy header",
+        ):
+            continue
+        if link["type"] == "privacy header" or link["protected"]:
+            protected.append((delay, link))
+        else:
+            assign(delay, link, decoded)
+    protected.extend(privacy)
+    if protected:
+        candidates = [
+            _voice_metadata(call, links)[0] for call, links in zip(decoded, assigned, strict=True)
+        ]
+        for delay, link in protected:
+            assign(delay, link, candidates)
+    return [
+        _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
+    ] + separate
