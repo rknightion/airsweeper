@@ -322,7 +322,10 @@ class App:
             f"{saved} calls saved, {skipped} encrypted calls skipped, {positions} checked positions"
         )
         if failed:
-            raise Failure(f"{failed} failed stretches, rerun to retry them")
+            error = Failure(f"{failed} failed stretches, rerun to retry them")
+            if active := diagnostics.current():
+                active.child_error = error
+            raise error
         return OK
 
     def analyse(self) -> int:

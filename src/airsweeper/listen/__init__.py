@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from airsweeper import diagnostics
 from airsweeper.listen.bank import RATE, extract, stretches
 from airsweeper.listen.decoder import Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
@@ -127,6 +128,28 @@ def _key(cut: Cut, hz: int, mode: str, codec: str) -> str:
     return hashlib.sha256(repr(settings).encode()).hexdigest()
 
 
+def _worker(
+    parent: dict | None,
+    cut: Cut,
+    hz: int,
+    path: Path,
+    mode: str,
+    codec: str,
+    decoder: Decoder,
+    previous: Batch | None,
+) -> Batch:
+    if not parent:
+        return _channel(cut, hz, path, mode, codec, decoder, previous)
+    with diagnostics.operation(None, parent, "worker") as active, diagnostics.phase("decode"):
+        batch = _channel(cut, hz, path, mode, codec, decoder, previous)
+        if active:
+            active.job.rows(len(batch.calls) + len(batch.positions))
+            if batch.retry:
+                active.error = "ExitCode"
+                active.reported = True
+        return batch
+
+
 def _channel(
     cut: Cut, hz: int, path: Path, mode: str, codec: str, decoder: Decoder, previous: Batch | None
 ) -> Batch:
@@ -177,7 +200,10 @@ def _channel(
                     position(fix, tx.onset)
                 for call in decoded:
                     when = cut.start + timedelta(seconds=call.sample / RATE)
-                    file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
+                    if call.encrypted:
+                        diagnostics.log("skip", "Encrypted")
+                    with diagnostics.phase("encode"):
+                        file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
                     if file:
                         target = path.parent / file
                         suffix = 0
@@ -210,7 +236,8 @@ def _channel(
                             "file": file,
                         }
                     )
-        except ValueError, wave.Error, EOFError, FileNotFoundError:
+        except (ValueError, wave.Error, EOFError, FileNotFoundError) as error:
+            diagnostics.failure(error)
             # Drop partial results from this decoder run. Its diagnostics may contain speech data.
             for row in calls[nc:]:
                 if row["file"]:
@@ -315,6 +342,7 @@ def listen(
         if mode != "aprs":
             for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
                 if not shutil.which(program):
+                    diagnostics.log("skip", "MissingTool")
                     raise ValueError(f"{program} is required for digital voice export")
         batches = _resume(out)
         published = False
@@ -326,6 +354,10 @@ def listen(
             if ok:
                 batches.pop(key, None)
                 return
+            with diagnostics.operation(path.name, diagnostics.token()) as active:
+                if active:
+                    active.error = "DamagedInput"
+                diagnostics.log("skip", "DamagedInput")
             failed += 1
             batches[key] = Batch(
                 calls=[
@@ -348,68 +380,92 @@ def listen(
             report=header,
             unreadable=unreadable,
         ):
-            pending = wanted
-            # Keep a read failure separate from a partially decoded channel.
-            # A replacement file gets a new fingerprint but clears the old fault.
-            faults = {
-                hz: "input:"
-                + hashlib.sha256(repr((cut.data, cut.start, hz, mode, codec)).encode()).hexdigest()
-                for hz in wanted
-            }
-            for key in faults.values():
-                batches.pop(key, None)
-            try:
-                keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
-                pending = [
-                    hz for hz, key in keys.items() if key not in batches or batches[key].retry
-                ]
-                if not pending:
+            with diagnostics.operation(cut.data.name, diagnostics.token()) as active:
+                pending = wanted
+                # Keep a read failure separate from a partially decoded channel.
+                # A replacement file gets a new fingerprint but clears the old fault.
+                faults = {
+                    hz: "input:"
+                    + hashlib.sha256(
+                        repr((cut.data, cut.start, hz, mode, codec)).encode()
+                    ).hexdigest()
+                    for hz in wanted
+                }
+                for key in faults.values():
+                    batches.pop(key, None)
+                try:
+                    keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
+                    pending = [
+                        hz for hz, key in keys.items() if key not in batches or batches[key].retry
+                    ]
+                    if not pending:
+                        diagnostics.log("skip", "AlreadyDone")
+                        continue
+                    with diagnostics.phase("cut"):
+                        files = extract(cut, pending, work, max(1, workers - 1))
+                except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
+                    # An output or scratch failure is fatal for the whole export.
+                    if isinstance(error, OSError) and (
+                        error.errno in (errno.ENOSPC, errno.EDQUOT)
+                        or (error.filename and Path(error.filename) != cut.data)
+                    ):
+                        raise
+                    if active:
+                        active.error = error
+                    diagnostics.log("skip", "DamagedInput")
+                    unreadable.add(cut)
+                    for hz in pending:
+                        batches[faults[hz]] = Batch(
+                            calls=[
+                                {
+                                    "utc": cut.start.isoformat(),
+                                    "frequency_hz": hz,
+                                    "mhz": f"{hz / 1e6:.6f}",
+                                    "status": "failed",
+                                    "recording": _csv_text(cut.data.name),
+                                    "receiver": _csv_text(cut.receiver),
+                                    "file": "",
+                                }
+                            ]
+                        )
+                    failed += len(pending)
+                    _publish(work, out, batches)
+                    published = True
                     continue
-                files = extract(cut, pending, work, max(1, workers - 1))
-            except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
-                # An output or scratch failure is fatal for the whole export.
-                if isinstance(error, OSError) and (
-                    error.errno in (errno.ENOSPC, errno.EDQUOT)
-                    or (error.filename and Path(error.filename) != cut.data)
-                ):
-                    raise
-                unreadable.add(cut)
-                for hz in pending:
-                    batches[faults[hz]] = Batch(
-                        calls=[
-                            {
-                                "utc": cut.start.isoformat(),
-                                "frequency_hz": hz,
-                                "mhz": f"{hz / 1e6:.6f}",
-                                "status": "failed",
-                                "recording": _csv_text(cut.data.name),
-                                "receiver": _csv_text(cut.receiver),
-                                "file": "",
-                            }
-                        ]
+                if active:
+                    active.seconds = (
+                        files[0].stat().st_size / np.dtype(np.complex64).itemsize / RATE
                     )
-                failed += len(pending)
-                _publish(work, out, batches)
-                published = True
-                continue
-            jobs = [
-                pool.submit(
-                    _channel, cut, hz, path, mode, codec, decoder or Dsd(), batches.get(keys[hz])
-                )
-                for hz, path in zip(pending, files, strict=True)
-            ]
-            for hz, job, path in zip(pending, jobs, files, strict=True):
-                batch = job.result()
-                path.unlink()
-                positions += len(batch.positions)
-                saved += sum(row["status"] == "audio" for row in batch.calls)
-                skipped += sum(row["status"] == "encrypted-skip" for row in batch.calls)
-                failed += len(batch.retry)
-                if old := batches.get(keys[hz]):
-                    batch.calls.extend(row for row in old.calls if row["status"] != "failed")
-                    batch.positions.extend(old.positions)
-                batches[keys[hz]] = batch
-            _publish(work, out, batches)
+                jobs = [
+                    pool.submit(
+                        _worker,
+                        diagnostics.token(),
+                        cut,
+                        hz,
+                        path,
+                        mode,
+                        codec,
+                        decoder or Dsd(),
+                        batches.get(keys[hz]),
+                    )
+                    for hz, path in zip(pending, files, strict=True)
+                ]
+                for hz, job, path in zip(pending, jobs, files, strict=True):
+                    batch = job.result()
+                    path.unlink()
+                    positions += len(batch.positions)
+                    saved += sum(row["status"] == "audio" for row in batch.calls)
+                    skipped += sum(row["status"] == "encrypted-skip" for row in batch.calls)
+                    failed += len(batch.retry)
+                    if batch.retry and active:
+                        active.error = "ExitCode"
+                        active.reported = True
+                    if old := batches.get(keys[hz]):
+                        batch.calls.extend(row for row in old.calls if row["status"] != "failed")
+                        batch.positions.extend(old.positions)
+                    batches[keys[hz]] = batch
+                with diagnostics.phase("write"):
+                    _publish(work, out, batches)
             published = True
         if not published:
             _publish(work, out, batches)

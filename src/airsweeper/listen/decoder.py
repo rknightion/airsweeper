@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import time
 import wave
 from collections import defaultdict
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from typing import Literal, Protocol
 import numpy as np
 from scipy import signal
 
+from airsweeper import diagnostics
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
 from airsweeper.listen.sync import Transmission
@@ -55,6 +57,7 @@ class Decoder(Protocol):
 
 def run(command: list[str], folder: Path, seconds: float) -> None:
     # Decoder diagnostics may contain content. Never include them in errors.
+    began = time.monotonic()
     try:
         with (folder / "diagnostics").open("wb") as log:
             subprocess.run(
@@ -67,7 +70,11 @@ def run(command: list[str], folder: Path, seconds: float) -> None:
                 check=True,
                 timeout=max(30, seconds * 4),
             )
+        if active := diagnostics.current():
+            active.job.child(command[0], time.monotonic() - began, 0)
     except subprocess.CalledProcessError as error:
+        if active := diagnostics.current():
+            active.job.child(command[0], time.monotonic() - began, error.returncode)
         raise ValueError(f"{command[0]} exited with status {error.returncode}") from error
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"{command[0]} timed out") from error
