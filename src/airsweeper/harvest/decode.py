@@ -24,6 +24,7 @@ from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
 from . import amateur, events, slices
+from . import calls as assembly
 from .stream import Tuning, windows
 
 
@@ -59,20 +60,7 @@ MODULES = packet_modules()
 PACKETS = {"mpt", "telemetry-4fsk", "packet-pocsag", "packet-flex", "packet-dmr"} | {
     f"packet-{name}" for name in set(MODULES) | set(getattr(listen_fields, "PACKET_MODES", ()))
 }
-AUDIO = events.ANALOGUE | {
-    "auto",
-    "dmr",
-    "ysf",
-    "dstar",
-    "p25-1",
-    "p25-2",
-    "nxdn48",
-    "nxdn96",
-    "m17",
-    "dpmr",
-    "x2-tdma",
-    "aprs",
-}
+AUDIO = amateur.CALLS | {"aprs"}
 DECLARED = {f"metadata-{name}" for name in events.METADATA}
 SIGNALLING = {
     "fusion-data",
@@ -144,6 +132,8 @@ def build(name: str) -> str:
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
+        if name[7:] in amateur.CALLS:
+            files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
@@ -277,7 +267,14 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
         for request in errors:
             if recogniser(request.decoder):
                 blocked.add((request.tuning.centre, request.tuning.width))
-        for (request, _), row in rows.items():
+        private: dict[int, set[Tuning]] = defaultdict(set)
+        for (request, minute), row in rows.items():
+            for kind, item in row.output:
+                if kind == "calls" and item.get("metadata_only"):
+                    end = item["sample_offset"] + item.get("length_samples", 0)
+                    for m in range(minute, 1 + end // (60 * work.meta.rate_hz)):
+                        private[m].add(request.tuning)
+        for (request, minute), row in rows.items():
             tune = request.tuning
             if any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in blocked):
                 row.cuts.clear()
@@ -296,8 +293,17 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
                         (first, stop, None, "skipped") for first, stop, *_ in row.attempts
                     ]
                 continue
+            # A second reader on the same passband must not publish the
+            # sample cache for a call without a positive privacy verdict.
+            if any(
+                2 * abs(tune.centre - other.centre) < tune.width + other.width
+                for other in private.get(minute, ())
+            ):
+                for cut in row.cuts:
+                    cut.pop("sigmf", None)
+                    cut["index_only"] = True
             for kind, item in row.output:
-                if kind == "calls":
+                if kind == "calls" and item.get("file"):
                     publish(staging, work.folder, "audio", item["file"])
                 elif kind in {"messages", "observations"} and events.picture_mode(
                     request.decoder.removeprefix("listen-")
@@ -402,13 +408,34 @@ def _scan(
         frames = source(
             work, set(by_tune), digest.update if digest else None, disk.update if disk else None
         )
+        joins = {
+            r: assembly.Calls(meta, staging)
+            for r in work.requests
+            if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
+        }
+        frames_before = {
+            req: amateur.FrameHistory(
+                amateur.HISTORY[req.decoder[7:]], adjacent=req.decoder[7:] in amateur.CALLS
+            )
+            for req in work.requests
+            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.HISTORY
+        }
         future = {}
         for req in work.requests:
-            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.FUTURE:
+            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.RIGHT:
                 future[req.tuning] = max(
-                    future.get(req.tuning, 0.0), amateur.FUTURE[req.decoder[7:]]
+                    future.get(req.tuning, 0.0), amateur.RIGHT[req.decoder[7:]]
                 )
-        for (minute, tune, channel, stop), extra in amateur.extended(frames, future):
+        calls = {r.tuning for r in frames_before if r.decoder[7:] in amateur.CALLS}
+        targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
+        for (minute, tune, channel, stop), extra in amateur.extended(
+            frames, future, calls, staging
+        ):
+            widened = {
+                req: frames_before[req].feed(channel, extra)
+                for req in by_tune[tune]
+                if req in frames_before
+            }
             candidate = channel.candidate
             elapsed = elapsed + channel.seconds if work.saved else max(elapsed, stop / meta.rate_hz)
             transform += time.monotonic() - started
@@ -416,6 +443,15 @@ def _scan(
             forced = not work.gated or active or bool(work.saved)
             first = round(channel.times[0].start * meta.rate_hz)
             saved = retained.get((tune.centre, tune.width, channel.times[0].start))
+            if (
+                saved
+                and saved.get("warm_up")
+                and targets
+                and minute > max(targets)
+                and len(joins) == len(work.requests)
+                and not any(c.open for c in joins.values())
+            ):
+                break
             encoded = (
                 slices.quantise(channel)
                 if work.retain and not work.saved and (forced or sampled(work, tune, minute))
@@ -482,17 +518,45 @@ def _scan(
                             row.failures = (row.failures or 0) + counts[1]
                     elif name.startswith("listen-"):
                         mode = name[7:]
-                        if mode in amateur.FUTURE:
-                            if saved and saved.get("warm_up"):
+                        if mode in amateur.RIGHT:
+                            if saved and request in joins:
+                                joins[request].owned = not saved.get("warm_up")
+                            if (
+                                saved
+                                and saved.get("warm_up")
+                                and (
+                                    request not in joins
+                                    or (not joins[request].open and minute not in targets)
+                                )
+                            ):
                                 continue
-                            aligned = amateur.slots(extra, meta.start, mode, stop / meta.rate_hz)
-                            if aligned is not None:
+                            own = first
+                            if request in widened:
+                                starts, aligned = widened[request]
+                                own = round(starts * meta.rate_hz)
+                            else:
+                                aligned = amateur.slots(
+                                    extra, meta.start, mode, stop / meta.rate_hz
+                                )
+                            if aligned is not None and mode in amateur.CALLS:
+                                out = events.call_window(
+                                    joins[request],
+                                    meta,
+                                    channel,
+                                    aligned,
+                                    mode,
+                                    staging,
+                                    work.path,
+                                    own,
+                                    stop,
+                                )
+                            elif aligned is not None:
                                 out = [
                                     event
                                     for event in events.voice(
                                         meta, aligned, mode, staging, work.path
                                     )
-                                    if first <= event[1]["sample_offset"] < stop
+                                    if own <= event[1]["sample_offset"] < stop
                                 ]
                         else:
                             out = list(events.voice(meta, channel, mode, staging, work.path))
@@ -520,7 +584,8 @@ def _scan(
                     if saved and saved.get("warm_up"):
                         timings[request.decoder] += time.monotonic() - before
                         continue
-                    if out and name in EXTRA:
+                    present = bool(out) or (request in joins and joins[request].present)
+                    if present and name in EXTRA:
                         row.state = "found"
                         row.protocol = (
                             name.removeprefix("listen-")
@@ -538,7 +603,7 @@ def _scan(
                         events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
                         row.output.extend(out)
                         if not restricted and (
-                            active or out or best or (name == "observe" and not work.gated)
+                            active or present or best or (name == "observe" and not work.gated)
                         ):
                             if not work.saved and not metadata_only:
                                 cache = bool(
@@ -567,7 +632,7 @@ def _scan(
                                         saved.update(current)
                                 row.cuts.append(saved)
                             kind = best.type if best else "unknown"
-                            if not out and kind not in reported:
+                            if not present and kind not in reported:
                                 unknown = list(events.observations(meta, channel, name, best))
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
@@ -579,13 +644,25 @@ def _scan(
                                 first,
                                 stop,
                                 saved["name"] if saved else None,
-                                "found" if out or best else "empty",
+                                "found" if present or best else "empty",
                             )
                         )
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
                     errors[request] = type(exc).__name__
                 timings[request.decoder] += time.monotonic() - before
             started = time.monotonic()
+        for req, collector in joins.items():
+            if req not in errors:
+                try:
+                    collector.finish()
+                except Exception as exc:  # noqa: BLE001 - same request boundary as feed
+                    errors[req] = type(exc).__name__
+        for row in rows.values():
+            row.output = [
+                (kind, item)
+                for kind, item in row.output
+                if kind != "calls" or not item.get("encrypted")
+            ]
         if not rows:
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}

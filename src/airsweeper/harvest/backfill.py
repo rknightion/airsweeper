@@ -19,6 +19,7 @@ from airsweeper import listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
 from . import Incomplete, amateur, parse, slices, store
+from .calls import MAX_SAMPLES, RATE
 from .decode import Work, build, scan
 
 
@@ -217,10 +218,14 @@ def history(
     """Load contiguous context once. Only the requested windows may be replaced."""
     if args.reader.startswith("listen-") and args.reader[7:] in amateur.FUTURE:
         return following(work, db, args, plan, amateur.FUTURE[args.reader[7:]])
-    if args.reader not in ("packet-dme", "packet-nav-ident"):
+    packet = args.reader.removeprefix("listen-")
+    if packet in amateur.HISTORY:
+        seconds = amateur.HISTORY[packet]
+    elif args.reader in ("packet-dme", "packet-nav-ident"):
+        module = import_module("airsweeper.listen_" + args.reader[7:].replace("-", "_"))
+        seconds = getattr(module, "HISTORY_SECONDS", 0)
+    else:
         return work
-    module = import_module("airsweeper.listen_" + args.reader[7:].replace("-", "_"))
-    seconds = getattr(module, "HISTORY_SECONDS", 0)
     if not seconds:
         return work
     rate = work.meta.rate_hz
@@ -252,7 +257,12 @@ def history(
             previous["warm_up"] = True
             cuts[offset] = previous
             start = offset
-    return replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
+    expanded = replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
+    if packet in amateur.HISTORY:
+        return following(
+            expanded, db, args, plan, MAX_SAMPLES / RATE if packet in amateur.CALLS else 1
+        )
+    return expanded
 
 
 def select(
@@ -432,6 +442,17 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                         raise Incomplete
                     job.phase("write")
                     writing = time.monotonic()
+                    if args.reader.removeprefix("listen-") in amateur.HISTORY:
+                        # Replace only the owned time range. The bank overlap
+                        # can contain a frame from an earlier completed cut.
+                        previous = {
+                            b["start"]: a["stop"]
+                            for a, b in zip(work.saved, work.saved[1:], strict=False)
+                        }
+                        targets = tuple(
+                            {**c, "start": max(c["start"], previous.get(c["start"], 0))}
+                            for c in targets
+                        )
                     store.finish(db, ident, replace(work, saved=targets), *output)
                     job.stage("write", time.monotonic() - writing)
                     seconds = sum(c["stop"] - c["start"] for c in work.saved)

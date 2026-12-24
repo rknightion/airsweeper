@@ -121,6 +121,10 @@ def _encode(
     if call.encrypted or call.wav is None:
         return ""
     name = f"{when:%Y%m%dT%H%M%S%f}Z_{hz}_{mode}_s{call.slot or 0}_tg{call.talkgroup or 'unknown'}_src{call.source or 'unknown'}_{number}.{codec}"
+    if codec == "wav":
+        # The harvest joins owned PCM before encoding the complete call.
+        os.link(call.wav, folder / name)
+        return name
     options = (
         ["-c:a", "libmp3lame", "-b:a", "32k"]
         if codec == "mp3"
@@ -348,7 +352,7 @@ def decode_channel(
         and mode not in ("auto", "aprs", *DATA_MODES)
     ):
         raise ValueError("unknown channel mode")
-    if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
+    if codec not in ("mp3", "aac", "wav") or hz <= 0 or cut.start.utcoffset() is None:
         raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
     work = work.resolve()
     if not work.is_dir() or work.stat().st_mode & 0o077:

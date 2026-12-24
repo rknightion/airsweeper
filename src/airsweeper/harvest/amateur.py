@@ -7,6 +7,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
 from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryFile
 
 import numpy as np
 
@@ -14,6 +16,7 @@ from airsweeper.channel import Channel
 from airsweeper.listen_devices import DEVICES
 from airsweeper.model import Span
 
+from .events import ANALOGUE
 from .stream import Tuning
 
 AMATEUR = {name for name, (family, _) in DEVICES.items() if family == "amateur"}
@@ -40,6 +43,66 @@ LOOKAHEAD = (
     else 296
 )
 FUTURE = {**PERIOD, "sstv": LOOKAHEAD}
+
+CALLS = ANALOGUE | {
+    "auto",
+    "dmr",
+    "ysf",
+    "dstar",
+    "p25-1",
+    "p25-2",
+    "nxdn48",
+    "nxdn96",
+    "m17",
+    "dpmr",
+    "x2-tdma",
+}
+
+# The decoder timestamps the end of a checked frame. A stuffed 2 KiB
+# packet at 300 bit/s can occupy more than a minute.
+HISTORY = {
+    **dict.fromkeys(CALLS, 60),
+    "packet-300": 70,
+    **dict.fromkeys(
+        ("ardop", "packet-2400", "packet-2400-j", "packet-4800", "packet-19200", "packet-38400"), 20
+    ),
+}
+RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1)}
+
+
+class FrameHistory:
+    def __init__(self, seconds: int, *, adjacent: bool = False):
+        self.adjacent = adjacent
+        self.seconds = seconds
+        self.previous: Channel | None = None
+
+    def feed(self, core: Channel, extra: Channel) -> tuple[float, Channel]:
+        """Prepend only contiguous history. Each frame end belongs to one core."""
+        rate = core.rate_hz
+        start = core.times[0].start
+        stop = core.times[-1].stop
+        owner = start
+        prefix = core.iq[:0]
+        past = self.previous
+        if past is not None and past.rate_hz == rate:
+            overlap = round((past.times[-1].stop - start) * rate)
+            if 0 <= overlap < len(core.iq):
+                owner = start + overlap / rate
+                prefix = past.iq[: len(past.iq) - overlap]
+        ahead = extra.iq if self.adjacent else extra.iq[: len(core.iq) + rate]
+        samples = np.concatenate((prefix, ahead))
+        end = len(prefix) + len(core.iq)
+        tail = core.iq if self.adjacent else samples[max(0, end - self.seconds * rate) : end].copy()
+        times = (Span(stop - len(tail) / rate, stop),)
+        self.previous = Channel(
+            replace(core.candidate, spans=times), rate, tail, times, core.noise_power
+        )
+        first = start - len(prefix) / rate
+        times = (Span(first, first + len(samples) / rate),)
+        return owner, Channel(
+            replace(core.candidate, spans=times), rate, samples, times, core.noise_power
+        )
+
 
 type Window = tuple[int, Tuning, Channel, int]
 
@@ -71,24 +134,65 @@ def context(parts: deque[Window], seconds: float) -> Channel:
     )
 
 
+RESIDENT_LIMIT = 128 * 1024**2
+
+
 def extended(
-    stream: Iterable[Window], needed: dict[Tuning, float]
+    stream: Iterable[Window],
+    needed: dict[Tuning, float],
+    calls: set[Tuning] | None = None,
+    scratch: Path | None = None,
 ) -> Iterator[tuple[Window, Channel]]:
+    """Let acquisition and squelch see the same minute on busy and quiet banks."""
     pending: dict[Tuning, deque[Window]] = {}
+    resident = 0
+
+    def lookahead(tune: Tuning, parts: deque[Window]) -> float:
+        core = parts[0][2]
+        times = core.times[0]
+        if calls and tune in calls and times.start % 60 == 0:
+            return max(needed[tune], times.start + 61 - times.stop)
+        return needed[tune]
+
+    def ready(tune: Tuning, parts: deque[Window]) -> tuple[Window, Channel]:
+        nonlocal resident
+        first = parts[0][2]
+        if not isinstance(first.iq, np.memmap):
+            resident -= first.iq.nbytes
+        ahead = lookahead(tune, parts)
+        # Retain the adjacent core for a DMR privacy retry on a minute boundary.
+        if calls and tune in calls and first.times[0].start % 60 == 0:
+            ahead = max(ahead, 60)
+        extra = context(parts, ahead)
+        return parts.popleft(), extra
+
     for frame in stream:
-        _, tune, channel, _ = frame
+        minute, tune, channel, stop = frame
         if tune not in needed:
             yield frame, channel
             continue
         parts = pending.setdefault(tune, deque())
+        if scratch and resident + channel.iq.nbytes > RESIDENT_LIMIT:
+            # Unlinked, process-private spill. Each mapping disappears as
+            # soon as the last core using it has been consumed.
+            with TemporaryFile(dir=scratch) as f:
+                f.write(memoryview(channel.iq).cast("B"))
+                f.flush()
+                mapped = np.memmap(f, mode="r", dtype=channel.iq.dtype, shape=channel.iq.shape)
+            channel = Channel(
+                channel.candidate, channel.rate_hz, mapped, channel.times, channel.noise_power
+            )
+            frame = (minute, tune, channel, stop)
+        elif not isinstance(channel.iq, np.memmap):
+            resident += channel.iq.nbytes
         parts.append(frame)
-        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + needed[tune]:
-            extended_channel = context(parts, needed[tune])
-            yield parts.popleft(), extended_channel
+        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + lookahead(
+            tune, parts
+        ):
+            yield ready(tune, parts)
     for tune, parts in pending.items():
         while parts:
-            extended_channel = context(parts, needed[tune])
-            yield parts.popleft(), extended_channel
+            yield ready(tune, parts)
 
 
 def slots(channel: Channel, origin: str, mode: str, stop: float) -> Channel | None:

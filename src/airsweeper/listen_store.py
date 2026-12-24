@@ -267,11 +267,33 @@ def replace(
         where = (
             "recording=? AND frequency_hz=? AND decoder=? AND sample_offset>=? AND sample_offset<?"
         )
+        # Leave matching audio rows in place for _item's longest-call UPSERT.
+        # A new privacy verdict must still be able to withdraw the old audio.
+        rows = list(rows)
+        keep = [
+            _key(
+                identity(recording),
+                row["sample_offset"],
+                frequency_hz,
+                row["mode"],
+                str(row.get("slot") or ""),
+                row.get("event_index", 0),
+            )
+            for kind, row in rows
+            if kind == "calls"
+            and row.get("file")
+            and row.get("mode")
+            and not row.get("encrypted")
+            and not row.get("metadata_only")
+        ]
+        db.execute(f"DELETE FROM messages WHERE {where}", bounds)
+        if keep:
+            where += " AND event_key NOT IN (SELECT value FROM json_each(?))"
+            bounds = (*bounds, json.dumps(keep))
         db.execute(
             f"UPDATE positions SET call=NULL WHERE call IN (SELECT id FROM calls WHERE {where})",
             bounds,
         )
-        db.execute(f"DELETE FROM messages WHERE {where}", bounds)
         db.execute(f"DELETE FROM calls WHERE {where}", bounds)
         count = 0
         for kind, row in rows:
@@ -282,7 +304,8 @@ def replace(
             _item(db, run_id, recording, {**row, "decoder": decoder}, kind, folder)
             count += 1
         db.execute(
-            "INSERT OR REPLACE INTO decoder_passes VALUES(?,?,?,?,?,?)", (*bounds, generation)
+            "INSERT OR REPLACE INTO decoder_passes VALUES(?,?,?,?,?,?)",
+            (*scope, first, stop, generation),
         )
     except BaseException:
         db.execute("ROLLBACK TO decoder_write")

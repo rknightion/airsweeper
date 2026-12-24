@@ -144,6 +144,33 @@ needs at least 1.35 times the symbol rate in usable bandwidth. Use the
 available 8 MHz for 625-line television. These wide channels use short
 windows. JS8 uses the UTC period of its selected speed.
 
+Packet radio and ARDOP readers timestamp frame ends. The 300 baud
+reader can inspect the previous 70 seconds, other packet rates and
+ARDOP the previous 20 seconds. Each gets one more second for decoder
+output. Only the interval containing the end owns the result. Replay
+stops at gaps and leaves adjacent results in place.
+
+Explicit and automatic voice readers decode once per minute with one second
+of context on either side when available. Busy banks share this read across
+their four-second intervals. Above 128 MiB of pending channel samples the
+worker uses unlinked temporary files in its staging directory.
+Each interval contributes only the PCM
+samples inside it. Adjacent audio with the same channel, format, slot and
+call identity stays open until silence or the end of the input. The writer
+encodes one MP3 and records the first sample. A continuous carrier splits
+every 30 minutes and `previous_part_sample` links each part to its predecessor.
+If the worker stops mid-call, a fresh claim replays the unfinished recording.
+Backfill follows calls that start in the selected interval until silence,
+a gap, the part limit or the end of the recording. It leaves other starts
+outside that interval alone. A shorter retry cannot truncate a stored
+call at the same start. A failed final encode affects only its reader.
+An unresolved DMR call can be checked against adjacent IQ before joining.
+A `privacy-unknown`
+row retains its sample offset and reason without an MP3. The interval
+index lets you replay from the original. The harvest withholds new sample
+caches on overlapping channels during the affected minutes. Use
+`--read-from original` to revisit an indexed window from its parent.
+
 An unverified result is an observation. A picture from SSTV, Feld Hell,
 analogue television or a checked digital television message is listed under `decoded.file` and `decoded.sha256`. A table check does not verify video.
 The PPM file lives in the private audio folder. It is published after the same passband
