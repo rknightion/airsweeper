@@ -545,8 +545,22 @@ def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
     if len(envelope) < 12 * rate:
         return None
     audio = envelope[: 60 * rate]
-    shifted = (audio - audio.mean()) * np.exp((-2j * np.pi * 1020 / rate) * np.arange(audio.size))
-    ident = signal.resample_poly(shifted, *_ratio(100, rate))
+    if rate % 100 == 0:
+        # Project each 10 ms row onto one oscillator. The phase at the
+        # next row advances by a fifth of a cycle at 1,020 Hz.
+        size = rate // 100
+        rows = audio[: audio.size // size * size].reshape(-1, size)
+        weights = np.hanning(size)
+        osc = np.exp((-2j * np.pi * 1020 / rate) * np.arange(size))
+        kernel = (osc * weights / weights.sum()).astype(np.complex64)
+        ident = (rows @ kernel.real + 1j * (rows @ kernel.imag)) * np.exp(
+            -2j * np.pi * 0.2 * np.arange(len(rows))
+        )
+    else:
+        shifted = (audio - audio.mean()) * np.exp(
+            (-2j * np.pi * 1020 / rate) * np.arange(audio.size)
+        )
+        ident = signal.resample_poly(shifted, *_ratio(100, rate))
     ident = ndimage.uniform_filter1d(ident, 7)
     return _repeat(ident, float(audio.mean()))
 
@@ -630,6 +644,17 @@ class Vor:
                 yield Evidence(
                     "vor", Certainty.MEASURED, found[0], found[1], candidate, covers=reach
                 )
+
+    def channel_ident_length(self, iq: Complex, rate: int) -> int | None:
+        """Check a pre-cut VOR channel without resampling the full identification."""
+        if rate < 24000 or len(iq) < 12 * rate:
+            return None
+        head = iq[: 2 * rate]
+        if rate != self.RATE:
+            head = signal.resample_poly(head, *_ratio(self.RATE, rate))
+        if self._measure(head) is None:
+            return None
+        return ident_length(np.abs(iq[: 60 * rate]), rate)
 
     def _carrier(self, survey: Survey, candidate: Candidate) -> float | None:
         """The carrier of a candidate, if the survey shows something 9,960 Hz to one side of it."""

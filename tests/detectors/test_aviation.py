@@ -201,3 +201,16 @@ def test_offset_localiser_identification() -> None:
     assert not found(x, -11000)
     assert not found(aviation.ils_tones(rng, 20, 0.2, 0.03, 0), -4200)
     assert not found(aviation.vor(rng, 20), -4200)
+
+
+def test_pretuned_vor_identification() -> None:
+    from scipy import signal
+
+    from airsweeper.detectors.aviation import Vor
+
+    rng = np.random.default_rng(6)
+    vor = Vor()
+    wave = signal.resample_poly(aviation.vor(rng, 20), 25, 24)
+    assert vor.channel_ident_length(wave, 50000) == 3
+    assert vor.channel_ident_length(wave[:500000], 50000) is None
+    assert vor.channel_ident_length(aviation.ils(rng, 20), aviation.NAV_RATE) is None
