@@ -94,6 +94,10 @@ The band plan reads the minimum preamble duration from the type list. It compare
 longest continuous burst. The paging detectors can still identify a partial transmission from a run of
 checked words. Adding the durations of separate hops would let a hopper take a pager name.
 
+The packet reader estimates one symbol period per burst from the spacing of tone changes. It searches
+within the format's clock tolerance before reading any frame. The reader tries at most four sampling
+phases at that period, so clock recovery adds no checksum attempts.
+
 The short-range detectors share their burst search across X3D, RAMSES II, Toyota-type tyre sensors,
 Si443x packets and the unnamed CRC-8 sensor. Checks run in process. The type list and the benchmark
 cover each format separately. No extra program is needed.

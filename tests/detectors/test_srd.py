@@ -349,3 +349,53 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
     seen = _found(replace(generator, make=make), 1.0)
     matches = {(level, facts.get("bytes")) for kind, level, facts in seen if kind == "ramses2"}
     assert matches == (set() if malformed else {(Certainty.DECODED, 17)})
+
+
+@pytest.mark.parametrize("error", [-0.01, 0.0, 0.005, 0.01])
+@pytest.mark.parametrize(
+    ("name", "baud", "size"),
+    [
+        ("ramses2", 38_400, 75),
+        ("toyota-tpms", 19_230, 9),
+        ("si443x", 9600, 29),
+        ("si443x", 9600, 260),
+        ("si443x", 4800, 255),
+        ("telemetry-crc8", 2420.25, 11),
+    ],
+)
+def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth import srd as synth
+    from airsweeper.synth.scene import mix
+
+    generator = generators()[name]
+    makers = {
+        "ramses2": partial(synth.ramses, payload=64),
+        "toyota-tpms": synth.toyota,
+        "si443x": partial(synth.si443x, baud=int(baud), length=baud == 9600, payload=size - 5),
+        "telemetry-crc8": synth.telemetry,
+    }
+    make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
+    # Change the transmitter clock independently of the receiver sample rate.
+    wave = replace(generator, make=make, rate_hz=generator.rate_hz * (1 + error))
+    rate, seconds = 500_000, 0.55
+    width = int(generator.width_hz)
+    spans = (Span(0, seconds),)
+    candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
+    for places in ([], [Placement(wave, 3250, 20)]):
+        iq = mix(places, 0, rate, seconds, np.random.default_rng(13))
+        channel = Channel(candidate, rate, iq, spans, 0.0001)
+        hits = list(srd.ShortRange().examine(channel, Context(0, rate, seconds)))
+        if not places:
+            assert not hits
+            continue
+        (hit,) = hits
+        assert hit.type == name and hit.certainty == Certainty.DECODED
+        assert hit.facts["bytes"] == size
+        assert hit.facts["frames"] == 1
+        assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)

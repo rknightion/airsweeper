@@ -93,6 +93,32 @@ def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
     return _Rate((a + top) * hz, 10 * float(np.log10(band[top] / (np.median(around) + 1e-30))))
 
 
+def _packet_period(track: Floats, nominal: float, tolerance: float) -> float:
+    """Fit one clock from tone changes before trying any checksum."""
+    # Squaring makes both directions of a transition add at the symbol rate.
+    # Keep about eight samples per symbol, even on a wide channel.
+    step = max(1, int(nominal / 8))
+    delay = max(1, round(nominal / 2))
+    edges = (track[delay::step] - track[:-delay:step]) ** 2
+    if not edges.size or nominal <= 2:
+        return nominal
+    size = fft.next_fast_len(8 * edges.size)
+    spectrum = np.abs(fft.rfft(edges - edges.mean(), size))
+    centre = size * step / nominal
+    low = max(1, round(centre * (1 - tolerance)))
+    high = min(spectrum.size - 2, round(centre * (1 + tolerance)))
+    if low > high:
+        return nominal
+    peak = low + int(np.argmax(spectrum[low : high + 1]))
+    left, top, right = spectrum[peak - 1 : peak + 2]
+    if top == 0:
+        return nominal
+    # Interpolate the peak so that bin rounding does not accumulate over a long packet.
+    shift = 0.5 * (right - left) / (2 * top - left - right) if top > max(left, right) else 0.0
+    ratio = np.clip((peak + shift) / centre, 1 - tolerance, 1 + tolerance)
+    return float(nominal / ratio)
+
+
 def _symbols(track: Floats, rate_hz: float, baud: float) -> Floats:
     """The track averaged over each symbol. The clock follows the energy of the averaged track."""
     length = rate_hz / baud
@@ -720,7 +746,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -760,16 +786,16 @@ class ShortRange:
                 if mode.type in PACKETS:
                     if burst.seconds > BURST_S:
                         continue
-                    # A fixed clock keeps its phase across the long carrier
-                    # and the last few chips, where clock recovery can slip.
-                    period = rate_hz / mode.baud
-                    track = _box(burst.track, 0.7 * period)
+                    nominal = rate_hz / mode.baud
+                    track = _box(burst.track, 0.7 * nominal)
+                    period = _packet_period(track, nominal, mode.tolerance)
                     for phase in (0.5, 0.25, 0.75, 0.0):
                         at = np.arange(phase * period, track.size, period).astype(int)
+                        at = at[at < track.size]
                         found = list(_frames(track[at], mode))
                         if found:
                             for frame in found:
-                                frames.append((mode, frame, mode.baud))
+                                frames.append((mode, frame, rate_hz / period))
                                 if frame.sequence is not None:
                                     counters.append((burst.start_s, frame.sequence))
                             break
@@ -868,7 +894,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 3
+    version = 4
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

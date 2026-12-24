@@ -319,6 +319,7 @@ def ramses(
     rng: np.random.Generator,
     *,
     header: int = 0x18,
+    payload: int = 8,
     variant: bool = False,
     bad: bool = False,
     bad_length: bool = False,
@@ -326,10 +327,10 @@ def ramses(
     """Serial bytes, one Manchester-coded nibble in each."""
     # Bytes before the length, excluding the header. Each parameter adds one.
     fields = (11, 5, 8, 8)[header >> 2 & 3] + (header & 3).bit_count()
-    body = [header | (0x80 if variant else 0), *rng.bytes(fields), 8, *rng.bytes(8)]
+    body = [header | (0x80 if variant else 0), *rng.bytes(fields), payload, *rng.bytes(payload)]
     if bad_length:
         # Wrong length, but the last opcode byte looks like a valid length.
-        body[fields : fields + 2] = [9, 7]
+        body[fields : fields + 2] = [payload + 1, payload - 1]
     body.append((int(variant) - sum(body) + int(bad)) % 256)
     data = _bits(body)
     encoded = np.packbits(np.column_stack((1 - data, data)).ravel())
@@ -358,10 +359,15 @@ def toyota(rng: np.random.Generator, *, bad: bool = False, inverse: bool = True)
 
 
 def si443x(
-    rng: np.random.Generator, *, baud: int = 9600, length: bool = True, bad: bool = False
+    rng: np.random.Generator,
+    *,
+    baud: int = 9600,
+    length: bool = True,
+    bad: bool = False,
+    payload: int = 24,
 ) -> IQ:
     """Si443x with RadioHead headers, or a fixed length known to the receiver."""
-    body = [*rng.bytes(4), 24 if length else 255, *rng.bytes(24)]
+    body = [*rng.bytes(4), payload if length else 255, *rng.bytes(payload)]
     check = crc(_bits(body), 0x8005, 16) ^ int(bad)
     bits = _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
     return gfsk(bits, 480_000 // baud, 480_000, 40_000, 0)
