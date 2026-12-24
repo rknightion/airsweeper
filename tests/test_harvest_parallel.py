@@ -126,3 +126,123 @@ def test_new_broadcast_restriction_applies_to_following_tunings(tmp_path, monkey
     assert not errors
     assert rows[plan[0], 0].output[0][1]["metadata_only"]
     assert not submitted
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_sensor_gate_preserves_shared_observer_and_audit(monkeypatch, bank, width):
+    calls = []
+
+    def empty(iq, rate, model):
+        calls.append(rate)
+        return ()
+
+    monkeypatch.setenv("AIRSWEEPER_SENSOR_WORKERS", str(width))
+    monkeypatch.setattr(listen_sensors, "external", empty)
+    first, second = bank.requests
+    observer = parse([f"{first.tuning.centre}:60000:observe"])[0]
+    shared = replace(bank, requests=(first, second, observer))
+    before, errors, *_ = decode.scan(shared, None)
+    assert not errors and len(calls) == 2
+    assert before[observer, 0].output
+    calls.clear()
+    gated = replace(shared, gate_sensors=True)
+    after, errors, *_ = decode.scan(gated, None)
+    assert not errors and not calls
+    assert after[observer, 0] == before[observer, 0]
+    assert all(after[r, 0].attempts[0][-1] == "skipped" for r in (first, second))
+    audited, errors, *_ = decode.scan(replace(gated, audit=100), None)
+    assert not errors and len(calls) == 2
+    assert all(audited[r, 0].visits == 1 for r in (first, second))
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_sensor_gate_keeps_a_short_peak(monkeypatch, bank, width):
+    def packet(iq, rate, model):
+        yield 0.01, "CRC", {"value": 123}
+
+    monkeypatch.setenv("AIRSWEEPER_SENSOR_WORKERS", str(width))
+    monkeypatch.setattr(listen_sensors, "external", packet)
+    iq = np.random.default_rng(12).standard_normal(96_000).astype(np.complex64)
+    iq[12000:13200] += 8 * np.exp(2j * np.pi * 100_000 * np.arange(1200) / 480_000)
+    meta = write_scene(bank.folder, "peak", iq, 200_000_000, 480_000)
+    work = replace(bank, meta=meta, path=bank.folder / "peak.sigmf-meta", gate_sensors=True)
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    first, second = work.requests
+    assert rows[first, 0].visits == 0
+    assert rows[second, 0].frames == 1
+
+
+def test_sensor_gate_policy_only_reclaims_its_own_requests(bank):
+    from airsweeper.harvest import store
+
+    observer = parse([f"{bank.requests[0].tuning.centre}:60000:observe"])[0]
+    requests = (*bank.requests, observer)
+    with store.connect(bank.folder, {}) as (db, _):
+
+        def claim(gate):
+            return store.claim(
+                db,
+                bank.path,
+                requests,
+                0,
+                False,
+                False,
+                bank.folder,
+                True,
+                False,
+                gate_sensors=gate,
+            )
+
+        work = claim(True)
+        assert work.gate_sensors and work.requests == requests
+        with db:
+            db.execute("update work set state='done'")
+        assert claim(True) is None
+        full = claim(False)
+        assert not full.gate_sensors and full.requests == bank.requests
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_weak_short_sensor_burst_keeps_its_window(tmp_path, monkeypatch, width):
+    from airsweeper.synth.scene import resample
+    from airsweeper.synth.srd import x3d_burst
+
+    # One short packet surrounded by noise. Its mean is close to the floor.
+    rng = np.random.default_rng(342)
+    iq = rng.standard_normal((800_000, 2), np.float32).view(np.complex64).ravel()
+    burst = resample(x3d_burst(rng, (1,)), 800_000, 2_000_000)
+    iq[200_000 : 200_000 + len(burst)] += 1.1 * burst
+    meta = write_scene(tmp_path, "weak", iq, 200_000_000, 2_000_000)
+    path = tmp_path / "weak.sigmf-meta"
+    requests = parse(
+        [f"{centre}:500000:packet-sensor-rtl433" for centre in (200_000_000, 200_600_000)]
+    )
+    first, neighbour = requests
+    work = decode.Work(path, meta, requests, 0, False, tmp_path, True, gate_sensors=True)
+
+    def packet(iq, rate, model):
+        yield 0.1, "CRC", {"value": 123}
+
+    monkeypatch.setenv("AIRSWEEPER_SENSOR_WORKERS", str(width))
+    monkeypatch.setattr(listen_sensors, "external", packet)
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    assert 3 < rows[first, 0].peak_db < 4
+    assert rows[first, 0].frames == 1
+    assert rows[neighbour, 0].visits == 0
+
+
+def test_sensor_gate_reads_short_cuts_without_an_idle_reference(bank, monkeypatch):
+    iq = (
+        np.random.default_rng(31)
+        .standard_normal((45_600, 2), np.float32)
+        .view(np.complex64)
+        .ravel()
+    )
+    meta = write_scene(bank.folder, "short", iq, 200_000_000, 480_000)
+    work = replace(bank, meta=meta, path=bank.folder / "short.sigmf-meta", gate_sensors=True)
+    monkeypatch.setattr(listen_sensors, "external", lambda *args: ())
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    assert all(r.peak_db < 3 and r.visits == 1 for r in rows.values())

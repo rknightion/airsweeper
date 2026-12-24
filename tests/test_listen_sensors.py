@@ -156,3 +156,31 @@ def test_scanned_checks_need_independent_evidence(monkeypatch):
     assert not read({**truck, "pressure_kPa": 1201})
     assert not read({**truck, "wheel": 7})
     assert len(read({**truck, "wheel": 0, "pressure_kPa": 0})) == 1
+
+
+def test_short_clip_native_retry_keeps_each_checked_packet_once(monkeypatch):
+    from types import SimpleNamespace
+
+    def run(command, **kwargs):
+        if command[command.index("-s") + 1] == "1000000":
+            # The first transmission survives resampling and padding.
+            return SimpleNamespace(stdout=b'{"time":0.61,"model":"Toyota","mic":"CRC"}')
+        assert len(kwargs["input"]) == 4 * 25000
+        return SimpleNamespace(
+            stdout=b"""
+{"time":0.002,"model":"Toyota","mic":"CRC"}
+{"time":0.021,"model":"Toyota","mic":"CRC"}
+{"time":0.025,"model":"Toyota","mic":"CRC","protected":true}
+{"time":0.027,"model":"Elster-PowerMeter","mic":"CRC","id":10}
+{"time":0.028,"model":"Citroen","mic":"CRC"}
+{"time":0.029,"model":"Abarth-124Spider","mic":"CRC"}
+{"time":0.031,"model":"Toyota","mic":"CRC","freq1":100.08,"freq2":100.18}
+"""
+        )
+
+    monkeypatch.setattr(listen_sensors, "run_program", run)
+    samples = np.ones(25000, np.complex64)
+    rows = list(listen_sensors.read(samples, 500000, "sensor-rtl433"))
+    assert [data["model"] for _, _, data in rows] == ["Toyota", "Toyota", "Abarth-124Spider"]
+    assert [t for t, _, _ in rows] == pytest.approx([0.01, 0.021, 0.029])
+    assert len(list(listen_sensors.read(np.tile(samples, 4), 500000, "sensor-rtl433"))) == 1

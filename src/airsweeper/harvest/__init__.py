@@ -147,6 +147,7 @@ def run(
     *,
     memory_mib: Mapping[Path, int] | None = None,
     budget_mib: int | None = None,
+    gate_sensors: bool = False,
 ) -> bool:
     """Process captures in input order. A later run reclaims incomplete channel attempts."""
     if not 1 <= jobs <= 64 or not 0 <= audit <= 100:
@@ -194,7 +195,13 @@ def run(
         with (
             store.connect(
                 folder,
-                {"gated": gated, "audit": audit, "retain": retain, "from_cache": from_cache},
+                {
+                    "gated": gated,
+                    "audit": audit,
+                    "retain": retain,
+                    "from_cache": from_cache,
+                    "gate_sensors": gate_sensors,
+                },
                 {r.decoder for r in requests},
             ) as (db, run_id),
             ExitStack() as stack,
@@ -306,6 +313,7 @@ def run(
                             from_cache,
                             cache_types,
                             cache_limit,
+                            gate_sensors,
                         )
                     except (OSError, RecordingError, ValueError) as exc:
                         last_error = type(exc).__name__
