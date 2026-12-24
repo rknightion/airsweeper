@@ -324,6 +324,35 @@ Three kinds of process share one data folder. They do not call each other.
 
 The samples are the source of truth. The catalogue can be rebuilt from them with `import` and `reanalyse`.
 
+### Optional job telemetry
+
+Install the `otel` extra and set `OTEL_EXPORTER_OTLP_ENDPOINT` to the HTTP collector.
+A signal-specific endpoint enables that signal alone when the general endpoint is unset.
+Set `OTEL_SDK_DISABLED=true` to switch it off. The SDK stays out of the default install.
+Set a stable `service.instance.id` alias in `OTEL_RESOURCE_ATTRIBUTES` for a fixed worker pool.
+Each role gets its own suffix. Without an alias each process uses a fresh UUID.
+
+Call `airsweeper.telemetry.init` after spawning each process. The process owns one set of
+providers. Threads keep the job returned by `start` and pass its JSON token as `parent` to
+a worker. A parent can have several live jobs. Give each a distinct job object and call
+`finish` exactly once, including on failure. If the child logged the exception, the parent
+passes `reported=True` to mark its own failure without logging it twice. Pass a fixed
+registry of decoder names to `init`. Only recording jobs increment file counts.
+
+The dispatcher batches work away from decoding. Under overload the bounded queue can
+drop events. The loss gauge counts local dispatch losses, not remote delivery failures.
+Shutdown waits at most 850 ms, or 2.5 seconds during cold imports. A starved process
+can lose its last batch and prints a warning if the deadline passes.
+A phase span shows the interval observed by the program. A decoder span summarises
+the timer readings for that recording and decoder. Read
+`radio.duration` for their total. Its timestamp is the summary time because stages
+can overlap. Only the basename of a recording may appear in logs and spans. Omit it
+if names could identify people. Never pass decoded values as service or worker labels.
+
+For a program without hooks, run `python -m airsweeper.telemetry -- PROGRAM ARGS...`.
+The wrapper preserves the exit code, forwards output locally and reports only approved
+diagnostics. It sees the child lifetime. Internal stage timings require application hooks.
+
 ### Recording states
 
 ```text

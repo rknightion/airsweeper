@@ -1,0 +1,351 @@
+"""Live HTTP receiver, generated workloads and parsed OTLP messages."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+from airsweeper import telemetry as ot
+
+
+@pytest.fixture
+def receiver(monkeypatch):
+    seen = []
+    for signal in ("TRACES", "METRICS", "LOGS"):
+        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{signal}_ENDPOINT", raising=False)
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append((self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("localhost", 0), Sink) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://localhost:{server.server_port}")
+        monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+        try:
+            yield seen
+        finally:
+            ot.shutdown()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def signals(seen):
+    logs, spans, metrics = [], [], []
+    for endpoint, body in seen:
+        if endpoint == "/v1/logs":
+            for r in ExportLogsServiceRequest.FromString(body).resource_logs:
+                for scope in r.scope_logs:
+                    logs.extend(scope.log_records)
+        if endpoint == "/v1/traces":
+            for r in ExportTraceServiceRequest.FromString(body).resource_spans:
+                for scope in r.scope_spans:
+                    spans.extend(scope.spans)
+        if endpoint == "/v1/metrics":
+            for r in ExportMetricsServiceRequest.FromString(body).resource_metrics:
+                for scope in r.scope_metrics:
+                    metrics.extend(scope.metrics)
+    return logs, spans, metrics
+
+
+def test_overlapping(receiver):
+    ot.init("example")
+    first = ot.start("first.iq")
+    other = ot.start("second.iq")
+    worker = ot.start("first.iq", parent=first.token, kind="worker")
+    worker.phase("decode")
+    worker.stage("decode", 1, "dmr", passed=2)
+    worker.stage("decode", 3, "dmr", passed=3)
+    other.finish(seconds=10)
+    worker.finish(seconds=4)
+    first.finish(seconds=4)
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    assert sorted(s.name for s in spans) == [
+        "decode",
+        "queue",
+        "queue",
+        "queue",
+        "recording",
+        "recording",
+        "worker",
+    ]
+    child = next(s for s in spans if s.name == "worker")
+    assert child.trace_id.hex() == first.token["traceId"] != other.token["traceId"]
+    assert child.parent_span_id.hex() == first.token["spanId"] == child.links[0].span_id.hex()
+    assert {s.trace_id for s in spans} == {r.trace_id for r in logs}
+    assert {r.body.string_value for r in logs} >= {"start", "phase", "file_done", "finish"}
+    checks = next(m for m in metrics if m.name == "radio.job.checks")
+    assert sum(p.as_int for p in checks.sum.data_points) == 5
+    assert all("first.iq" not in str(m) for m in metrics)
+
+
+def test_exception_reported_once(receiver):
+    import socket
+
+    ot.init("example")
+    parent = ot.start()
+    child = ot.start(parent=parent.token, kind="worker")
+    child.phase("write")
+    child.child("python", 0.02, 1, b"never-export-this")
+    child.child("zstd", 0.03, 1, b"Broken pipe\n")
+    try:
+        raise ValueError("never-export-this")
+    except ValueError as exc:
+        child.finish(error=exc)
+    parent.finish(error="ValueError", reported=True)
+    ot.shutdown()
+    logs, spans, _ = signals(receiver)
+    assert sorted(s.name for s in spans) == ["queue", "queue", "recording", "worker", "write"]
+    worker = next(s for s in spans if s.name == "worker")
+    for span in spans:
+        left_queue = span.name == "queue" and span.parent_span_id == worker.span_id
+        assert span.status.code == (0 if left_queue else 2)
+    assert sum(len(s.events) for s in spans) == 1
+    (error,) = [r for r in logs if r.body.string_value == "failure"]
+    attrs = {a.key: a.value.string_value for a in error.attributes}
+    assert attrs["exception.type"] == "ValueError" and attrs["radio.phase"] == "write"
+    assert "test_exception_reported_once" in attrs["exception.stacktrace"]
+    assert error.trace_id.hex() == parent.token["traceId"]
+    raw = b"".join(body for _, body in receiver)
+    assert b"Broken pipe" in raw and b"never-export-this" not in raw
+    assert socket.gethostname().encode() not in raw
+
+
+def test_unsampled_and_disabled(receiver, monkeypatch):
+    ot.init("example")
+    incoming = {"traceId": "a" * 32, "spanId": "b" * 16, "traceFlags": 0}
+    ot.start(parent=incoming, kind="worker").finish()
+    ot.shutdown()
+    logs, spans, _ = signals(receiver)
+    assert not spans and logs and all(r.trace_id.hex() == incoming["traceId"] for r in logs)
+    receiver.clear()
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    ot.init("example")
+    job = ot.start()
+    assert job.token is None
+    job.phase("load")
+    job.finish()
+    ot.shutdown()
+    assert not receiver
+
+
+def test_sigterm(receiver):
+    import signal
+    import subprocess
+    import sys
+
+    code = """from airsweeper import telemetry as t
+import signal
+t.init('example')
+job=t.start()
+print(job.token['traceId'],flush=True)
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as proc:
+        assert proc.stdout is not None
+        trace = proc.stdout.readline().strip()
+        proc.terminate()
+        assert proc.wait(timeout=4) == -signal.SIGTERM
+    logs, spans, _ = signals(receiver)
+    assert sorted(s.name for s in spans) == ["queue", "recording"]
+    assert all(s.trace_id.hex() == trace and s.status.code == 2 for s in spans)
+    assert [r.body.string_value for r in logs].count("failure") == 1
+
+
+def test_command_exit_code(receiver):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "airsweeper.telemetry",
+            "--",
+            sys.executable,
+            "-c",
+            "import sys; print('private-argument',file=sys.stderr); sys.exit(7)",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=6,
+    )
+    assert result.returncode == 7
+    assert b"private-argument" in result.stderr
+    logs, spans, _ = signals(receiver)
+    (child,) = [r for r in logs if r.body.string_value == "child"]
+    assert {a.key: a.value.int_value for a in child.attributes}["radio.exit_code"] == 7
+    assert b"private-argument" not in b"".join(body for _, body in receiver)
+    assert any(s.name == "command" and s.status.code == 2 for s in spans)
+
+
+def test_disconnected_receiver_and_saturation(monkeypatch):
+    import socket
+    import time
+
+    with socket.socket() as closed:
+        closed.bind(("localhost", 0))
+        monkeypatch.setenv(
+            "OTEL_EXPORTER_OTLP_ENDPOINT", f"http://localhost:{closed.getsockname()[1]}"
+        )
+        monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+        started = time.monotonic()
+        ot.init("example")
+        work = ot.start()
+        for _ in range(4000):
+            work.stage("decode", 0.1, decoder="unknown")
+        work.finish()
+        ot.shutdown()
+        assert time.monotonic() - started < 4
+
+
+def test_skipped_recording(receiver):
+    ot.init("example")
+    job = ot.start()
+    job.phase("stage")
+    job.log("skip", reason="Cancelled")
+    job.finish()
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    assert "skip" in [r.body.string_value for r in logs]
+    assert "file_done" not in [r.body.string_value for r in logs]
+    assert all(s.status.code == 0 for s in spans)
+    assert any(s.name == "stage" and s.end_time_unix_nano >= s.start_time_unix_nano for s in spans)
+    total = next(m for m in metrics if m.name == "radio.job.files.done")
+    assert total.gauge.data_points[0].as_int == 0
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("outcome", ["load", "finish", "failure"])
+def test_queue_starts_at_recording_start(receiver, monkeypatch, explicit, outcome):
+    import time
+    from types import SimpleNamespace
+
+    now = time.time_ns()
+    clock = SimpleNamespace(time_ns=lambda: now, monotonic=time.monotonic)
+    monkeypatch.setattr(ot, "time", clock)
+    ot.init("example")
+    job = ot.start()
+    now += 1_000_000_000
+    if explicit:
+        job.phase("queue")
+    now += 2_000_000_000
+    if outcome == "load":
+        job.phase("load")
+        now += 4_000_000_000
+    job.finish(error=ValueError() if outcome == "failure" else None)
+    ot.shutdown()
+
+    _, spans, metrics = signals(receiver)
+    (root,) = [s for s in spans if s.name == "recording"]
+    (queued,) = [s for s in spans if s.name == "queue"]
+    assert queued.parent_span_id == root.span_id
+    assert queued.start_time_unix_nano == root.start_time_unix_nano
+    assert queued.end_time_unix_nano - queued.start_time_unix_nano == 3_000_000_000
+    assert queued.status.code == (2 if outcome == "failure" else 0)
+    if outcome == "load":
+        (load,) = [s for s in spans if s.name == "load"]
+        assert queued.end_time_unix_nano == load.start_time_unix_nano
+        assert load.end_time_unix_nano == root.end_time_unix_nano
+    else:
+        assert queued.end_time_unix_nano == root.end_time_unix_nano
+    duration = [m for m in metrics if m.name == "radio.job.stage.duration"][-1]
+    totals = {
+        next(a.value.string_value for a in p.attributes if a.key == "radio.phase"): p.sum
+        for p in duration.histogram.data_points
+    }
+    assert totals == ({"queue": 3, "load": 4} if outcome == "load" else {"queue": 3})
+    assert sum(totals.values()) == (root.end_time_unix_nano - root.start_time_unix_nano) / 1e9
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    [
+        "always_off",
+        "parentbased_always_off",
+        "parentbased_traceidratio",
+        "parentbased_always_on",
+        "always_on",
+    ],
+)
+def test_worker_obeys_root_sampling_across_processes(receiver, monkeypatch, sampler):
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", sampler)
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER_ARG", "0.5")
+    ot.init("example")
+    # Supply both ends of the ID range so the ratio case cannot pass by chance.
+    from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
+
+    ids = iter([1, 2**128 - 1, 2, 2**128 - 2])
+    monkeypatch.setattr(RandomIdGenerator, "generate_trace_id", lambda self: next(ids))
+    roots = [ot.start() for _ in range(4)]
+    tokens = [root.token for root in roots]
+    code = """import json, sys
+from airsweeper import telemetry as t
+t.init("example", "worker")
+for token in json.load(sys.stdin):
+    job = t.start(parent=token, kind="worker")
+    job.phase("decode")
+    job.finish()
+t.shutdown()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps(tokens),
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    for root in roots:
+        root.finish()
+    ot.shutdown()
+    logs, spans, _ = signals(receiver)
+    assert len({s.trace_id for s in logs}) == len(tokens)
+    selected = {s.trace_id.hex() for s in spans if s.name == "recording"}
+    assert {s.trace_id.hex() for s in spans} == selected
+    if sampler.endswith("always_off"):
+        assert not spans
+    elif sampler.endswith("always_on"):
+        assert len(selected) == len(tokens)
+    else:
+        assert 0 < len(selected) < len(tokens)
+    for token in tokens:
+        trace_id = token["traceId"]
+        assert bool(token["traceFlags"] & 1) == (trace_id in selected)
+        if trace_id in selected:
+            group = [s for s in spans if s.trace_id.hex() == trace_id]
+            assert sorted(s.name for s in group) == [
+                "decode",
+                "queue",
+                "queue",
+                "recording",
+                "worker",
+            ]
+            (worker,) = [s for s in group if s.name == "worker"]
+            assert worker.parent_span_id.hex() == token["spanId"] == worker.links[0].span_id.hex()
+
+
+def test_signal_specific_endpoint(receiver, monkeypatch):
+    import os
+
+    base = os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"]
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", base + "/custom/traces")
+    ot.init("example")
+    ot.start().finish()
+    ot.shutdown()
+    assert {path for path, _ in receiver} == {"/custom/traces"}
