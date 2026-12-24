@@ -42,10 +42,12 @@ items a stable event index. Imports without sample offsets retain their original
 
 ### Conversations
 
-After a call import or replacement, run `airsweeper listen conversations --database PATH`.
-Run `airsweeper listen conversations --dsn-file FILE` after each search sync. Each command
-rebuilds two derived tables in a transaction on that store alone. The first event key names the
-conversation. Earlier events added later can change that key. Membership points to local call
+A successful `listen import`, harvest or backfill rebuilds conversations before releasing
+the writer. Resuming an interrupted run also picks up earlier committed batches. Search sync
+updates membership in its import transaction. An unchanged sync can skip an up-to-date index.
+To regroup without decoding, run `airsweeper listen conversations --database PATH` locally or
+`airsweeper listen conversations --dsn-file FILE` for the search copy.
+The first event key names the conversation. Earlier events added later can change that key. Membership points to local call
 rows and cascades on deletion. No reader runs during grouping.
 
 Use `--list --output FILE` with the SQLite command for ordered JSON lines with the original
@@ -62,7 +64,8 @@ substantial overlap. Prefer an audio file, then better signal to noise, level an
 
 The rule in `src/airsweeper/listen_conversations.py` uses a system and call reference first.
 A group or a private pair can change channel only with a known system. Slots, access codes and
-tones partition every match. Unclassified destinations stay separate. Without a network reference,
+tones partition every match. DCS readings must agree on the complete set of equivalent
+code and polarity pairs. Unclassified destinations stay separate. Without a network reference,
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
 

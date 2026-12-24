@@ -149,6 +149,12 @@ def run(
         result = "failed"
         try:
             yield db, ident
+            if program in ("import", "harvest"):
+                from airsweeper.listen_conversations import rebuild
+
+                if not db.in_transaction:
+                    db.execute("BEGIN IMMEDIATE")
+                rebuild(db)
             result = "ok"
         finally:
             if result == "failed":

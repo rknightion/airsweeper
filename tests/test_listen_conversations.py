@@ -201,8 +201,8 @@ def test_list_without_transcripts_and_replacement(tmp_path):
     assert cli.main([*args, "--list", "--output", str(output)]) == 0
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert [(r["speaker"], r["version"], r["gap_seconds"]) for r in rows] == [
-        ("left", 1, 0),
-        ("right", 1, 1),
+        ("left", 2, 0),
+        ("right", 2, 1),
     ]
     assert rows[0]["id"] == rows[1]["id"]
     with listen_store.run(tmp_path / "listen.db", {}) as (db, _), db:
@@ -224,3 +224,64 @@ def test_missing_audio_keeps_paths_private(tmp_path, capsys):
     assert error.value.code == 2
     assert not out.exists()
     assert "missing-recording" not in capsys.readouterr().err
+
+
+def test_automatic_import_and_harvest_resume(tmp_path):
+    path = tmp_path / "listen.db"
+    (tmp_path / "calls.csv").write_text(
+        "recording,mode,mhz,utc,file,status,seconds\n"
+        "generated,am,440,2025-01-01T00:00:01Z,a.mp3,audio,1\n"
+        "generated,am,440,2025-01-01T00:00:03Z,b.mp3,audio,1\n"
+    )
+    for _ in range(2):
+        assert cli.main(["listen", "import", "--database", str(path), str(tmp_path)]) == 0
+        assert _read(tmp_path) == [("channel", 1, "1,2")]
+    import pytest
+
+    with pytest.raises(InterruptedError), listen_store.run(path, {}, program="harvest") as (db, _):
+        with db:
+            db.execute("DELETE FROM calls WHERE id=1")
+        raise InterruptedError
+    for _ in range(2):
+        with listen_store.run(path, {"backfill": True}, program="harvest"):
+            pass
+        assert _read(tmp_path) == [("channel", 1, "2")]
+        with closing(sqlite3.connect(path)) as db:
+            assert (
+                db.execute("SELECT id FROM conversations").fetchall()
+                == db.execute("SELECT event_key FROM calls").fetchall()
+            )
+
+
+def test_dcs_equivalent_readings_and_measured_gaps(tmp_path):
+    a = {
+        "mode": "business-fm",
+        "dcs_code": "023",
+        "inverted": False,
+        "alternatives": [{"code": "125", "inverted": True}],
+    }
+    b = {
+        "mode": "business-fm",
+        "dcs_code": "125",
+        "inverted": True,
+        "alternatives": [{"code": "023", "inverted": False}],
+    }
+    marine = {"mode": "marine-fm"}
+    args = _calls(
+        tmp_path,
+        (0, a),
+        (7, b),
+        (8, dict(b, alternatives=[])),
+        (15, a),
+        (20, marine),
+        (29, marine),
+        (39, marine),
+    )
+    assert cli.main(args) == 0
+    assert _read(tmp_path) == [
+        ("channel and tone", 1, "1,2"),
+        ("channel and tone", 1, "3"),
+        ("channel and tone", 1, "4"),
+        ("channel", 1, "5,6"),
+        ("channel", 1, "7"),
+    ]

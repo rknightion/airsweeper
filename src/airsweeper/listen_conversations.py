@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
     "dmr": 3,
@@ -22,14 +22,14 @@ GAPS = {
     "tetra": 3,
     "usb": 8,
     "lsb": 8,
-    "airband-am": 5,
+    "airband-am": 6,
     "military-am": 5,
     "am": 5,
     "nfm": 5,
-    "marine-fm": 5,
-    "business-fm": 5,
+    "marine-fm": 8,
+    "business-fm": 6,
     "repeater-fm": 5,
-    "short-fm": 5,
+    "short-fm": 6,
     "amateur-fm": 5,
 }
 
@@ -72,7 +72,15 @@ def _part(row):
     code = _label(f.get("code"))
     if f.get("colour") not in ("", None):
         code = f"CC {f['colour']}"
-    tone = (_label(f.get("ctcss_hz")), _label(f.get("dcs_code")), f.get("inverted"))
+    # A DCS ring can start on different bits. Only equal sets of readings
+    # identify the same ring. Partial intersections would bridge distinct codes.
+    dcs = set()
+    if code_value := _label(f.get("dcs_code")):
+        dcs.add((code_value, f.get("inverted")))
+        for reading in f.get("alternatives") or []:
+            if isinstance(reading, dict) and reading.get("code"):
+                dcs.add((str(reading["code"]), reading.get("inverted")))
+    tone = (_label(f.get("ctcss_hz")), frozenset(dcs))
     # Missing evidence is never a wildcard. Even a network reference can be reused.
     conflict = group and (f.get("group") is False or (dst and dst != group))
     if conflict:
@@ -88,7 +96,7 @@ def _part(row):
         reason = "call identifier"
     elif audience[0] != "unknown":
         reason = audience[0]
-    elif any(tone[:2]):
+    elif any(tone):
         reason = "channel and tone"
     elif slot is not None or code:
         reason = "channel and access"
@@ -169,7 +177,8 @@ _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_secon
  JOIN protocol p ON p.id=e.protocol_id WHERE c.status!='failed' ORDER BY e.t,e.event_key"""
 
 
-def _build(db, *, replica=False):
+def rebuild(db, *, replica=False):
+    """Replace derived rows within the writer transaction after a completed run."""
     target = "call(event_id)" if replica else "calls(id)"
     stamp = "timestamptz" if replica else "TEXT"
     db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
@@ -307,7 +316,7 @@ def _run(args, query):
             with pg.connect(listen_search.private(args.dsn_file), connect_timeout=12) as db:
                 db.execute("SET LOCAL search_path=radio,public")
                 db.execute("SELECT pg_advisory_xact_lock(119323301)")
-                counts = _build(db, replica=True)
+                counts = rebuild(db, replica=True)
         except pg.Error as error:
             raise ValueError("search copy unavailable") from error
     else:
@@ -326,6 +335,6 @@ def _run(args, query):
                     for row in rows:
                         print(json.dumps(dict(row)), file=stream)
                 return 0
-            counts = _build(db)
+            counts = rebuild(db)
     print(json.dumps(counts, sort_keys=True))
     return 0
