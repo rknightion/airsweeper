@@ -47,7 +47,7 @@ class Calls:
     def _close(self, key: tuple) -> None:
         part = self.open.pop(key)
         row = part.row
-        if row.get("metadata_only") or row.get("encrypted"):
+        if row.get("encrypted"):
             return
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             folder = Path(tmp)
@@ -99,11 +99,16 @@ class Calls:
                 for k in ("frequency_hz", "mode", "slot", "source", "destination", "code", "colour")
             )
             onset = self._tick(item["sample_offset"])
+            if item.get("encrypted") and not item["seconds"]:
+                if self.owned is not False and first <= item["sample_offset"] < stop:
+                    self.present = True
+                    result.append(("calls", {**item, "file": ""}))
+                continue
             start = max(left, onset)
             end = min(right, onset + round(item["seconds"] * RATE))
             if end <= start:
                 continue
-            self.present |= not item.get("encrypted", False)
+            self.present = True
             if key in self.open:
                 if self.open[key].end < start:
                     self._close(key)
@@ -127,16 +132,10 @@ class Calls:
                 part = self.open[key]
                 until = min(end, part.first + MAX_SAMPLES)
                 if item.get("encrypted"):
-                    part.row.update(encrypted=True, file="")
-                elif item.get("metadata_only"):
-                    part.row.update(
-                        metadata_only=True,
-                        file="",
-                        privacy="unknown",
-                        status="privacy-unknown",
-                        privacy_reason=item.get("privacy_reason"),
-                    )
+                    part.row.update(encrypted=True, status="encrypted-skip", file="")
                 else:
+                    if item.get("encrypted") is False and not part.row.get("encrypted"):
+                        part.row["encrypted"] = False
                     part.audio.append((self.root / item["file"], start - onset, until - start))
                 part.end = until
                 seconds = (part.end - part.first) / RATE

@@ -187,9 +187,8 @@ Backfill follows calls that start in the selected interval until silence,
 a gap, the part limit or the end of the recording. It leaves other starts
 outside that interval alone. A shorter retry cannot truncate a stored
 call at the same start. A failed final encode affects only its reader.
-An unresolved DMR call can be checked against adjacent IQ before joining.
-A `privacy-unknown`
-row retains its sample offset and reason without an MP3. The interval
+An encrypted call keeps its metadata without audio. A missing encryption
+flag does not suppress audio or trigger a second pass. The interval
 index lets you replay from the original. The harvest withholds new sample
 caches on overlapping channels during the affected minutes. Use
 `--read-from original` to revisit an indexed window from its parent.
