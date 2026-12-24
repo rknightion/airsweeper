@@ -274,6 +274,11 @@ def _observation(db: sqlite3.Connection, identity: tuple, row: dict) -> None:
     )
 
 
+def call_index(source, destination) -> int:
+    """A protected pair may share its onset and slot with other pairs."""
+    return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
+
+
 def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path) -> None:
     r = _source(r, row, folder)
     uid = identity(r)
@@ -282,6 +287,8 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
     encrypted = int(str(row.get("encrypted", "")).lower() not in ("", "none", "0", "false"))
+    if kind == "calls" and encrypted and "event_index" not in row:
+        row = {**row, "event_index": call_index(row.get("source"), row.get("destination"))}
     typed = normalise(row, protocol, kind)
     fields = json.dumps(typed, ensure_ascii=False, allow_nan=False, sort_keys=True)
     if "sample_offset" in row and (
@@ -321,20 +328,38 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             str(row.get("slot") or ""),
             row.get("event_index", 0),
         )
-        if "sample_offset" not in row and not row.get("event_index"):
+        if "sample_offset" not in row and (
+            "event_index" not in row
+            or (
+                encrypted
+                and row["event_index"] == call_index(row.get("source"), row.get("destination"))
+            )
+        ):
             # Accept checkpoints and imports written with the old filename-based key.
             old = db.execute(
                 """SELECT event_key FROM calls WHERE recording=? AND frequency_hz=?
-                AND protocol=? AND utc=? AND coalesce(slot,0)=? AND json_extract(fields,'$.event_index') IS NULL LIMIT 1""",
-                (rec, hz, protocol, utc, int(row.get("slot") or 0)),
+                AND protocol=? AND utc=? AND coalesce(slot,0)=? AND json_extract(fields,'$.event_index') IS NULL
+                AND encrypted=? AND (?=0 OR (coalesce(source,'')=? AND coalesce(destination,'')=?)) LIMIT 1""",
+                (
+                    rec,
+                    hz,
+                    protocol,
+                    utc,
+                    int(row.get("slot") or 0),
+                    encrypted,
+                    encrypted,
+                    str(row.get("source") or ""),
+                    str(row.get("destination") or ""),
+                ),
             ).fetchone()
-            if old:
-                key = old[0]
+            if old and old[0] != key:
+                db.execute("UPDATE calls SET event_key=? WHERE event_key=?", (key, old[0]))
         db.execute(
             """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,slot,seconds,source,destination,encrypted,mp3,fields)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,mp3=excluded.mp3,run=excluded.run,
         status=excluded.status,seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted
-        WHERE calls.mp3 IS NULL OR (excluded.mp3 IS NOT NULL AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))""",
+        WHERE (calls.mp3 IS NULL AND (excluded.mp3 IS NOT NULL OR coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0)))
+        OR (excluded.mp3 IS NOT NULL AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))""",
             (
                 key,
                 run_id,

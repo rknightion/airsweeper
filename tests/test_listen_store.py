@@ -523,3 +523,163 @@ def test_reader_metadata(tmp_path):
                     [("messages", dict(row, decoded=dict(decoded, measurements=invalid)))],
                     {"path": "test"},
                 )
+
+
+def test_replay_matches_clean_export(tmp_path, monkeypatch):
+    """An independent model of the rows, including coincident calls on one slot."""
+    import hashlib
+    import random
+    from datetime import UTC, datetime, timedelta
+
+    from airsweeper import listen
+    from airsweeper.listen.sync import Transmission
+
+    rng = random.Random(346)
+    hz = 440_000_000
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    path = tmp_path / "channel"
+    np.ones(4800, np.complex64).tofile(path)
+    monkeypatch.setattr(listen, "transmissions", lambda *_: [Transmission(0, 4800, 0, "dmr", True)])
+    expected_calls = set()
+    expected_messages = set()
+    clean, replay = [], []
+    for k in range(5):
+        source = tmp_path / str(k) / "same.iq"
+        source.parent.mkdir()
+        source.touch()
+        cut = listen.Cut(
+            source,
+            start,
+            48000,
+            hz,
+            48000,
+            "cf32_le",
+            1.0,
+            0,
+            4800,
+            (),
+            "test",
+            source_samples=9600,
+        )
+        pairs = [(str(i), str(rng.randrange(10))) for i in range(rng.randint(2, 6))]
+        encrypted = [listen.Call(None, 0, 0.1, 1, dst, src, encrypted=True) for src, dst in pairs]
+
+        def decode(*_, items=encrypted):
+            return items, []
+
+        monkeypatch.setattr(listen, "decode", decode)
+        for src, dst in pairs:
+            expected_calls.add((str(source), "encrypted-skip", src, dst, 0.1))
+        expected_calls.add((str(source), "audio", "7", "3", 1.0))
+        messages = []
+        for j in range(rng.randint(1, 5)):
+            messages.append(
+                {
+                    "utc": (start + timedelta(milliseconds=j)).isoformat(),
+                    "mode": "test",
+                    "frequency_hz": hz,
+                    "sample_offset": j * 48,
+                    "passed": True,
+                    "check": "test",
+                    "decoded": {"text": str(j)},
+                }
+            )
+            expected_messages.add((str(source), str(j)))
+        for attempt in range(5):
+            rng.shuffle(encrypted)
+            batch = listen._channel(cut, hz, path, "dmr", "mp3", listen.Dsd(), None, database=True)
+            full = attempt in (0, 3)
+            batch.calls.append(
+                {
+                    "mode": "dmr",
+                    "utc": (start + timedelta(seconds=1)).isoformat(),
+                    "frequency_hz": hz,
+                    "source": "7",
+                    "destination": "3",
+                    "slot": 1,
+                    "seconds": 1.0 if full else 0.5,
+                    "file": "test.mp3",
+                    "status": "audio",
+                }
+            )
+            batch.messages = list(messages if attempt % 2 == 0 else [])
+            rng.shuffle(batch.messages)
+            batch.data_saved = attempt % 2 == 0
+            job = (cut.recording(), f"{k}/{attempt}", vars(batch))
+            if attempt == 0:
+                clean.append(job)
+            replay.append(job)
+    rng.shuffle(replay)
+
+    def simulate(name, jobs, workers):
+        dbfile = tmp_path / name
+
+        def write(job):
+            with listen_store.run(dbfile, {}) as writer:
+                listen_store.save_batch(writer, tmp_path, *job)
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(write, jobs))
+        with closing(sqlite3.connect(dbfile)) as db:
+            calls = db.execute(
+                "select path,status,source,destination,c.seconds from calls c join recordings r on c.recording=r.id"
+            ).fetchall()
+            messages = db.execute(
+                "select path,text from messages m join recordings r on m.recording=r.id"
+            ).fetchall()
+            assert len(calls) == len(expected_calls) and set(calls) == expected_calls
+            assert len(messages) == len(expected_messages) and set(messages) == expected_messages
+            assert db.execute("select count(*) from runs where result='ok'").fetchone() == (
+                len(jobs),
+            )
+            return [sorted(db.execute("select event_key from " + t)) for t in ("calls", "messages")]
+
+    assert simulate("clean.db", clean, 1) == simulate("replay.db", replay + replay, 5)
+
+    # Freeze the loose export key as it was before recording metadata was added.
+    out = tmp_path / "old"
+    out.mkdir(mode=0o700)
+    info = source.stat()
+    legacy = f"Cut(data={source!r}, start={start!r}, rate=48000, centre={hz}, width=48000, datatype='cf32_le', scale=1.0, first=0, stop=4800, frames=(), receiver='test')"
+    key = hashlib.sha256(
+        f"({legacy}, {info.st_size}, {info.st_mtime_ns}, {hz}, 'aprs', 'mp3')".encode()
+    ).hexdigest()
+    (out / listen.STATE).write_text(json.dumps([key, [], [], []]) + "\n")
+    monkeypatch.setattr(listen, "find", lambda *_: [(cut, [hz])])
+    monkeypatch.setattr(listen, "extract", lambda *_: pytest.fail("repeated old checkpoint"))
+    for _ in range(2):
+        listen.listen(listen.Folder(tmp_path), [], out, [hz], "aprs", "mp3", None, None)
+    assert len((out / listen.STATE).read_text().splitlines()) == 1
+
+
+def test_unindexed_protected_pair_upgrade(tmp_path):
+    recording = {"path": "generated"}
+    row = {
+        "mode": "test",
+        "utc": "2025-01-01T00:00:00Z",
+        "frequency_hz": 1000,
+        "encrypted": True,
+        "status": "encrypted-skip",
+        "slot": 1,
+        "source": "1",
+        "destination": "2",
+    }
+    with listen_store.run(tmp_path / "out.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("calls", row)], recording)
+        with db:
+            db.execute(
+                "UPDATE calls SET event_key='legacy',fields=json_remove(fields,'$.event_index')"
+            )
+        for _ in range(2):
+            listen_store.write(
+                db,
+                run,
+                tmp_path,
+                [
+                    ("calls", dict(row, destination="3")),
+                    ("calls", row),
+                    ("calls", dict(row, event_index=4)),
+                ],
+                recording,
+            )
+        assert db.execute("select count(*) from calls").fetchone()[0] == 3

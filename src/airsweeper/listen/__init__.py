@@ -123,10 +123,75 @@ class Batch:
     data_saved: bool = False
 
 
-def _key(cut: Cut, hz: int, mode: str, codec: str) -> str:
-    info = cut.data.stat()
-    settings = (cut, info.st_size, info.st_mtime_ns, hz, mode, codec)
-    return hashlib.sha256(repr(settings).encode()).hexdigest()
+def _checkpoint(
+    cut: Cut, hz: int, mode: str, codec: str, batches: dict[str, Batch], out: Path | None
+) -> str:
+    """Version the explicit settings. Dataclass additions must not invalidate a run."""
+    settings = {
+        "version": 1,
+        "first": cut.first,
+        "stop": cut.stop,
+        "hz": hz,
+        "mode": mode,
+        "codec": codec,
+    }
+    if out is None:
+        info = cut.data.stat()
+        settings.update(
+            data=str(cut.data),
+            start=cut.start.isoformat(),
+            rate=cut.rate,
+            centre=cut.centre,
+            width=cut.width,
+            datatype=cut.datatype,
+            scale=cut.scale,
+            frames=cut.frames,
+            receiver=cut.receiver,
+            size=info.st_size,
+            mtime_ns=info.st_mtime_ns,
+        )
+    else:
+        settings.update(recording=listen_store.identity(cut.recording()), output=str(out.resolve()))
+    key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    if key in batches or not batches:
+        return key
+    if out is None:
+        # Old loose reports keyed the Python spelling of the original eleven
+        # fields. Rebuild only those bytes, independently of the current Cut.
+        names = [
+            "data",
+            "start",
+            "rate",
+            "centre",
+            "width",
+            "datatype",
+            "scale",
+            "first",
+            "stop",
+            "frames",
+            "receiver",
+        ]
+        for fields in (
+            names,
+            [*names, "source_start", "source_samples", "source_centre", "checksum"],
+        ):
+            values = ", ".join(f"{name}={getattr(cut, name)!r}" for name in fields)
+            old = f"(Cut({values}), {settings['size']}, {settings['mtime_ns']}, {hz!r}, {mode!r}, {codec!r})"
+            previous = hashlib.sha256(old.encode()).hexdigest()
+            if previous in batches:
+                batches[key] = batches.pop(previous)
+                break
+    else:
+        previous = hashlib.sha256(
+            repr((settings["recording"], cut.first, cut.stop, hz, mode, codec)).encode()
+        ).hexdigest() + str(out.resolve())
+        for suffix in ("", "True", "False"):
+            if old_batch := batches.get(previous + suffix):
+                if suffix:
+                    old_batch.data_saved = suffix == "True"
+                batches[key] = old_batch
+                break
+    return key
 
 
 def _channel(
@@ -259,6 +324,15 @@ def _channel(
                             "destination": call.talkgroup,
                             "source": call.source,
                             "encrypted": call.encrypted,
+                            **(
+                                {
+                                    "event_index": listen_store.call_index(
+                                        call.source, call.talkgroup
+                                    )
+                                }
+                                if call.encrypted and database
+                                else {}
+                            ),
                             "file": file,
                         }
                     )
@@ -398,24 +472,10 @@ def listen(
             batches = _resume(out)
         published = False
         for cut, wanted in find(folder, paths, sorted(set(frequencies)), after, before):
-            keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
-            if store:
-                uid = listen_store.identity(cut.recording())
-                keys = {
-                    hz: hashlib.sha256(
-                        repr((uid, cut.first, cut.stop, hz, mode, codec)).encode()
-                    ).hexdigest()
-                    + str(out.resolve())
-                    for hz in wanted
-                }
-                for key in keys.values():
-                    # Read checkpoints written before data was an upgrade.
-                    if key not in batches:
-                        for enabled in (True, False):
-                            if old := batches.get(key + str(enabled)):
-                                old.data_saved = enabled
-                                batches[key] = old
-                                break
+            keys = {
+                hz: _checkpoint(cut, hz, mode, codec, batches, out if store else None)
+                for hz in wanted
+            }
             pending = [
                 hz
                 for hz, key in keys.items()
