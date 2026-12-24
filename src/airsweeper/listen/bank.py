@@ -40,9 +40,14 @@ def _blocks(cut: Cut, count: int) -> Iterator[IQ]:
         raw = stack.enter_context(cut.data.open("rb"))
         start = cut.first
         stream: BinaryIO | zstd.ZstdFile = raw
-        if raw.peek(4)[:4] == b"\x28\xb5\x2f\xfd":
+        compressed = raw.peek(4)[:4] == b"\x28\xb5\x2f\xfd"
+        if cut.compressed and not compressed:
+            raise ValueError("invalid compressed samples")
+        if compressed:
             if cut.frames:
                 second, start = divmod(start, cut.rate)
+                if second >= len(cut.frames):
+                    raise ValueError("incomplete frame index")
                 raw.seek(cut.frames[second])
             stream = stack.enter_context(zstd.ZstdFile(raw, "rb"))
         if start:
@@ -55,7 +60,7 @@ def _blocks(cut: Cut, count: int) -> Iterator[IQ]:
             while True:
                 data = future.result()
                 if not data.size:
-                    if left and (cut.frames or stream is raw):
+                    if left and (cut.known_end or cut.frames or stream is raw):
                         raise ValueError(f"{cut.data} ended early")
                     break
                 if left is not None:

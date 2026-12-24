@@ -106,6 +106,61 @@ def test_prefer_narrow_and_date_gaps(tmp_path):
     assert result[1][0].start == utc("2026-01-01T00:00:02Z")
 
 
+@pytest.mark.parametrize(
+    "damage", ["missing", "bad_json", "bad_header", "short", "truncated_zstd", "early_zstd"]
+)
+def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
+    folder = Folder(programs)
+    iq = f.make_dmr_base(np.random.default_rng(1), 2)
+    meta = write_scene(folder.recordings, "a", iq, HZ, RATE)
+    write_scene(folder.recordings, "b", iq, HZ, RATE)
+    data = folder.recordings / meta.file
+    header = folder.recordings / "a.sigmf-meta"
+    original = data.read_bytes()
+    text = header.read_bytes()
+    if damage == "missing":
+        data.unlink()
+    elif damage == "bad_json":
+        header.write_text("not valid metadata")
+    elif damage == "bad_header":
+        doc = json.loads(text)
+        del doc["captures"][0]["core:frequency"]
+        header.write_text(json.dumps(doc))
+    elif damage == "short":
+        data.write_bytes(original[:1000])
+    elif damage == "early_zstd":
+        data.write_bytes(zstd.compress(original[:1000]))
+    else:
+        data.write_bytes(zstd.compress(original)[:200])
+    out = programs / "result"
+    args = ["listen", "440", "--data", str(programs), "--out", str(out)]
+    assert cli.main(args) == 1
+    err = capsys.readouterr().err
+    assert "1 failed" in err
+    with (out / "calls.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert sorted(row["status"] for row in rows) == ["audio", "encrypted-skip", "failed"]
+    assert len(list(out.glob("*.mp3"))) == 1
+    assert not list(out.glob(".listen-*"))
+    data.write_bytes(original)
+    header.write_bytes(text)
+    assert cli.main(args) == 0
+    assert len(list(out.glob("*.mp3"))) == 2
+    assert "failed" not in (out / "calls.csv").read_text()
+
+
+def test_broken_narrow_cut_leaves_wider_recording_available(programs):
+    folder = Folder(programs)
+    iq = f.make_dmr_base(np.random.default_rng(1), 2)
+    meta = write_scene(folder.recordings, "narrow", iq, HZ, RATE)
+    write_scene(folder.recordings, "wide", np.repeat(iq, 2), HZ, 2 * RATE)
+    (folder.recordings / meta.file).write_bytes(b"short")
+    out = programs / "out"
+    assert cli.main(["listen", "440", "--data", str(programs), "--out", str(out)]) == 1
+    assert len(list(out.glob("*.mp3"))) == 1
+    assert "wide.sigmf-data" in (out / "calls.csv").read_text()
+
+
 def test_gate_preserves_continuous_and_weak_calls():
     rng = np.random.default_rng(12)
     iq = f.make_dmr_base(rng, 12)
