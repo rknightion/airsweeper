@@ -13,6 +13,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper.listen_fields import page
+from airsweeper.listen_readers import ReaderError
 
 NAME = "multimon-ng"
 VERSION = 1
@@ -242,7 +243,7 @@ def _read(pcm, mode):
             timeout=45,
         )
     except OSError, subprocess.SubprocessError:
-        raise ValueError("multimon-ng failed to read the channel") from None
+        raise ReaderError("multimon-ng failed to read the channel") from None
     for line in result.stdout.decode("latin1").splitlines():
         if mode == "pocsag":
             if m := re.match(r"^POCSAG(512|1200|2400): Address:", line):

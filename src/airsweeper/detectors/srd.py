@@ -209,12 +209,14 @@ def _bursts(
         whole = (b - a) / rate
         if whole < 0.001:
             break
-        b = min(b, a + round((limit_s if slow else BURST_S) * rate))
+        if maximum is not None:
+            b = min(b, a + round((limit_s if slow else BURST_S) * rate))
         envelope = subject.envelope[a:b]
         if not background and envelope.std() > 0.5 * envelope.mean():
             continue
         track = subject.phase_step_hz[a : b - 1].astype(np.float64)
-        low, high = np.percentile(track, [5, 95])
+        # Long keyed carriers can spend less than 5% of their time in modulation.
+        low, high = np.percentile(track, [5, 95] if maximum is not None else [0.1, 99.9])
         out.append(
             _Burst(
                 subject.iq[max(piece.start, a - pad) : min(piece.stop, b + pad)],

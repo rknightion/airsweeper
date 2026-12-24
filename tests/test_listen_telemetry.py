@@ -68,3 +68,50 @@ def test_listen_bad_header_and_short_samples(programs, receiver):
     assert sum(s.name == "recording" for s in spans) == 2
     assert sum(r.body.string_value == "failure" for r in logs) == 2
     assert all(b"private diagnostic" not in body for _, body in receiver)
+
+
+def test_store_results_identical_with_telemetry(tmp_path, receiver, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import numpy as np
+
+    from airsweeper.synth import srd
+    from airsweeper.synth.scene import write_scene
+
+    frame = srd.e9ca(np.random.default_rng(11))
+    iq = np.pad(np.tile(frame, 2), 12000)
+    write_scene(tmp_path / "recordings", "sample", iq.astype("c8"), 440000000, 240000)
+    results = []
+    for flag in ("true", "false"):
+        monkeypatch.setenv("OTEL_SDK_DISABLED", flag)
+        out = tmp_path / flag
+        db = out / "listen.db"
+        args = [
+            "listen",
+            "440",
+            "--data",
+            str(tmp_path),
+            "--out",
+            str(out),
+            "--mode",
+            "e9ca",
+            "--save-data",
+            "--database",
+            str(db),
+        ]
+        for _ in range(2):
+            assert cli.main(args) == 0
+        with closing(sqlite3.connect(db)) as conn:
+            results.append(
+                conn.execute(
+                    "SELECT utc,sample_offset,fields FROM messages ORDER BY sample_offset"
+                ).fetchall()
+            )
+        if flag == "true":
+            assert not receiver
+    assert results[0] == results[1] and len(results[0]) == 2
+    logs, spans, _ = signals(receiver)
+    assert any(s.name == "worker" for s in spans)
+    assert any(r.body.string_value == "skip" for r in logs)
+    assert all(b"frame_hex" not in body and b"body_hex" not in body for _, body in receiver)

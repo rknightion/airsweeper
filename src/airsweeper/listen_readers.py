@@ -60,3 +60,7 @@ def reader(mode: str):
     if mode not in PACKET_READERS:
         raise ValueError("unknown packet mode")
     return import_module(f"airsweeper.{PACKET_READERS[mode]}")
+
+
+class ReaderError(ValueError):
+    """An external process failed. The channel can be retried."""

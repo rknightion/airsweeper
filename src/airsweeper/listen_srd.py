@@ -28,6 +28,9 @@ def bursts(iq, rate, mode):
     candidate = Candidate(0, -rate // 2, rate // 2, 0, 1, 1, 1, spans)
     x = np.asarray(iq, np.complex64)
     noise = float(np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 10))
+    # A carrier filling the cut has no quiet samples to estimate its floor.
+    if noise and np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 90) < 2 * noise:
+        noise = 0.0
     channel = Channel(candidate, rate, x, spans, noise)
     narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
     pad = {"paired-fsk": 0.001, "paired-2400": 0.001, "mbus-n-b": 0.003}.get(mode)

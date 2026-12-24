@@ -188,3 +188,77 @@ def test_coherent_and_observations(tmp_path, mode):
             else:
                 assert checked == 0 and observed > 0
                 assert conn.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("continuous", [True, False])
+def test_packets_after_survey_limit(continuous):
+    from airsweeper.listen_devices import packets
+
+    rate = 240000
+    frame = srd.e9ca(np.random.default_rng(11))
+    iq = np.zeros(2 * rate, "c8")
+    if continuous:
+        iq[:] = 1
+    iq[rate // 20 : int(1.6 * rate)] = 1
+    for start in [0.6, 0.99, 1.35]:
+        at = round(start * rate)
+        iq[at : at + len(frame)] = frame
+    times = [t for t, *_ in packets(iq, rate, "e9ca")]
+    assert times == pytest.approx([0.6, 0.99, 1.35], abs=0.0003)
+
+
+@pytest.mark.parametrize("mode", ["sensor-rtl433", "pocsag"])
+@pytest.mark.parametrize("timeout", [True, False])
+def test_external_retry(tmp_path, monkeypatch, mode, timeout):
+    import subprocess
+
+    from airsweeper.synth import paging
+
+    attempts = []
+
+    def external(cmd, **kwargs):
+        attempts.append(cmd[0])
+        if len(attempts) == 1:
+            if timeout:
+                raise subprocess.TimeoutExpired(cmd, 1)
+            raise subprocess.CalledProcessError(2, cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"")
+
+    monkeypatch.setattr(subprocess, "run", external)
+    if mode == "pocsag":
+        iq, rate = paging.make_pocsag(np.random.default_rng(1), 6), 48000
+    else:
+        iq, rate = np.ones(100000, "c8"), 1000000
+    for i in range(2):
+        write_scene(
+            tmp_path / "recordings",
+            f"sample{i}",
+            iq,
+            440000000,
+            rate,
+            start=f"2026-01-01T00:0{i}:00Z",
+        )
+    db = tmp_path / "store.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    for result, expected in [(1, 1), (0, 0)]:
+        assert cli.main(args) == result
+        with closing(sqlite3.connect(db)) as conn:
+            states = [
+                json.loads(row[0])["retry"] for row in conn.execute("select batch from progress")
+            ]
+            assert len(states) == 2 and sum(map(bool, states)) == expected
+    before = len(attempts)
+    assert before >= 3
+    assert cli.main(args) == 0 and len(attempts) == before

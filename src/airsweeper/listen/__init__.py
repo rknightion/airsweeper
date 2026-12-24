@@ -31,7 +31,7 @@ from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
 from airsweeper.listen_devices import DEVICES
 from airsweeper.listen_devices import packets as device_packets
-from airsweeper.listen_readers import NARROW_MODES, reader
+from airsweeper.listen_readers import NARROW_MODES, ReaderError, reader
 from airsweeper.storage import Folder
 
 FIELDS = (
@@ -272,18 +272,23 @@ def _channel(
     if not path.stat().st_size:
         return Batch()
     iq = np.memmap(path, dtype=np.complex64, mode="r")
-    return decode_channel(
-        cut,
-        hz,
-        iq,
-        mode,
-        codec,
-        decoder,
-        work=path.parent,
-        previous=previous,
-        upgrade=upgrade,
-        database=database,
-    )
+    try:
+        return decode_channel(
+            cut,
+            hz,
+            iq,
+            mode,
+            codec,
+            decoder,
+            work=path.parent,
+            previous=previous,
+            upgrade=upgrade,
+            database=database,
+        )
+    except ReaderError as error:
+        # No partial packets or artificial voice calls. A fresh pass reads the channel again.
+        diagnostics.failure(error)
+        return Batch(retry=[0])
 
 
 def _canonical(mode: str) -> str:
