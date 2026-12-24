@@ -108,6 +108,37 @@ checked frame in that window with `candidate_limit_reached`.
 It saves the header and carrier offset. Simultaneous carriers use the offset
 as the event index. The check detects radio errors and leaves the MAC unverified.
 
+## Local speech transcription
+
+Run `airsweeper listen transcribe --database calls/listen.db --config speech.toml`.
+Add `--call 42` to process only row 42 of `calls`. Use FFmpeg and a local OpenAI-compatible
+transcription server that accepts MP3 and returns verbose JSON with timed segments.
+
+```toml
+[speech]
+endpoint = "http://127.0.0.1:9000/v1/audio/transcriptions"
+model = "general"
+version = "1"
+verifier = "second"
+verifier_version = "1"
+```
+
+Use two distinct model names and change their versions when replacing weights. The client
+accepts only numeric loopback HTTP addresses with an explicit port. It ignores proxies and
+refuses redirects. Keep both models local and disable request and response logging.
+
+Each clear MP3 gets one row in `call_transcripts`. The reader checks the rhythm, frequency
+content and level changes before sending speech to either model. It also checks each segment.
+It withholds text on weak scores, stock replies or disagreement about the language or words.
+The trust score is the minimum of the geometric mean token probability and the complement
+of the no-speech probability across both models' segments. It cannot prove a word is correct.
+Segment times are seconds from the start of the MP3.
+
+The `transcript_document` view exposes accepted text locally. The search copy and embedding
+job do not read this view. A `no_speech` or `speech_not_understood` row has no text.
+These results count as complete too. Each call commits separately. Rerun after an error to
+resume. Changing either model version replaces each result on success.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
@@ -990,7 +1021,7 @@ Dependencies that Debian does not package are left out of version 1.
 | False names from local interference | interference detectors run on every slice; negative scenes gate CI |
 | A generator repeats a detector's mistake | independent decoder checks; status per detector is public |
 | Breadth leads to many shallow detectors | first-tier families must meet the bar; a detector that misses it is capped at `likely` and marked experimental |
-| A user breaks the law by reading messages | content is off, named per type, and explained; no speech is ever decoded |
+| A user breaks the law by reading messages | content is off, named per type, and explained; speech transcription requires a separate offline command |
 | The page is exposed: it has no login | local by default, `Host` check, samples only to localhost, read-only interface |
 | Hostile input: imported files, or radio signals crafted to break a decoder | import checks sizes and types and never unpickles; decoders run in a child with limits, as a non-root user with no added rights |
 | Examine falls far behind on a 10 MS/s sweep | expected and shown on the page; it does not hold raw samples or stop recording |

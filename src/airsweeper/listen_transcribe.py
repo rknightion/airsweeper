@@ -1,0 +1,281 @@
+"""Local transcription of clear offline calls. Never send results to the survey or search copy."""
+
+import argparse
+import json
+import math
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+import tomllib
+from collections import Counter
+from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import numpy as np
+
+from airsweeper import listen_store
+from airsweeper.detectors.analogue import AUDIO_HZ, speech
+
+VERSION = "1"
+
+
+@dataclass(frozen=True)
+class Settings:
+    endpoint: str
+    model: str
+    version: str
+    verifier: str
+    verifier_version: str
+
+    def __post_init__(self):
+        if not all(isinstance(s, str) and s.strip() for s in vars(self).values()):
+            raise ValueError
+        url = urlsplit(self.endpoint)
+        if (
+            url.scheme != "http"
+            or url.hostname not in ("127.0.0.1", "::1")
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or not url.path
+            or not url.port
+            or self.model == self.verifier
+        ):
+            raise ValueError
+
+
+def _request(endpoint: str, model: str, mp3: bytes) -> dict:
+    # A direct connection ignores environment proxies and never follows redirects.
+    url = urlsplit(endpoint)
+    boundary = secrets.token_hex(24)
+    body = b""
+    for key, value in (("model", model), ("response_format", "verbose_json"), ("temperature", "0")):
+        body += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+    body += (
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="call.mp3"\r\n'
+            "Content-Type: audio/mpeg\r\n\r\n"
+        ).encode()
+        + mp3
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    client = HTTPConnection(url.hostname or "", url.port, timeout=60)
+    try:
+        client.request(
+            "POST", url.path, body, {"Content-Type": "multipart/form-data; boundary=" + boundary}
+        )
+        response = client.getresponse()
+        if response.status != 200:
+            raise ValueError
+        return json.loads(response.read())
+    finally:
+        client.close()
+
+
+def _pcm(mp3: bytes) -> np.ndarray:
+    raw = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-f",
+            "mp3",
+            "-i",
+            "pipe:0",
+            "-ac",
+            "1",
+            "-ar",
+            str(AUDIO_HZ),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        input=mp3,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=60,
+    ).stdout
+    if not raw:
+        raise ValueError
+    return np.frombuffer(raw, "<i2").astype(float) / 32768
+
+
+def _heard(audio: np.ndarray) -> bool:
+    if np.max(np.abs(audio), initial=0) <= 0.001 or not speech(audio, "flat").margin_db > 0:
+        return False
+    # MP3 coding can give stationary noise a rhythm after spectral subtraction.
+    # Require 4 dB of variation in the original 32 ms frames as well.
+    frames = audio[: len(audio) // 256 * 256].reshape(-1, 256)
+    power = np.mean(frames**2, axis=1)
+    active = power[power > power.max() * 0.001]
+    if len(active) < 12:
+        return False
+    low, high = np.percentile(active, [10, 90])
+    return bool(high > low * 10**0.4)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float] | None:
+    if not isinstance(result, dict):
+        raise TypeError
+    segments = result["segments"]
+    if not isinstance(segments, list):
+        raise TypeError
+    kept = []
+    trust = 1.0
+    previous = 0.0
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise TypeError
+        start, end = float(segment["start"]), float(segment["end"])
+        text = segment["text"]
+        if not isinstance(text, str) or not previous <= start < end <= len(audio) / AUDIO_HZ + 0.5:
+            return None
+        previous = end
+        # Some servers omit confidence fields. Never infer a high score from missing evidence.
+        logp = float(segment.get("avg_logprob", -100))
+        quiet = float(segment.get("no_speech_prob", 1))
+        if not (-0.5 <= logp <= 0 and 0 <= quiet <= 0.2):
+            return None
+        words = _words(text)
+        if (
+            not words
+            or " ".join(words)
+            in {
+                "thank you",
+                "thanks",
+                "thanks for watching",
+                "thank you for watching",
+                "goodbye",
+                "bye",
+            }
+            or len(words) > 6 * (end - start) + 1
+            or len(set(words)) * 2 < len(words)
+            or not _heard(audio[int(start * AUDIO_HZ) : int(end * AUDIO_HZ)])
+        ):
+            return None
+        trust = min(trust, math.exp(logp), 1 - quiet)
+        kept.append({"start": start, "end": end, "text": text.strip()})
+    if not kept:
+        return None
+    language = result["language"]
+    if not isinstance(language, str) or not language.strip():
+        raise ValueError
+    return language, kept, trust
+
+
+def _read(mp3: bytes, config: Settings) -> tuple:
+    audio = _pcm(mp3)
+    if not _heard(audio):
+        return "no_speech", None, None, "[]", 0.0
+    unclear = ("speech_not_understood", None, None, "[]", 0.0)
+    first = _candidate(_request(config.endpoint, config.model, mp3), audio)
+    if first is None:
+        return unclear
+    language, segments, trust = first
+    text = " ".join(s["text"] for s in segments)
+    words = _words(text)
+    if len(words) < 2:
+        return unclear
+    second = _candidate(_request(config.endpoint, config.verifier, mp3), audio)
+    if (
+        second is None
+        or language != second[0]
+        or words != _words(" ".join(s["text"] for s in second[1]))
+    ):
+        return unclear
+    return "transcribed", text, language, json.dumps(segments), min(trust, second[2])
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS call_transcripts(
+ call INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+ run INTEGER NOT NULL REFERENCES runs(id), reader_version TEXT NOT NULL,
+ model TEXT NOT NULL, version TEXT NOT NULL, verifier TEXT NOT NULL, verifier_version TEXT NOT NULL,
+ status TEXT NOT NULL, text TEXT, language TEXT, segments TEXT NOT NULL, trust REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_transcript AFTER UPDATE ON calls
+WHEN OLD.mp3 IS NOT NEW.mp3 OR OLD.encrypted<>NEW.encrypted OR OLD.seconds IS NOT NEW.seconds
+ OR OLD.event_key<>NEW.event_key OR OLD.run<>NEW.run OR OLD.status IS NOT NEW.status
+BEGIN DELETE FROM call_transcripts WHERE call=OLD.id; END;
+CREATE VIEW IF NOT EXISTS transcript_document AS
+ SELECT c.event_key,c.utc,c.frequency_hz,c.protocol,t.* FROM call_transcripts t JOIN calls c ON c.id=t.call
+ WHERE t.status='transcribed' AND c.encrypted=0;
+"""
+
+
+def _process(db: sqlite3.Connection, run: int, config: Settings, call: int | None, counts: Counter):
+    db.executescript(_SCHEMA)
+    version = (VERSION, config.model, config.version, config.verifier, config.verifier_version)
+    last = 0 if call is None else call - 1
+    while True:
+        row = db.execute(
+            """SELECT c.id,c.event_key,c.run,c.mp3 FROM calls c
+            LEFT JOIN call_transcripts t ON t.call=c.id
+            WHERE c.id>? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL AND c.encrypted=0
+            AND c.status IS NOT 'failed' AND (t.call IS NULL OR
+            (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))
+            ORDER BY c.id LIMIT 1""",
+            (last, call, call, *version),
+        ).fetchone()
+        if row is None:
+            return
+        last = row["id"]
+        result = _read(Path(row["mp3"]).read_bytes(), config)
+        # No write lock during inference. Discard the result if harvest replaced the call.
+        with db:
+            saved = db.execute(
+                """INSERT INTO call_transcripts
+               SELECT id,?,?,?,?,?,?,?,?,?,?,? FROM calls
+               WHERE id=? AND event_key=? AND run=? AND mp3=? AND encrypted=0
+               ON CONFLICT(call) DO UPDATE SET run=excluded.run,reader_version=excluded.reader_version,
+               model=excluded.model,version=excluded.version,verifier=excluded.verifier,
+               verifier_version=excluded.verifier_version,status=excluded.status,text=excluded.text,
+               language=excluded.language,segments=excluded.segments,trust=excluded.trust
+               WHERE excluded.run>call_transcripts.run""",
+                (run, *version, *result, *row),
+            )
+            counts[result[0] if saved.rowcount else "superseded"] += 1
+
+
+def command(argv: list[str]) -> int:
+    """Process each pending MP3 once, reporting only counts and elapsed time."""
+    parser = argparse.ArgumentParser(prog="airsweeper listen transcribe")
+    parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument(
+        "--config", type=Path, required=True, help="TOML file with a [speech] section"
+    )
+    parser.add_argument("--call", type=int, help="one calls.id")
+    args = parser.parse_args(argv)
+    counts = Counter()
+    start = time.monotonic()
+    try:
+        config = Settings(**tomllib.loads(args.config.read_text())["speech"])
+        if not args.database.is_file():
+            raise ValueError
+        with listen_store.run(args.database, vars(config), "transcribe") as (db, run):
+            _process(db, run, config, args.call, counts)
+    except (
+        OSError,
+        HTTPException,
+        subprocess.SubprocessError,
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        OverflowError,
+    ) as error:
+        print(f"Transcription failed ({type(error).__name__})", file=sys.stderr)
+        return 1
+    print(json.dumps(dict(counts, seconds=round(time.monotonic() - start, 3))))
+    return 0
