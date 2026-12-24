@@ -190,11 +190,14 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
+| CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded. |
 | E9CA packet at 10000 baud | good | synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing. |
 | Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
+| EN 13757 mode N format B | good | synthetic recordings | - | The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept. |
 | On-off keyed device | misses some | synthetic recordings | - | A simple remote control, bell or sensor that sends data by switching its carrier on and off. |
+| Paired tones at 2400 baud | good | synthetic recordings | - | Two tones 127 kHz apart, an alternating lead, a sync word and eleven bytes followed by their sum modulo 256. The product is unknown. |
 | Paired-tone packet at 19200 baud | good | synthetic recordings | - | Two tones 72 kHz apart, an alternating lead and 42 bytes after the size byte. CRC-16/IBM-3740 checks the size and body. The product is unknown. |
 | RAMSES II | good | synthetic recordings | rtl_433 | Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class. |
 | Si443x packet radio | good | synthetic recordings | - | Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown. |

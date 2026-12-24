@@ -124,3 +124,24 @@ kind = "signal"
 told_by = "marker"
 parent = "data"
 description = "A short serial frame at 1200 baud, sent as two audio tones on FM. Its checksum covers the data after the start character."
+
+[paired-2400]
+label = "Paired tones at 2400 baud"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Two tones 127 kHz apart, an alternating lead, a sync word and eleven bytes followed by their sum modulo 256. The product is unknown."
+
+[cc-76800]
+label = "CC1101-style packet at 76800 baud"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded."
+
+[mbus-n-b]
+label = "EN 13757 mode N format B"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept."

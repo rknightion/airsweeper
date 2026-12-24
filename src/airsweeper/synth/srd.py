@@ -449,12 +449,53 @@ def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1)
     return out
 
 
-def e9ca(rng: np.random.Generator, *, bad: bool = False, payload: int = 23) -> IQ:
+def _cc_body(rng: np.random.Generator, bad: bool, payload: int) -> list[int]:
     body = [payload, *rng.bytes(payload)]
     check = crc(_bits(body), 0x8005, 16, 0xFFFF) ^ int(bad)
     frame = [*body, check >> 8, check & 255]
     mask = [int(f"{v:08b}"[::-1], 2) for v in ccitt_whitened([0] * len(frame))]
-    coded = [v ^ m for v, m in zip(frame, mask, strict=True)]
+    return [v ^ m for v, m in zip(frame, mask, strict=True)]
+
+
+def paired_slow(rng: np.random.Generator, *, bad: bool = False, lead: bool = True) -> IQ:
+    body = list(rng.bytes(11))
+    lead_bits = _bits([0xAA] * 3) if lead else random_bits(rng, 24)
+    bits = np.concatenate([lead_bits, _bits([0x2D, 0xD4, *body, (sum(body) % 256) ^ int(bad)])])
+    return gfsk(bits, 160, 384_000, 63_500, 0)
+
+
+def mbus_n_b(
+    rng: np.random.Generator, *, bad: bool = False, baud: int = 2400, size: int = 42
+) -> IQ:
+    data = [size - 1, *rng.bytes(size - 3)]
+    frame = data + _mbus_crc(data)
+    frame[-1] ^= int(bad)
+    bits = _bits([0x55] * 5 + [0xF6, 0x72, *frame])
+    return gfsk(bits, 48_000 // baud, 48_000, baud, 0)
+
+
+def cc_fast(
+    rng: np.random.Generator,
+    *,
+    bad: bool = False,
+    payload: int = 39,
+    repeated: bool = True,
+    training: bool = False,
+    extra: bool = False,
+) -> IQ:
+    sync = [0xAA, 0xAA] if training else list(rng.bytes(2))
+    bits = _bits(
+        [0xAA] * 6
+        + sync
+        + (sync if repeated else [sync[0] ^ 1, sync[1]])
+        + _cc_body(rng, bad, payload)
+        + (list(rng.bytes(6)) if extra else [])
+    )
+    return gfsk(bits, 5, 384_000, 38_400, 0.5)
+
+
+def e9ca(rng: np.random.Generator, *, bad: bool = False, payload: int = 23) -> IQ:
+    coded = _cc_body(rng, bad, payload)
     bits = _bits([0xAA] * 6 + [0xE9, 0xCA] * 2 + coded)
     return gfsk(bits, 24, 240_000, 20_000, 0.5)
 
@@ -579,6 +620,11 @@ GENERATORS = (
     _generator(
         "paired-fsk", 384_000, 100_000, (433_500_000, 434_500_000), paired_packet, (0.2, 0.4)
     ),
+    _generator(
+        "paired-2400", 384_000, 135_000, (868_100_000, 868_500_000), paired_slow, (0.2, 0.4)
+    ),
+    _generator("cc-76800", 384_000, 155_000, (868_100_000, 868_500_000), cc_fast, (0.2, 0.4)),
+    _generator("mbus-n-b", 48_000, 10_000, (169_400_000, 169_475_000), mbus_n_b, (0.3, 0.5)),
     _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
     Generator("telemetry-crc8", 387_240, 75_000, (433_916_000, 433_916_000), telemetry_series),
     _generator("e9ca", 240_000, 55_000, (868_300_000, 868_300_000), e9ca, (0.2, 0.4)),
