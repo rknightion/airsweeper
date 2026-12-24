@@ -1,9 +1,11 @@
 """Search invented voice events through the same HTTP routes as the player."""
 
+import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
 
+import pytest
 from starlette.testclient import TestClient
 
 from airsweeper import listen_store
@@ -109,6 +111,8 @@ def test_search_and_moment(tmp_path):
 
 
 def test_private_player(tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is not installed")
     path = _store(tmp_path)
     subprocess.run(
         [
