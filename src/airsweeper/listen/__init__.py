@@ -257,10 +257,15 @@ def decode_channel(
         "aprs",
         "mpt",
         "telemetry-4fsk",
+        "p25-data",
+        "smartnet",
+        "edacs",
+        "dpmr-data",
         "fusion-data",
         "tetra-bsch",
         "dstar-data",
         "m17-data",
+        "nxdn-data",
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
@@ -293,6 +298,11 @@ def decode_channel(
         from airsweeper.listen.m17 import read
 
         return read(iq, cut, hz)
+
+    if mode in ("p25-data", "smartnet", "edacs", "dpmr-data", "nxdn-data"):
+        from airsweeper.listen.control import read
+
+        return read(iq, cut, hz, mode)
 
     if mode in ("mpt", "telemetry-4fsk"):
         from airsweeper.listen_fields import narrow
@@ -528,10 +538,15 @@ def listen(
         in (
             "mpt",
             "telemetry-4fsk",
+            "p25-data",
+            "smartnet",
+            "edacs",
+            "dpmr-data",
             "fusion-data",
             "tetra-bsch",
             "dstar-data",
             "m17-data",
+            "nxdn-data",
         )
         and not save_data
     ):
@@ -554,10 +569,15 @@ def listen(
             "aprs",
             "mpt",
             "telemetry-4fsk",
+            "p25-data",
+            "smartnet",
+            "edacs",
+            "dpmr-data",
             "fusion-data",
             "tetra-bsch",
             "dstar-data",
             "m17-data",
+            "nxdn-data",
         ):
             for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
                 if not shutil.which(program):
