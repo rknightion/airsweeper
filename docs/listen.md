@@ -103,6 +103,23 @@ status, call alerts, radio checks, Hytera XPT activity and UDP text services.
 It keeps the network indices in compressed IP headers. Their local mappings
 are unknown. An address hash never identifies a radio.
 
+The reader checks four consecutive common announcement channel (CACH)
+fragments, their product code and CRC-8 before saving short link control.
+These messages span both slots. They identify the network and site for
+Connect Plus and Tier III, the site and rest slot for Capacity Plus, or the
+free and priority repeaters for Hytera XPT. An incomplete sequence yields
+no short link row. Tier III site numbers are the transmitted values before
+any local subdivision into registration areas. Adjacent site broadcasts
+carry a separate neighbour identity, channel and priorities. Capacity Plus
+status lists active groups by logical slot. Linked Capacity Plus wide-area
+calls carry a rest slot, group and sending radio. The reader does not tune
+to another channel.
+
+The layouts follow [ETSI TS 102 361-1](https://www.etsi.org/deliver/etsi_ts/102300_102399/10236101/02.06.01_60/ts_10236101v020601p.pdf)
+and [TS 102 361-4](https://www.etsi.org/deliver/etsi_ts/102300_102399/10236104/01.09.01_60/ts_10236104v010901p.pdf).
+For vendor fields see [SDRTrunk’s short link readers](https://github.com/DSheirer/sdrtrunk/tree/master/src/main/java/io/github/dsheirer/module/decode/dmr/message/data/lc/shorty)
+and [DSD-FME’s control reader](https://github.com/lwvmobile/dsd-fme/blob/audio_work/src/dmr_csbk.c).
+
 For embedded positions and talker aliases, include the preceding clear call
 link control in the cut. The reader validates four embedded signalling words,
 the product code and the link control sum. A gap or privacy indication stops

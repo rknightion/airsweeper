@@ -276,3 +276,150 @@ def test_repeated_link_without_slot_does_not_hide_checked_group():
     tx = Transmission(0, len(iq), 0, "dmr")
     call = Call(None, 0, 4, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
     assert listen_dmr.voice_call(call, rows, tx)[1]["group"] is True
+
+
+def test_short_control_identifies_sites_only_after_all_checks():
+    from airsweeper.synth.dmr_data import short_control
+
+    rng = np.random.default_rng(17)
+    for word, expected in [
+        (
+            2 << 24 | (1 << 12 | 13 << 5 | 22) << 10 | 512 | 77,
+            {
+                "variant": "Tier III",
+                "model": "small",
+                "network": 13,
+                "site": 22,
+                "registration_required": True,
+                "common_slot_counter": 77,
+            },
+        ),
+        (
+            3 << 24 | (3 << 12 | 2 << 10 | 999) << 10,
+            {"model": "huge", "network": 2, "site": 999, "composite_control": False},
+        ),
+        (
+            10 << 24 | 303 << 12 | 54 << 4,
+            {"variant": "Connect Plus", "network": 303, "site": 54, "service": "control channel"},
+        ),
+        (9 << 24 | 7 << 12 | 4 << 4, {"service": "traffic channel", "network": 7, "site": 4}),
+        (
+            15 << 24 | 16 << 16 | 9 << 8 | 11 << 3,
+            {"variant": "Capacity Plus", "site": 11, "rest_slot": 9},
+        ),
+        (
+            8 << 24 | 104 << 16 | 5 << 12 | 3 << 8 | 99,
+            {
+                "variant": "Hytera XPT",
+                "free_repeater": 5,
+                "priority_repeater": 3,
+                "priority_hash": 99,
+            },
+        ),
+    ]:
+        rows, counts = listen_dmr.read(short_control(rng, word), 48000)
+        [(_, check, fields)] = rows
+        assert counts == (1, 0) and "CRC-8" in check and fields["slot"] is None
+        assert fields["colour"] == 5 and expected.items() <= fields.items()
+        assert int(fields["frame_hex"], 16) >> 12 == word and not fields["parties"]
+    for damage in ("tact", "parity", "crc"):
+        assert not listen_dmr.read(short_control(rng, 2 << 24, damage=damage), 48000)[0]
+
+
+def test_linked_sites_and_repeater_assignments():
+    from airsweeper.synth.dmr_data import signalling, vendor_control
+
+    rng = np.random.default_rng(17)
+    neighbour = 2 << 12 | 5 << 8 | 79
+    local = (17 << 3 | 5) << 2 | 3
+    parms = (6 << 19 | neighbour << 5).to_bytes(3)
+    iq = signalling(
+        rng,
+        [
+            (3, bytes([168, 0]) + parms + local.to_bytes(2) + bytes([0xCB, 1, 23])),
+            (3, bytes([187, 16, 195, 42, 0x27, 0x39, 0, 0, 0, 0])),
+            (3, bytes([74, 104, 0x28, 0, 111, 0, 0, 0, 0, 0])),
+        ],
+    )
+    site, linked, xpt = [d for _, _, d in listen_dmr.read(iq, 48000)[0]]
+    assert (site["network"], site["site"], site["partition"]) == (17, 5, 3)
+    assert site["neighbour"] == {
+        "model": "large",
+        "network": 5,
+        "site": 79,
+        "connected": True,
+        "confirmed_priority": 1,
+        "adjacent_priority": 3,
+        "channel": 279,
+    }
+    assert linked["linked_sites"] and linked["site"] == 5 and linked["rest_slot"] == 3
+    assert linked["neighbours"] == [{"site": 2, "rest_slot": 7}, {"site": 3, "rest_slot": 9}]
+    assert xpt["slot_states"][0] == {"logical_slot": 7, "state": 2, "target_hash": 111}
+    assert not xpt["parties"]
+    wide = vendor_control(rng, [4, 16, 0, 0, 0, 77, 8, 1, 1])
+    row = listen_dmr.read(wide, 48000)[0][0][2]
+    assert row["variant"] == "Linked Capacity Plus" and row["rest_slot"] == 8
+    assert (row["source"], row["destination"], row["group"]) == (257, 77, True)
+    grant = vendor_control(rng, [9, 104, 0x30, 0x42, 0, 77, 0, 1, 1], terminator=True)
+    row = listen_dmr.read(grant, 48000)[0][0][2]
+    assert row["type"] == "channel grant" and row["channel"] == 3 and row["free_repeater"] == 4
+    assert row["source"] == 257 and row["destination"] == 77 and row["group"] is None
+
+
+def test_hytera_tier_three_and_multiblock_capacity_activity():
+    from airsweeper.synth.dmr_data import signalling
+
+    rng = np.random.default_rng(62)
+    initial = bytes([190, 16, 130, 255, 1, 2, 3, 4, 5, 6])
+    final = bytes([190, 16, 66, 7, 8, 128, 9, 0, 0, 0])
+    air = signalling(
+        rng,
+        [
+            (3, bytes([153, 104, 0, 0, 0, 0, 36, 0, 0, 1])),
+            (3, bytes([168, 8, 48, 0, 0, 0, 36, 0, 0, 9])),
+            (3, bytes([232, 104, 48, 0, 0, 0, 36, 0, 0, 9])),
+            (3, initial),
+            (3, final),
+            (3, initial),
+            (3, bytes([190, 16, 67]) + final[3:]),
+        ],
+    )
+    aloha, adjacent, protected, first, last, _, wrong = [
+        d for _, _, d in listen_dmr.read(air, 48000)[0]
+    ]
+    assert aloha["variant"] == "Hytera Tier III" and aloha["site"] == 1 and aloha["network"] == 1
+    assert adjacent["neighbour"]["channel"] == 9 and adjacent["variant"] == "Hytera Tier III"
+    assert protected["protected"] and "neighbour" not in protected
+    assert "activity" not in first and "activity" not in wrong
+    assert [item["destination"] for item in last["activity"]] == list(range(1, 10))
+    assert len(last["parties"]) == 9
+
+
+def test_short_link_stored_once(tmp_path):
+    from airsweeper.synth.dmr_data import short_control
+
+    x = short_control(np.random.default_rng(17), 10 << 24 | 303 << 12 | 54 << 4)
+    write_scene(tmp_path / "recordings", "short", x, 440000000, 48000)
+    out = tmp_path / "saved"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "dmr-data",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    for _ in range(2):
+        assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        [(variant, raw, fields)] = conn.execute(
+            "select variant,raw,fields from messages where passed=1"
+        )
+        assert variant == "Connect Plus" and len(raw) == 5
+        assert json.loads(fields)["decoded"]["network"] == 303
