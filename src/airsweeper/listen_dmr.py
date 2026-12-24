@@ -1227,6 +1227,14 @@ def _fits_link(call, link):
     return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
 
 
+def _can_take_link(call, link):
+    # Without matching slots, both identifiers must already be known.
+    return _fits_link(call, link) and (
+        (call.slot and link["slot"])
+        or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
+    )
+
+
 def voice_call(call, rows, tx, privacy=(), decoded=()):
     """Match a checked link within this transmission, without guessing between slots."""
     from dataclasses import replace
@@ -1239,6 +1247,7 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
     protected = call.encrypted or tx.encrypted or any(relevant(t, slot) for t, slot in privacy)
     identified = call.source not in ("", "0") and call.talkgroup not in ("", "0")
     conflict = False
+    shared = False
     for delay, _, link in rows:
         if not relevant(delay, link["slot"]):
             continue
@@ -1255,11 +1264,10 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
             continue
         # A single link in the stretch can fit several WAVs. DSD estimates
         # their starts, so nearest start cannot disambiguate them.
-        if any(other is not call and _fits_link(other, link) for other in decoded):
+        if not _can_take_link(call, link):
             continue
-        # Missing CACH does not identify a second call. Require both IDs before
-        # using a slotless link to enrich audio on a known slot.
-        if call.slot and not link["slot"] and not identified:
+        if any(other is not call and _can_take_link(other, link) for other in decoded):
+            shared = True
             continue
         key = (
             call.slot or link["slot"],
@@ -1274,14 +1282,16 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None, "privacy": state}
     if not protected:
-        extra["privacy_reason"] = "ambiguous link" if matches else "no matching checked link"
-    if len(matches) != 1 or not (call.slot or identified):
+        extra["privacy_reason"] = (
+            "ambiguous link" if matches or shared else "no matching checked link"
+        )
+    if len(matches) != 1 or conflict or (shared and not identified):
         return held, extra
     link = next(iter(matches.values()))
     if extra["colour"] is not None and link["colour"] != extra["colour"]:
         return held, extra
     # Headers, embedded LC and terminators all carry the service options.
-    if not protected and not conflict:
+    if not protected:
         state = "clear"
         del extra["privacy_reason"]
     else:

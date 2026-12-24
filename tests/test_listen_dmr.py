@@ -478,3 +478,21 @@ def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
     call = Call(tmp_path / "audio.wav", 0, 0.36, slot=1)
     held, fields = listen_dmr.voice_call(call, rows, tx, privacy)
     assert fields["privacy"] == "encrypted" and held.wav is None
+
+
+def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling_call
+
+    rows, _ = listen_dmr.read(signalling_call(np.random.default_rng(5)), 48000)
+    link = rows[0][2]
+    tx = Transmission(0, 48000, 0, "dmr")
+    named = Call(tmp_path / "one.wav", 0, 0.5, 1, str(link["destination"]), str(link["source"]))
+    anonymous = Call(tmp_path / "two.wav", 24000, 0.5)
+    calls = [named, anonymous]
+    clear, fields = listen_dmr.voice_call(named, rows, tx, decoded=calls)
+    assert fields["privacy"] == "clear" and clear.wav == named.wav
+    held, fields = listen_dmr.voice_call(anonymous, rows, tx, decoded=calls)
+    assert fields["privacy"] == "unknown" and held.wav is None
+    assert not held.source and not held.talkgroup
