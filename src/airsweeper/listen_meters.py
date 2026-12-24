@@ -7,7 +7,7 @@ from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 1
+VERSION = 2
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "wize-ld1200", "zigbee-subghz")
 
 
@@ -231,12 +231,38 @@ def read(iq, rate, mode):
                         },
                     )
         return
-    for delay, frame, baud in frames(iq, rate, mode):
-        layout = frame.mode if mode != "wmbus" else frame.layout
-        if item := meter(frame.wire, layout):
-            item.update(variant=frame.mode, symbol_rate=baud)
-            yield (
-                delay,
-                "EN 13757 CRC-16" if item["complete"] else "EN 13757 link CRC-16 only",
-                item,
-            )
+    for delay, item in _links(iq, rate, mode):
+        yield (
+            delay,
+            "EN 13757 CRC-16" if item["complete"] else "EN 13757 link CRC-16 only",
+            item,
+        )
+
+
+def _links(iq, rate, mode):
+    candidates = frames(iq, rate, mode)
+    if mode == "wmbus":
+        # Each clock and phase can see several transmissions in one burst.
+        candidates = sorted(candidates, key=lambda row: row[0])
+    latest = {}
+    found = []
+    for delay, frame, baud in candidates:
+        layout = frame.layout if mode == "wmbus" else frame.mode
+        item = meter(frame.wire, layout)
+        if not item:
+            continue
+        item.update(variant=frame.mode, symbol_rate=baud)
+        if mode != "wmbus":
+            yield delay, item
+            continue
+        # Two phases can recover the same link with different continuations.
+        # Prefer full CRCs, keeping later repeats of the same packet separate.
+        key = frame.mode, layout, frame.wire[:12]
+        index = latest.get(key)
+        if index is not None and delay - found[index][0] < 2 / baud:
+            if item["complete"] and not found[index][1]["complete"]:
+                found[index] = delay, item
+        else:
+            latest[key] = len(found)
+            found.append((delay, item))
+    yield from found

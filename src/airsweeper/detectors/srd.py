@@ -144,11 +144,15 @@ def _symbols(track: Floats, rate_hz: float, baud: float) -> Floats:
 
 
 def _middle(values: Floats) -> float:
-    middle = float(np.mean(values))
+    middle = float(values.mean())
+    previous = 0
     for _ in range(3):
         above = values > middle
-        if above.all() or not above.any():
+        count = np.count_nonzero(above)
+        # With a scalar threshold, unchanged counts imply identical groups.
+        if not count or count == values.size or count == previous:
             break
+        previous = count
         middle = float(values[above].mean() + values[~above].mean()) / 2
     return middle
 
@@ -391,8 +395,17 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     return _Frame("wmbus", mode, good, encrypted, layout=layout, wire=data if good else b"")
 
 
+def _sync_ends(bits: Bits, sync: Bits) -> Iterator[int]:
+    """Exact sync in unpacked chips, including overlapping matches."""
+    data, prefix = bits.tobytes(), sync.tobytes()
+    start = 0
+    while (at := data.find(prefix, start)) >= 0:
+        yield at + len(prefix)
+        start = at + 1
+
+
 def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, SYNC_TC, 0):
+    for at in _sync_ends(bits, SYNC_TC):
         rest = bits[at : at + 8 * 300]
         for word, layout in ((SYNC_CA, "A"), (SYNC_CB, "B")):
             if np.array_equal(rest[:16], word) and (f := _mbus(_pack(rest[16:]), "C", layout)):
@@ -407,7 +420,7 @@ def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
 
 
 def _mbus_s(bits: Bits) -> Iterator[_Frame]:
-    for at in _find(bits, SYNC_S, 0):
+    for at in _sync_ends(bits, SYNC_S):
         halves = bits[at : at + 16 * 300]
         halves = halves[: halves.size // 2 * 2].reshape(-1, 2)
         wrong = np.flatnonzero(halves[:, 0] == halves[:, 1])
@@ -1022,6 +1035,12 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
             yield hop
         return
     nominal = rate_hz / mode.baud
+    if mode.type == "wmbus":
+        # Even a link-only read needs sync and twelve octets. Mode S
+        # Manchester-codes each bit. Allow the fastest clock and any phase.
+        minimum = len(SYNC_S) + 16 * 12 if mode.name == "S" else len(SYNC_TC) + 16 + 8 * 12
+        if burst.track.size < (minimum - 1) * nominal / (1 + mode.tolerance):
+            return
     power = None
     fit = None
     if mode.name == "Sum8":
@@ -1086,6 +1105,16 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
     if fit is None:
         fit = track[trim : track.size - trim]
     period = _packet_period(fit, nominal, mode.tolerance)
+    if mode.type == "wmbus":
+        # One bad clock estimate can move the last chip across an edge.
+        # A sync or a valid link header alone must not stop the other phases.
+        for step in dict.fromkeys((period, nominal)):
+            for phase in (0.5, 0.25, 0.75, 0.0):
+                at = np.arange(phase * step, track.size, step).astype(int)
+                for frame in _frames(track[at[at < track.size]], mode):
+                    if frame.checked:
+                        yield frame, rate_hz / step
+        return
     grids = []
     for phase in (0.5, 0.25, 0.75, 0.0):
         # A fractional step can round the last point up to the exclusive end.
