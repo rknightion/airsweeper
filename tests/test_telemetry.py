@@ -58,6 +58,61 @@ def signals(seen):
     return logs, spans, metrics
 
 
+def test_dashboard_uses_exported_metrics(receiver):
+    import json
+    import re
+    from pathlib import Path
+
+    ot.init("example")
+    job = ot.start()
+    job.phase("decode")
+    job.stage("decode", 1, "dmr", passed=2, failed=1)
+    job.rows(2)
+    job.finish(seconds=3)
+    ot.update(files_waiting=1, seconds_waiting=3, finish_time=100, input_wait=2, memory=1000)
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    exported = set()
+    for metric in metrics:
+        name = metric.name.replace(".", "_")
+        # Prometheus skips a unit already present as a token, such as seconds_done.
+        unit = {"s": "seconds", "By": "bytes", "1": "ratio"}.get(metric.unit)
+        if unit and unit not in name.split("_"):
+            name += "_" + unit
+        if metric.HasField("histogram"):
+            exported.update(name + suffix for suffix in ("_bucket", "_count", "_sum"))
+        elif metric.HasField("sum"):
+            exported.add(name + "_total")
+        else:
+            exported.add(name)
+
+    path = Path(__file__).parents[1] / "deploy" / "airsweeper-jobs.json"
+    spec = json.loads(path.read_text())["spec"]
+    panels = spec["elements"]
+    refs = re.findall(r'"kind": "ElementReference", "name": "([^"]+)"', json.dumps(spec["layout"]))
+    assert sorted(refs) == sorted(panels)
+    sources = {
+        v["spec"]["pluginId"]: "${" + v["spec"]["name"] + "}"
+        for v in spec["variables"]
+        if v["kind"] == "DatasourceVariable"
+    }
+    for variable in spec["variables"]:
+        if variable["kind"] == "DatasourceVariable":
+            assert {"text", "value"} <= variable["spec"]["current"].keys()
+    queries = [v["spec"]["query"] for v in spec["variables"] if v["kind"] == "QueryVariable"]
+    for panel in panels.values():
+        queries.extend(q["spec"]["query"] for q in panel["spec"]["data"]["spec"]["queries"])
+    required = set()
+    for q in queries:
+        assert q["datasource"]["name"] == sources[q["group"]]
+        if q["group"] == "prometheus":
+            expr = q["spec"].get("expr") or q["spec"]["query"]
+            names = re.findall(r"\b[a-zA-Z_:][\w:]*?(?=\{)|\bradio_job_\w+", expr)
+            assert names, expr
+            required.update(names)
+    assert required and required <= exported, required - exported
+
+
 def test_overlapping(receiver):
     ot.init("example")
     first = ot.start("first.iq")
@@ -380,3 +435,55 @@ def test_worker_has_no_synthetic_speed(receiver):
     logs, _, metrics = signals(receiver)
     assert metrics and "radio.job.speed" not in {m.name for m in metrics}
     assert all(a.key != "radio.speed" for r in logs for a in r.attributes)
+
+
+def test_dashboard_separates_processes_with_the_same_role():
+    import json
+    import re
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "deploy" / "airsweeper-jobs.json"
+    panels = json.loads(path.read_text())["spec"]["elements"]
+    samples = [
+        {
+            "radio_program": "example",
+            "radio_role": "main",
+            "service_instance_id": "alpha",
+            "radio_phase": "load",
+            "speed": 2,
+        },
+        {
+            "radio_program": "example",
+            "radio_role": "main",
+            "service_instance_id": "beta",
+            "radio_phase": "decode",
+            "speed": 7,
+        },
+    ]
+    for panel in ("ov-live-jobs", "job-eta", "job-progress", "hl-heartbeat"):
+        data = panels[panel]["spec"]["data"]["spec"]
+        # Grafana merges table frames on all shared fields, including the instance.
+        common = set(samples[0])
+        for entry in data["queries"]:
+            query = entry["spec"]["query"]["spec"]
+            groups = re.findall(r"max by \(([^)]+)\)", query["expr"])
+            assert groups
+            for group in groups:
+                common.intersection_update(label.strip() for label in group.split(","))
+            if query.get("format") != "table":
+                assert "{{service_instance_id}}" in query["legendFormat"]
+        rows = {
+            tuple(sample[label] for label in sorted(common)): (
+                sample["radio_phase"],
+                sample["speed"],
+            )
+            for sample in samples
+        }
+        assert set(rows.values()) == {("load", 2), ("decode", 7)}, panel
+        assert common == {"radio_program", "radio_role", "service_instance_id"}
+        if data["transformations"]:
+            merge, organise = data["transformations"]
+            assert merge["group"] == "merge"
+            options = organise["spec"]["options"]
+            assert options["renameByName"]["service_instance_id"] == "Instance"
+            assert not options["excludeByName"].get("service_instance_id")
