@@ -274,7 +274,7 @@ RHYTHM = Fact("dB", 0, 60)
 
 class NarrowFm:
     name = "nfm-voice"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("nfm-voice",)
     needs: tuple[str, ...] = ()
@@ -286,7 +286,9 @@ class NarrowFm:
     }
 
     def wants(self, candidate: Candidate) -> bool:
-        return 2000 <= candidate.width_hz <= 36_000 and candidate.on_air_s >= 0.4
+        # A voice transmission keeps its FM carrier between syllables.
+        # Adding short pulses would count the switching rhythm as speech.
+        return 2000 <= candidate.width_hz <= 36_000 and candidate.longest_s >= 0.4
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         found = subject.measurements
