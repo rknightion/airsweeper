@@ -149,7 +149,7 @@ def run(
         result = "failed"
         try:
             yield db, ident
-            if program in ("import", "harvest"):
+            if program in ("listen", "import", "harvest"):
                 from airsweeper.listen_conversations import rebuild
 
                 if not db.in_transaction:

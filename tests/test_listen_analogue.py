@@ -218,3 +218,42 @@ def test_dcs_call_preserves_polarity_choices(tmp_path, inverted):
     choices.extend((item["code"], item["inverted"]) for item in fields["alternatives"])
     assert ("023", inverted) in choices
     assert ("047", not inverted) in choices
+
+
+def test_listen_regroups_after_each_run(tmp_path, monkeypatch):
+    _encoder(tmp_path, monkeypatch)
+    out = tmp_path / "saved"
+    db = out / "listen.db"
+    for i in range(2):
+        write_scene(
+            tmp_path / "recordings",
+            f"sample{i}",
+            analogue.nfm(np.random.default_rng(4), 2, "ctcss"),
+            440000000,
+            48000,
+            start=f"2025-01-01T00:00:0{4 * i}Z",
+        )
+        assert (
+            cli.main(
+                [
+                    "listen",
+                    "440",
+                    "--data",
+                    str(tmp_path),
+                    "--mode",
+                    "short-fm",
+                    "--database",
+                    str(db),
+                    "--out",
+                    str(out),
+                ]
+            )
+            == 0
+        )
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("select count(*) from calls").fetchone() == (i + 1,)
+            rows = conn.execute("""SELECT m.ordinal,g.id,c.event_key
+                FROM conversation_members m JOIN conversations g ON g.id=m.conversation
+                JOIN calls c ON c.id=m.call ORDER BY m.ordinal""").fetchall()
+            assert [r[0] for r in rows] == list(range(i + 1))
+            assert all(r[1] == rows[0][2] for r in rows)
