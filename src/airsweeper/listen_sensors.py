@@ -132,7 +132,8 @@ def read(iq, rate, mode):
     if mode not in MODES:
         raise ValueError("unknown sensor")
     if mode == "eurochron":
-        # No checksum. Expose these through observations(), never the checked stream.
+        for delay, row in observations(iq, rate):
+            yield delay, None, {**row["decoded"], "certainty": "measured", "modulation": "OOK"}
         return
     if mode == "telemetry-crc8":
         for delay, frame, baud in frames(iq, rate, mode):

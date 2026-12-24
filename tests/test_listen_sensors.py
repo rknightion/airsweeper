@@ -55,6 +55,7 @@ def test_unchecked_pulses(monkeypatch):
 
     monkeypatch.setattr(listen_sensors.subprocess, "run", lambda *_, **kw: Result())
     samples = np.ones(10000, complex)
-    assert not list(listen_sensors.read(samples, 250000, "eurochron"))
+    [(_, check, fields)] = listen_sensors.read(samples, 250000, "eurochron")
+    assert check is None and fields["certainty"] == "measured"
     [(_, row)] = listen_sensors.observations(samples, 250000)
     assert not row["passed"] and row["decoded"]["measurements"][0]["unit"] == "°C"
