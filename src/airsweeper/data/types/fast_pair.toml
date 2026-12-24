@@ -1,0 +1,7 @@
+[repeated-fsk-header]
+label = "Repeated 76.8 kbaud FSK header"
+kind = "signal"
+told_by = "marker"
+description = "Two coherent lines one symbol rate apart, an alternating preamble and matching headers on separate bursts. Format measured, no checksum."
+widths_hz = [60000, 260000]
+waveform = ["constant_envelope"]
