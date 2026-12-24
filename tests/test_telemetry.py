@@ -603,3 +603,22 @@ def test_live_reader_and_program_outcomes(receiver):
         )
         for p in points("reader.calls")
     } == {("packet-ax25", "empty"), ("other", "error")}
+
+
+def test_conversation_counts_only(tmp_path, receiver):
+    from airsweeper import cli
+    from tests.test_listen_conversations import _calls
+
+    args = _calls(tmp_path, (0, {"source": "private-caller", "destination": "private-target"}))
+    assert cli.main(args) == 0
+    logs, spans, metrics = signals(receiver)
+    assert all(
+        b"private-caller" not in body and b"private-target" not in body for _, body in receiver
+    )
+    (root,) = [s for s in spans if s.name == "command"]
+    assert any(s.name == "worker" and s.parent_span_id == root.span_id for s in spans)
+    assert any(r.body.string_value == "reader" and r.trace_id == root.trace_id for r in logs)
+    assert (
+        sum(p.as_int for m in metrics if m.name == "radio.job.results" for p in m.sum.data_points)
+        == 1
+    )

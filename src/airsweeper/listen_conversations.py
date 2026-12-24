@@ -8,11 +8,14 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+import time
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from airsweeper import diagnostics, telemetry
 
 VERSION = 3
 # Starting estimates, in seconds. No receiver setting is implied.
@@ -203,6 +206,26 @@ _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_secon
 
 def rebuild(db, *, replica=False, overrides=()):
     """Replace derived rows within the writer transaction after a completed run."""
+    job = telemetry.start(parent=diagnostics.token(), kind="worker")
+    began = time.monotonic()
+    job.phase("write")
+    try:
+        with job.reader("conversations"):
+            counts = _rebuild(db, replica, overrides)
+    except BaseException as exc:
+        job.finish(error=exc)
+        raise
+    groups = sum(v for k, v in counts.items() if k not in ("copies", "calls"))
+    job.stage(
+        "write", time.monotonic() - began, decoder="conversations", version=VERSION, results=groups
+    )
+    job.outcome("conversations", groups)
+    job.rows(counts["calls"])
+    job.finish()
+    return counts
+
+
+def _rebuild(db, replica, overrides):
     target = "call(event_id)" if replica else "calls(id)"
     stamp = "timestamptz" if replica else "TEXT"
     db.execute(f"""CREATE TABLE IF NOT EXISTS conversations(
@@ -313,7 +336,7 @@ def render_parts(rows, output):
                 gap = min(1, max(0, (start - end).total_seconds()))
                 audio.write(bytes(2 * round(16000 * gap)))
                 audio.flush()
-            subprocess.run(
+            diagnostics.run_program(
                 [*ffmpeg, "-f", "mp3", "-i", file, *pcm, "pipe:1"],
                 stdout=audio,
                 stderr=subprocess.PIPE,
@@ -325,7 +348,7 @@ def render_parts(rows, output):
             raise ValueError("no playable parts")
         audio.seek(0)
         with tempfile.NamedTemporaryFile(dir=output.parent) as encoded:
-            subprocess.run(
+            diagnostics.run_program(
                 [*ffmpeg, *pcm, "-i", "pipe:0", "-c:a", "libmp3lame", "-f", "mp3", "pipe:1"],
                 stdin=audio,
                 stdout=encoded,
@@ -359,7 +382,8 @@ def command(argv):
     if query != bool(args.output) or (query and args.dsn_file):
         parser.error("search and playback require a local database and output path")
     try:
-        return _run(args, query)
+        with diagnostics.command("conversations"):
+            return _run(args, query)
     except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as error:
         parser.error(f"conversation operation failed ({type(error).__name__})")
 

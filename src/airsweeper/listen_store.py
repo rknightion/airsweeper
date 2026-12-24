@@ -690,10 +690,18 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
     args = parser.parse_args(argv[1:])
     try:
         if argv[0] == "import":
-            with run(args.database, {"data": args.save_data}, "import") as (db, ident):
+            from airsweeper import diagnostics
+
+            with (
+                diagnostics.command("import") as active,
+                diagnostics.phase("write"),
+                run(args.database, {"data": args.save_data}, "import") as (db, ident),
+            ):
                 count = sum(
                     write(db, ident, p, reports(p, data=args.save_data)) for p in args.folders
                 )
+                if active:
+                    active.job.rows(count)
                 print(count, "rows read")
         else:
             with closing(_open(args.database, read_only=True)) as db:

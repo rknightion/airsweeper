@@ -76,6 +76,7 @@ _DECODERS = frozenset(
     [
         "dmr",
         "dmr_sync",
+        "conversations",
         "dpmr",
         "nxdn",
         "nxdn48",
