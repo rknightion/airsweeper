@@ -44,7 +44,9 @@ class _Frequency:
     def __init__(self, channel: Channel) -> None:
         self.rate_hz = channel.rate_hz
         step = channel.phase_step_hz
-        middle = float(np.median(step)) if step.size else 0.0
+        # Noise would pull the carrier of a short burst towards zero.
+        on = channel.active[1:] & channel.active[:-1]
+        middle = float(np.median(step[on])) if on.any() else 0.0
         # A brief rise in power can put the rest of a continuous transmission
         # below the activity threshold. Limit wild FM steps without muting symbols.
         kept = np.clip(step - middle, -9000, 9000)
