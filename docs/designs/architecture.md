@@ -38,6 +38,20 @@ Failed and superseded passes leave the last committed data alone. A repeated eve
 by the original recording, sample, tuning, protocol and slot or frame. A reader gives simultaneous
 items a stable event index. Imports without sample offsets retain their original UTC identity.
 
+## Optional private search
+
+The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
+in batches, copies changed rows to staging tables and removes missing events after a complete scan.
+The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
+The import replaces affected events and their dependent rows together. Typed tables link parties,
+measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
+counts are recalculated for affected hours. Indexes follow the initial load.
+
+The independent `listen embed` process reads selected messages from the search copy. It shares one
+embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
+text needs an explicit flag. The two processes report counts and timing through the job telemetry
+module. Neither runs in the recording or analysis process.
+
 ## Where the build differs
 
 The rest of this page is the design as approved. Version 0.1 differs from it as follows.
