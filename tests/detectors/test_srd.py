@@ -238,6 +238,10 @@ def test_nothing_on_noise() -> None:
         ("toyota-tpms", "CRC-8", 9),
         ("si443x", "length", 29),
         ("telemetry-crc8", "MAXIM-DOW", 11),
+        ("e9ca", "PN9", 23),
+        ("fhss-23000", "ARC", 64),
+        ("mbus-2400", "A", 51),
+        ("v23-kermit", "KERMIT", 15),
     ],
 )
 def test_checked_packet(name: str, mode: str, size: int) -> None:
@@ -246,10 +250,27 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
     assert hit and not hit.content
     assert hit.facts["mode"] == mode and hit.facts["bytes"] == size
     assert int(hit.facts["frames"]) >= 1
-    assert set(hit.facts) <= {"mode", "bytes", "rate", "frames", "message", "carries"}
+    allowed = {"mode", "bytes", "rate", "frames", "message", "carries"}
+    if name == "mbus-2400":
+        assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
+        allowed.update(("blocks", "good_blocks"))
+    assert set(hit.facts) <= allowed
 
 
-@pytest.mark.parametrize("name", ["ramses2", "toyota-tpms", "si443x", "telemetry-crc8", "x3d"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ramses2",
+        "toyota-tpms",
+        "si443x",
+        "telemetry-crc8",
+        "x3d",
+        "e9ca",
+        "fhss-23000",
+        "mbus-2400",
+        "v23-kermit",
+    ],
+)
 def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     from functools import partial
 
@@ -260,14 +281,15 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     from airsweeper.synth.scene import mix
 
     generator = generators()[name]
-    rate = 500_000
-    seconds = 0.25
+    rate = 25_000 if name in {"v23-kermit", "mbus-2400"} else 500_000
+    seconds = 0.35 if name == "mbus-2400" else 0.25
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
 
     def read(wave: Generator | None) -> list:
-        places = [Placement(wave, 3250, 20)] if wave else []
+        error = 900 if rate == 25_000 else 3250
+        places = [Placement(wave, error, 20)] if wave else []
         iq = mix(places, 0, rate, seconds, np.random.default_rng(10))
         channel = Channel(candidate, rate, iq, spans, 0.0001)
         return [
@@ -294,6 +316,10 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "toyota-tpms": synth.toyota,
         "si443x": synth.si443x,
         "telemetry-crc8": synth.telemetry,
+        "e9ca": synth.e9ca,
+        "fhss-23000": synth.hopper_packet,
+        "mbus-2400": synth.mbus_2400,
+        "v23-kermit": synth.v23,
     }
     assert not read(packet(partial(makers[name], bad=True)))
     if name == "ramses2":
@@ -305,6 +331,12 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
         assert not read(packet(partial(synth.si443x, length=False)))
+    elif name == "fhss-23000":
+        assert not read(packet(partial(synth.hopper_packet, length=63)))
+    elif name == "mbus-2400":
+        (partial_hit,) = read(packet(partial(synth.mbus_2400, damage_last=True)))
+        assert partial_hit.facts["good_blocks"] == 3
+        assert partial_hit.facts["blocks"] == 4
 
 
 @pytest.mark.parametrize("step", [1, 2])
@@ -399,3 +431,23 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
+
+
+def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
+    wave = generators()["fhss-23000"]
+    low, high = wave.band_hz
+    assert wave.raster_hz == 50_000
+    assert high - low == 57 * wave.raster_hz
+    channels = (low, low + 21 * wave.raster_hz, high)
+    placed = [
+        Placement(wave, hz + 9500, 20, start_s=i * 0.1, seconds=0.09)
+        for i, hz in enumerate(channels)
+    ]
+    seen = harness.analyse(
+        placed, 866_240_000, 0.4, rate_hz=4_800_000, detectors=[*MINE, "pocsag", "flex"]
+    )
+    named = [o for o in seen if o.named.type]
+    assert len(named) == len(channels)
+    for o, hz in zip(sorted(named, key=lambda o: o.candidate.centre_hz), channels, strict=True):
+        assert o.named.type == "fhss-23000" and o.named.certainty == Certainty.DECODED
+        assert o.candidate.low_hz < hz + 9500 < o.candidate.high_hz

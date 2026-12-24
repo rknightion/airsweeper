@@ -42,6 +42,15 @@ that passed its checks. RAMSES II reports the usual zero byte sum separately fro
 sum of one found on some frames with the high bit set. For the unnamed 433.916 MHz sensor, the evidence
 can say whether the sequence continued across bursts. It leaves out the counter and the readings.
 
+An E9CA packet identifies the framing used by HomeMatic-style radios. The 23,000 baud hopping format
+uses 58 channels spaced 50 kHz apart. One checked packet identifies the format on that channel.
+It takes several hops to establish the timing. Neither format identifies a product.
+
+For V.23 data on FM, the decoder checks the serial framing and CRC-16/KERMIT, then discards the
+characters. For EN 13757 format A at 2400 baud, the first block must pass its checksum. Compare
+`good_blocks` with `blocks` to see whether the rest of the first reported frame also passed.
+These four formats have been tested with synthetic recordings only.
+
 To look for interference from an idle 100BASE-TX Ethernet link, use a sample rate of at least 4 MS/s
 with at least 3 MHz of usable spectrum. The relative strengths of the lines must fit the idle pattern.
 Other rows of regularly spaced lines remain ordinary combs.

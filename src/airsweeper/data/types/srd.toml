@@ -89,3 +89,31 @@ kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
 description = "An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown."
+
+[e9ca]
+label = "E9CA packet at 10000 baud"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing."
+
+[fhss-23000]
+label = "Hopping packet at 23000 baud"
+kind = "signal"
+told_by = "marker"
+parent = "hopping"
+description = "A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence."
+
+[mbus-2400]
+label = "EN 13757 format A at 2400 baud"
+kind = "signal"
+told_by = "marker"
+parent = "wmbus"
+description = "Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first."
+
+[v23-kermit]
+label = "V.23 data with CRC-16/KERMIT"
+kind = "signal"
+told_by = "marker"
+parent = "data"
+description = "A short serial frame at 1200 baud, sent as two audio tones on FM. Its checksum covers the data after the start character."

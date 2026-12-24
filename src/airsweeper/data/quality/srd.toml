@@ -1,9 +1,33 @@
 # Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
 
+[e9ca]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[fhss-23000]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [fsk-device]
 experimental = false
 weak = false
 floor = 0.73
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[mbus-2400]
+experimental = false
+weak = false
+floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
@@ -55,6 +79,14 @@ floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = "rtl_433"
+
+[v23-kermit]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
 
 [wmbus]
 experimental = false
