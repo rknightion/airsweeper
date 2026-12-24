@@ -263,3 +263,16 @@ def test_call_identity_stays_with_its_slot_and_transmission():
     ambiguous, fields = listen_dmr.voice_call(call, [*rows, (t, check, dict(link, source=3))], tx)
     assert ambiguous == call and fields["group"] is None
     assert listen_dmr.voice_call(replace(call, slot=None), rows, tx)[0].slot is None
+
+
+def test_repeated_link_without_slot_does_not_hide_checked_group():
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth import fourfsk
+
+    iq = fourfsk.make_dmr_base(np.random.default_rng(2), 4)
+    rows, _ = listen_dmr.read(iq, 48000)
+    assert {link["slot"] for _, _, link in rows} == {1, None}
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(None, 0, 4, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
+    assert listen_dmr.voice_call(call, rows, tx)[1]["group"] is True

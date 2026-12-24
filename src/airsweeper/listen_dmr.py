@@ -1058,7 +1058,22 @@ def voice_call(call, rows, tx):
         if call.talkgroup not in ("", "0") and str(link["destination"]) != call.talkgroup:
             continue
         protected |= link["protected"]
-        matches[tuple(link[k] for k in ("slot", "colour", "source", "destination", "group"))] = link
+        # Missing CACH does not identify a second call. Require both IDs before
+        # using a slotless link to enrich audio on a known slot.
+        if (
+            call.slot
+            and not link["slot"]
+            and (call.source in ("", "0") or call.talkgroup in ("", "0"))
+        ):
+            continue
+        key = (
+            call.slot or link["slot"],
+            link["colour"],
+            link["source"],
+            link["destination"],
+            link["group"],
+        )
+        matches[key] = link
     if protected:
         call = replace(call, encrypted=True, wav=None)
     colour = call.code.removeprefix("CC ")
