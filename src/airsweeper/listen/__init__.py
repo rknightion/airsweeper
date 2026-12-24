@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_store
+from airsweeper import diagnostics, listen_dmr, listen_store
 from airsweeper.listen import analogue
 from airsweeper.listen.bank import IQ, RATE, extract, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
@@ -406,10 +406,13 @@ def decode_channel(
 
         return read(iq, cut, hz, mode)
 
-    if mode == "dmr-data":
-        from airsweeper import listen_dmr
+    dmr_rows = None
 
-        for delay, check, fields in listen_dmr.read(iq, RATE)[0]:
+    def dmr_data():
+        rows = listen_dmr.read(iq, RATE)[0]
+        for delay, check, fields in rows:
+            if previous is not None and previous.data_saved and not upgrade:
+                continue
             if "position_format" in fields:
                 positions.append(
                     dict(
@@ -433,7 +436,13 @@ def decode_channel(
                     "decoded": fields,
                 }
             )
+        return rows
+
+    if mode == "dmr-data":
+        dmr_data()
         return batch
+    if mode == "dmr" and database:
+        dmr_rows = dmr_data()
 
     if mode in DATA_MODES:
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
@@ -528,6 +537,8 @@ def decode_channel(
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue
+        if tx.mode == "dmr" and database and dmr_rows is None:
+            dmr_rows = dmr_data()
         nc, np_before = len(calls), len(positions)
         try:
             with tempfile.TemporaryDirectory(dir=work) as name:
@@ -540,6 +551,7 @@ def decode_channel(
                     decoded, fixes = decode(decoder, folder, tx, iq)
                 if (
                     tx.mode == "dmr"
+                    and dmr_rows is None
                     and not tx.encrypted
                     and not any(call.encrypted for call in decoded)
                 ):
@@ -554,6 +566,9 @@ def decode_channel(
                 if data_only:
                     continue
                 for call in decoded:
+                    metadata = {}
+                    if tx.mode == "dmr" and dmr_rows is not None:
+                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, decoded)
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     if call.encrypted:
                         diagnostics.log("skip", "Encrypted")
@@ -620,6 +635,7 @@ def decode_channel(
                             "status": "encrypted-skip" if call.encrypted else "audio",
                             "receiver": _csv_text(cut.receiver),
                             "recording": _csv_text(cut.data.name),
+                            **metadata,
                             "headers": call.headers,
                             "slot": call.slot,
                             "code": call.code,
@@ -1028,6 +1044,7 @@ def listen(
                                 continue
                             if not save_data:
                                 b.positions.clear()
+                                b.messages.clear()
                             metadata = cut.recording()
                             listen_store.save_batch(
                                 store, out, metadata, keys[hz], vars(b), clear_fault=faults[hz]

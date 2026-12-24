@@ -241,3 +241,38 @@ def test_trunked_channel_definition_and_site_state():
     assert state["variant"] == "Hytera XPT" and state["states"] == [1, 2, 3]
     assert state["sequence"] == 1 and not state["parties"]
     assert adjacent["neighbours"] == [{"site": 1, "free_repeater": 2}]
+
+
+def test_call_identity_stays_with_its_slot_and_transmission():
+    from dataclasses import replace
+
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling_call
+
+    rows, _ = listen_dmr.read(signalling_call(np.random.default_rng(5)), 48000)
+    t, check, link = rows[0]
+    other = (t, check, dict(link, source=2, slot=2, protected=True))
+    later = (t + 2, check, dict(link, source=3, protected=True))
+    tx = Transmission(0, 48000, 0, "dmr")
+    call = Call(None, 0, 1, slot=1)
+    matched, fields = listen_dmr.voice_call(call, [*rows, other, later], tx)
+    assert not matched.encrypted and matched.source == str(link["source"])
+    assert fields["group"] and fields["colour"] == link["colour"]
+    assert listen_dmr.voice_call(replace(call, slot=2), [*rows, other], tx)[0].encrypted
+    ambiguous, fields = listen_dmr.voice_call(call, [*rows, (t, check, dict(link, source=3))], tx)
+    assert ambiguous == call and fields["group"] is None
+    assert listen_dmr.voice_call(replace(call, slot=None), rows, tx)[0].slot is None
+
+
+def test_repeated_link_without_slot_does_not_hide_checked_group():
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth import fourfsk
+
+    iq = fourfsk.make_dmr_base(np.random.default_rng(2), 4)
+    rows, _ = listen_dmr.read(iq, 48000)
+    assert {link["slot"] for _, _, link in rows} == {1, None}
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(None, 0, 4, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
+    assert listen_dmr.voice_call(call, rows, tx)[1]["group"] is True

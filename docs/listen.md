@@ -65,6 +65,16 @@ start marker. Other rotations or the opposite polarity can represent the
 same waveform. The row keeps alternative readings alongside the preferred
 three-digit octal code. No station identity can be inferred from that code.
 
+## Read DMR voice and data together
+
+Use `airsweeper listen 440 --mode dmr --database calls/listen.db --save-data`
+to save clear MP3s and checked messages from the same channel. The call row
+includes the slot, source, destination, colour code and group flag where
+available. A checked link can fill gaps in the voice reader’s identifiers
+when the slot or both identifiers match and the transmission has one matching
+call. Conflicting matches leave the missing fields unknown. Omit `--save-data`
+to keep only the call records and audio.
+
 ## Read DMR data without exporting voice
 
 For recordings you may decode, run
@@ -77,7 +87,8 @@ alone gives no assurance about the following data blocks.
 
 The reader follows each slot and colour separately. A complete clear packet
 needs a message CRC, plus the serial and CRC of each confirmed block.
-The checked blocks stay in `blocks_hex`. Short data can carry text, binary
+Unconfirmed delivery still requires the message CRC. It omits the per-block
+serial and CRC-9. The checked blocks stay in `blocks_hex`. Short data can carry text, binary
 data or a status code. The reader also recognises IPv4 endpoints, LRRP,
 UDT NMEA and single-block LIP positions. A missing or damaged block leaves
 the checked header. Tests generate all three coding rates and both delivery

@@ -1037,3 +1037,66 @@ def _payload(header, pdu):
                         longitude=fix.longitude,
                     )
     return result
+
+
+def _fits_link(call, link):
+    if call.slot and link["slot"] and call.slot != link["slot"]:
+        return False
+    if call.source not in ("", "0") and call.source != str(link["source"]):
+        return False
+    return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
+
+
+def voice_call(call, rows, tx, decoded=()):
+    """Match a checked link within this transmission, without guessing between slots."""
+    from dataclasses import replace
+
+    matches = {}
+    protected = False
+    for delay, _, link in rows:
+        if not tx.first <= delay * RATE < tx.stop or link["type"] not in (
+            "voice link header",
+            "voice link terminator",
+        ):
+            continue
+        if not _fits_link(call, link):
+            continue
+        protected |= link["protected"]
+        # A single link in the stretch can fit several WAVs. DSD estimates
+        # their starts, so nearest start cannot disambiguate them.
+        if any(other is not call and _fits_link(other, link) for other in decoded):
+            continue
+        # Missing CACH does not identify a second call. Require both IDs before
+        # using a slotless link to enrich audio on a known slot.
+        if (
+            call.slot
+            and not link["slot"]
+            and (call.source in ("", "0") or call.talkgroup in ("", "0"))
+        ):
+            continue
+        key = (
+            call.slot or link["slot"],
+            link["colour"],
+            link["source"],
+            link["destination"],
+            link["group"],
+        )
+        matches[key] = link
+    if protected:
+        call = replace(call, encrypted=True, wav=None)
+    colour = call.code.removeprefix("CC ")
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
+    if len(matches) != 1 or not (
+        call.slot or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
+    ):
+        return call, extra
+    link = next(iter(matches.values()))
+    if extra["colour"] is not None and link["colour"] != extra["colour"]:
+        return call, extra
+    return replace(
+        call,
+        source=str(link["source"]),
+        talkgroup=str(link["destination"]),
+        slot=call.slot or link["slot"],
+        code=call.code or f"CC {link['colour']:02d}",
+    ), {k: link[k] for k in ("colour", "group", "parties")}

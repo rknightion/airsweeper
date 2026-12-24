@@ -143,3 +143,82 @@ def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
                 assert len(keys) == (5 if mode == "pocsag" else len(batch.messages))
             else:
                 assert keys == expected
+
+
+@pytest.mark.parametrize("save_data", [False, True])
+def test_dmr_audio_and_checked_data_share_one_cut(programs, save_data):
+    import json
+
+    from airsweeper import cli
+    from airsweeper.synth.dmr_data import signalling_call
+    from airsweeper.synth.scene import write_scene
+
+    # The voice reader has a slot but no identifiers. The checked header supplies them.
+    _tool(
+        programs,
+        "dsd-fme",
+        """import wave
+from pathlib import Path
+Path("calls").mkdir()
+Path("events").touch()
+print("SLOT 1 TGT=0 SRC=0 Group Call")
+with wave.open("calls/20010101_000000_TGT_0_SRC_0.wav","wb") as wav:
+    wav.setparams((1,2,8000,0,"NONE",""))
+    wav.writeframes(bytes(16000))
+""",
+    )
+    _tool(
+        programs,
+        "ffmpeg",
+        'import sys\nfrom pathlib import Path\nPath(sys.argv[-1]).write_bytes(b"encoded")',
+    )
+    x = signalling_call(np.random.default_rng(5))
+    write_scene(programs / "recordings", "dmr", x, HZ, RATE)
+    out = programs / "saved"
+    db = out / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "dmr",
+        "--data",
+        str(programs),
+        "--out",
+        str(out),
+        "--database",
+        str(db),
+    ]
+    if save_data:
+        args.append("--save-data")
+    for _ in range(2):
+        assert cli.main(args) == 0
+    with listen_store.run(db, {}) as store:
+        conn, _ = store
+        [(mp3, slot, source, dest, fields)] = conn.execute(
+            "select mp3,slot,source,destination,fields from calls"
+        )
+        assert mp3 == str(next(out.glob("*.mp3")))
+        assert (slot, source, dest) == (1, str(fourfsk.SOURCE), str(fourfsk.TALKGROUP))
+        row = json.loads(fields)
+        assert row["colour"] == 5 and row["group"] is True
+        assert row["parties"][1]["scheme"] == "dmr-group"
+        assert conn.execute("select count(*) from positions").fetchone()[0] == int(save_data)
+        assert conn.execute(
+            "select count(*) from messages where text='samplecall' and passed=1"
+        ).fetchone()[0] == int(save_data)
+
+
+def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, monkeypatch):
+    from airsweeper import listen
+    from airsweeper.listen.decoder import Call
+    from airsweeper.synth.dmr_data import signalling_call
+
+    iq = signalling_call(np.random.default_rng(5))
+    named = Call(None, 0, 0.5, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
+    unknown = Call(None, RATE // 2, 0.5, slot=1)
+    monkeypatch.setattr(listen, "decode", lambda *_: ([named, unknown], []))
+    batch = decode_channel(cut, HZ, iq, "dmr", work=tmp_path)
+    first, second = batch.calls
+    assert first["source"] == named.source and first["destination"] == named.talkgroup
+    assert not second["source"] and not second["destination"]
+    assert second["group"] is None and not second.get("parties")
