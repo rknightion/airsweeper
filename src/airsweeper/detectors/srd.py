@@ -299,6 +299,7 @@ PACKETS = (
     "mbus-2400",
     "v23-kermit",
 )
+R2 = _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000))
 MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
     _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
@@ -319,7 +320,7 @@ MODES = (
     _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
     _Mode("S", "wmbus", 32_768, 0.03, (60_000, 300_000)),
     _Mode("R3", "zwave", 100_000, 0.01, (70_000, 260_000)),
-    _Mode("R2", "zwave", 40_000, 0.01, (40_000, 170_000)),
+    R2,
     _Mode("R1", "zwave", 19_200, 0.01, (35_000, 150_000)),
     _Mode("X3D", "x3d", 40_000, 0.01, (120_000, 400_000)),
     _Mode("Zigbee", "zigbee-subghz", 100_000, 0.01, (70_000, 300_000)),
@@ -1311,7 +1312,16 @@ class ShortRange:
         slow: list[_Burst] | None = None
         paired = None
         format_b = None
-        for mode in MODES:
+        # Only finish early when every separate burst has the R2 preamble and
+        # passes the frame check at two timings. A mixed cut needs the full search.
+        if len(bursts) >= 2 and R2.widths_hz[0] <= subject.candidate.width_hz <= R2.widths_hz[1]:
+            for burst in bursts:
+                checked_r2 = _r2_retry(burst, subject.rate_hz)
+                if checked_r2 is None:
+                    frames.clear()
+                    break
+                frames.append((R2, checked_r2, R2.baud))
+        for mode in () if frames else MODES:
             if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
                 continue
             narrow = mode.name in {"N", "NB", "V.23"}

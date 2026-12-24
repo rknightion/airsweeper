@@ -764,3 +764,5 @@ def test_r2_timing_votes_are_not_extra_frames() -> None:
     assert not read(rng.permutation(wave))
     noise = (rng.normal(size=wave.size) + 1j * rng.normal(size=wave.size)).astype(np.complex64)
     assert not read(noise)
+    (mixed,) = read(np.concatenate([wave, bad]))
+    assert mixed.certainty == Certainty.DECODED and mixed.facts["frames"] == 2
