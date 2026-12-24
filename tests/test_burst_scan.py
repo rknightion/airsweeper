@@ -27,11 +27,22 @@ def test_short_bursts_in_noise_across_blocks():
 
 
 def test_no_phantom_burst_in_partial_final_row():
+    assert not list(scan([np.ones(16001, dtype="c8")], 160000))
     assert not list(scan([np.zeros(16001, dtype="c8")], 160000))
     with pytest.raises(ValueError):
         list(scan([np.zeros(100, dtype="c8")], 160000))
     with pytest.raises(ValueError):
         list(scan([np.zeros(10000, dtype="c8")], 44100))
+
+
+def test_burst_confined_to_partial_row_uses_last_full_millisecond():
+    rate = 160000
+    noise = np.random.default_rng(31).standard_normal(2 * 16080, dtype="f4").view("c8")
+    before = list(scan([noise[:16000]], rate))
+    noise[16000:] += 8 * fm(np.full(80, 19000.0), rate)
+    marks = list(scan([noise[:16000], noise[16000:]], rate))
+    assert [m for m in marks if m.stop <= 16000] == before
+    assert any(m.start == 15920 and m.stop == 16080 and m.low_hz < 19000 < m.high_hz for m in marks)
 
 
 def _collect(path, meta, batch, eof):
