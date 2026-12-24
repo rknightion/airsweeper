@@ -43,11 +43,13 @@ class _Frequency:
 
     def __init__(self, channel: Channel) -> None:
         self.rate_hz = channel.rate_hz
-        on = channel.active[1:] & channel.active[:-1]
         step = channel.phase_step_hz
+        # Noise would pull the carrier of a short burst towards zero.
+        on = channel.active[1:] & channel.active[:-1]
         middle = float(np.median(step[on])) if on.any() else 0.0
-        # noise makes single wild steps, which would outweigh a whole symbol
-        kept = np.where(on, np.clip(step - middle, -9000, 9000), 0)
+        # A brief rise in power can put the rest of a continuous transmission
+        # below the activity threshold. Limit wild FM steps without muting symbols.
+        kept = np.clip(step - middle, -9000, 9000)
         self.sum = np.concatenate([[0.0], np.cumsum(kept, dtype=np.float64)])
 
     def _until(self, at: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -155,7 +157,7 @@ def _spaced(hits: list[_Hit], gaps: tuple[float, ...], slack: float) -> int:
 
 class Pocsag:
     name = "pocsag"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("pocsag",)
     needs: tuple[str, ...] = ()
@@ -265,7 +267,7 @@ def _numbers(parts: list[Bits]) -> str:
 
 class Flex:
     name = "flex"
-    version = 3
+    version = 4
     scope: Literal["channel"] = "channel"
     types = ("flex",)
     needs: tuple[str, ...] = ()
@@ -380,7 +382,7 @@ class Flex:
 
 class Ermes:
     name = "ermes"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ermes",)
     needs: tuple[str, ...] = ()

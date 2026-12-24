@@ -10,7 +10,7 @@ import pytest
 from airsweeper.channel import Channel
 from airsweeper.detectors import paging as module
 from airsweeper.detectors.base import Context
-from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.model import Candidate, Certainty, Evidence, Span
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
 from airsweeper.synth.scene import Placement
@@ -158,3 +158,53 @@ def test_a_partial_batch_needs_consecutive_checked_words(scattered: bool, pager:
     channel = Channel(candidate, 48_000, iq, spans, 0.0001)
     hits = list(detector.examine(channel, Context(0, 48_000, seconds)))
     assert [hit.facts["checked_words"] for hit in hits] == ([] if scattered else [expected])
+
+
+@pytest.mark.parametrize("pager", ["pocsag", "flex", "ermes"])
+def test_a_louder_interval_does_not_mute_continuous_paging(pager: str) -> None:
+    from airsweeper.synth.scene import mix
+
+    rate, seconds = 50_000, 5
+    samples = mix(
+        [Placement(generators()[pager], -850, 25)], 0, rate, seconds, np.random.default_rng(42)
+    )
+    spans = (Span(0, seconds),)
+    candidate = Candidate(0, -7500, 7500, 0, 20, -30, 1, spans)
+    detector = next(d for d in module.DETECTORS if d.name == pager)
+
+    def read(iq: IQ) -> Evidence:
+        channel = Channel(candidate, rate, iq, spans, 0.0001)
+        (hit,) = detector.examine(channel, Context(0, rate, seconds))
+        return hit
+
+    expected = read(samples)
+    samples[rate : rate + rate // 4] *= 5
+    assert read(samples).facts == expected.facts
+
+
+@pytest.mark.parametrize("offset", [-9000, 9000])
+@pytest.mark.parametrize("pager", ["pocsag", "flex", "ermes"])
+def test_noise_around_a_short_burst_does_not_move_its_carrier(pager: str, offset: int) -> None:
+    from airsweeper.synth.scene import mix
+
+    rate, seconds, total = 50_000, 2, 20
+    burst = mix(
+        [Placement(generators()[pager], offset, 25)], 0, rate, seconds, np.random.default_rng(42)
+    )
+    rng = np.random.default_rng(7)
+    level = float(np.sqrt(np.mean(np.abs(burst) ** 2) / 2)) * 0.05
+    noise = level * (rng.standard_normal(rate * total) + 1j * rng.standard_normal(rate * total))
+    padded = noise.astype(np.complex64)
+    padded[rate * 8 : rate * (8 + seconds)] += burst
+    detector = next(d for d in module.DETECTORS if d.name == pager)
+
+    def read(iq: IQ, start: int, length: int) -> Evidence:
+        spans = (Span(start, start + seconds),)
+        candidate = Candidate(0, offset - 7500, offset + 7500, 0, 20, -30, 1, spans)
+        channel = Channel(candidate, rate, iq, spans, 0.0001)
+        (hit,) = detector.examine(channel, Context(0, rate, length))
+        return hit
+
+    alone, noisy = read(burst, 0, seconds), read(padded, 8, total)
+    assert noisy.facts.get("checked_words") == alone.facts.get("checked_words")
+    assert noisy.facts["deviation"] == pytest.approx(alone.facts["deviation"], abs=100)
