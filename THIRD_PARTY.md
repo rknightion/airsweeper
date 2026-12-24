@@ -33,3 +33,19 @@ NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtim
 ## Knowledge
 
 Detectors were written from published standards and descriptions. Where a value could only be found in another open decoder, the docstring of that module names it. No code was copied from those decoders.
+
+## Optional offline voice tools
+
+These run separately on the operator's machine. The image includes none of their binaries or libraries.
+
+| Program | Purpose | Upstream terms |
+| --- | --- | --- |
+| [dsd-fme](https://github.com/lwvmobile/dsd-fme/blob/audio_work/COPYRIGHT) | Digital voice, call WAVs and frame dumps | ISC and GPL-2.0 for the named D-STAR files. See upstream for the other components of a particular build. |
+| [mbelib](https://github.com/lwvmobile/mbelib/blob/master/COPYRIGHT) | IMBE and AMBE vocoder used by dsd-fme | ISC. The [patent notice](https://github.com/lwvmobile/mbelib/blob/master/README.md) advises checking restrictions on compiled code before building or using it. |
+| [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
+| [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
+| [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
+
+A copyright licence alone does not establish permission to use patented technology in every jurisdiction. The operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.
+
+Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). No source from those projects is included.

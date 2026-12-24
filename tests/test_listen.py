@@ -1,0 +1,310 @@
+"""Exercise the offline opt-in through the CLI, using only generated recordings."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+from compression import zstd
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airsweeper import cli, sigmf
+from airsweeper.listen.bank import RATE, channels, stretches
+from airsweeper.listen.positions import checked
+from airsweeper.listen.recordings import find, utc
+from airsweeper.listen.sync import recognise, transmissions
+from airsweeper.storage import Folder
+from airsweeper.synth import fourfsk as f
+from airsweeper.synth import generators
+from airsweeper.synth import listen as made
+from airsweeper.synth.scene import Placement, mix, write_scene
+
+HZ = 440_000_000
+MODES = {
+    "dmr": f.make_dmr_base,
+    "p25-1": f.make_p25_1,
+    "p25-2": f.make_p25_2,
+    "m17": f.make_m17,
+    "dpmr": f.make_dpmr,
+    "ysf": f.make_ysf,
+    "dstar": f.make_dstar,
+    "nxdn48": f.make_nxdn,
+    "nxdn96": f.make_nxdn_wide,
+    "x2-tdma": made.x2,
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_sync_before_external_reader(mode):
+    rng = np.random.default_rng(3)
+    iq = MODES[mode](rng, 2)
+    noise = mix([], HZ, RATE, 2, rng, noise_rms=0.27)
+    shifted = iq * np.exp(2j * np.pi * 160 * np.arange(iq.size) / RATE)
+    assert recognise((shifted + noise).astype(np.complex64)) == (mode, False)
+    assert recognise(noise, mode) is None
+    assert recognise(iq[:100]) is None
+
+
+@pytest.mark.parametrize("datatype", ["ci8", "ci16_le", "cf32_le"])
+def test_linked_zstd_and_plain_share_one_clock(tmp_path, datatype):
+    rng = np.random.default_rng(11)
+    store = Folder(tmp_path / "data")
+    folder = tmp_path / "extra"
+    gen = generators()
+    wanted = [HZ - 20000, HZ + 20000]
+    iq = mix(
+        [Placement(gen["m17"], wanted[0], 20), Placement(gen["ysf"], wanted[1], 24)],
+        HZ,
+        100000,
+        3,
+        rng,
+        noise_rms=0.04,
+    )
+    meta = write_scene(folder, "a", iq, HZ, 100000, format_=datatype)
+    path = folder / meta.file
+    path.with_name(path.name + ".zst").symlink_to(tmp_path / "compressed")
+    (tmp_path / "compressed").write_bytes(zstd.compress(path.read_bytes()))
+    header = folder / "a.sigmf-meta"
+    doc = json.loads(header.read_text())
+    doc["global"] = {k: v for k, v in doc["global"].items() if k.startswith("core:")}
+    header.write_text(json.dumps(doc))
+    folder.joinpath("cycle").symlink_to(folder)
+
+    def read():
+        [(cut, freqs)] = find(
+            store, [folder], wanted, utc("2026-01-01T00:00:00.5Z"), utc("2026-01-01T00:00:02.5Z")
+        )
+        assert cut.first == 50000
+        assert freqs == wanted
+        return np.concatenate(list(channels(cut, wanted, 2)), axis=1)
+
+    plain = read()
+    assert plain.shape == (2, 2 * RATE)
+    assert [recognise(x) for x in plain] == [("m17", False), ("ysf", False)]
+    path.unlink()
+    np.testing.assert_array_equal(read(), plain)
+
+
+def test_prefer_narrow_and_date_gaps(tmp_path):
+    folder = Folder(tmp_path)
+    iq = f.make_dmr_base(np.random.default_rng(1), 2)
+    write_scene(folder.recordings, "wide", np.repeat(iq, 2), HZ, RATE * 2)
+    meta = write_scene(folder.recordings, "cut", iq, HZ, RATE)
+    [(cut, wanted)] = find(folder, [], [HZ], None, None)
+    assert cut.rate == RATE and wanted == [HZ]
+    sigmf.write_meta(folder.recordings, replace(meta, gaps=((RATE, RATE),)))
+    result = list(find(folder, [folder.recordings / "cut.sigmf-data"], [HZ], None, None))
+    assert result[1][0].start == utc("2026-01-01T00:00:02Z")
+
+
+def test_gate_preserves_continuous_and_weak_calls():
+    rng = np.random.default_rng(12)
+    iq = f.make_dmr_base(rng, 12)
+    assert list(stretches(iq)) == [(0, iq.size)]
+    assert len(list(transmissions(iq, "auto"))) == 1
+    gen = generators()["m17"]
+    iq = mix([Placement(gen, HZ, 9, 0, 1.1), Placement(gen, HZ, 12, 3, 3)], HZ, RATE, 6, rng)
+    calls = list(transmissions(iq, "auto"))
+    assert [tx.mode for tx in calls] == ["m17", "m17"]
+    assert calls[0].first == 0 and calls[0].stop >= RATE
+    assert calls[1].first <= 3 * RATE and calls[1].stop == iq.size
+
+
+def _tool(folder: Path, name: str, body: str) -> None:
+    exe = folder / name
+    exe.write_text(f"#!{sys.executable}\n" + body)
+    exe.chmod(0o700)
+
+
+@pytest.fixture
+def programs(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    _tool(
+        tmp_path,
+        "dsd-fme",
+        """import sys,wave
+from pathlib import Path
+assert sys.argv[1] == "-fs"
+assert "-P" in sys.argv and "-J" in sys.argv
+with wave.open("input.wav","rb") as wav:
+    assert wav.getframerate()==48000 and wav.getnchannels()==1
+    samples=wav.readframes(8000)
+Path("calls").mkdir()
+with open("events","w") as events:
+    for slot in (1,2):
+        print(f"SLOT {slot} TGT={slot} SRC={slot} Group Call")
+        print(f"DMR TGT: 00{slot}; SRC: 00{slot}; CC: 05;"+(" ENC;" if slot==2 else ""),file=events)
+        with wave.open(f"calls/20010101_000000_TGT_{slot}_SRC_{slot}.wav","wb") as w:
+            w.setparams((1,2,8000,0,"NONE",""))
+            w.writeframes(samples)
+""",
+    )
+    _tool(
+        tmp_path,
+        "ffmpeg",
+        """import sys
+from pathlib import Path
+assert "_SRC_1.wav" in sys.argv[sys.argv.index("-i")+1]
+Path(sys.argv[-1]).write_bytes(b"encoded")
+""",
+    )
+    return tmp_path
+
+
+def test_cli_both_slots_two_frequencies_and_cleanup(programs):
+    folder = Folder(programs)
+    gen = replace(generators()["dmr"], make=f.make_dmr_base)
+    iq = mix(
+        [Placement(gen, HZ, 22), Placement(gen, HZ + 30000, 20)],
+        HZ,
+        120000,
+        3,
+        np.random.default_rng(2),
+    )
+    write_scene(folder.recordings, "wide", iq, HZ, 120000)
+    out = programs / "result"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "440.03",
+                "--data",
+                str(programs),
+                "--out",
+                str(out),
+                "--format",
+                "aac",
+                "--from",
+                "2026-01-01T00:00:01Z",
+            ]
+        )
+        == 0
+    )
+    calls = [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
+    assert len(calls) == 4
+    with (out / "calls.csv").open() as stream:
+        assert len(list(csv.DictReader(stream))) == 4
+    assert {c["frequency_hz"] for c in calls} == {HZ, HZ + 30000}
+    for c in calls:
+        assert c["encrypted"] == (c["slot"] == 2)
+        assert c["code"] == "CC 05"
+        assert c["utc"].startswith("2026-01-01T00:00:01")
+        assert c["seconds"] == 1 and c["dbfs"] < 0
+        if c["encrypted"]:
+            assert not c["file"]
+        else:
+            assert "_dmr_s1_tg1_src1_" in c["file"]
+            assert (out / c["file"]).is_file()
+    assert len(list(out.glob("*.aac"))) == 2
+    assert {p.suffix for p in out.iterdir()} == {".csv", ".jsonl", ".geojson", ".aac"}
+
+
+def test_failure_does_not_publish_or_leave_channel_files(programs, capsys):
+    _tool(programs, "dsd-fme", 'print("private diagnostic")\nraise SystemExit(3)')
+    write_scene(
+        programs / "recordings", "a", f.make_dmr_base(np.random.default_rng(2), 2), HZ, RATE
+    )
+    out = programs / "result"
+    assert cli.main(["listen", "440", "--data", str(programs), "--out", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert "status 3" in err and "private diagnostic" not in err
+    assert not list(out.iterdir())
+
+
+def test_noise_does_not_run_decoder(programs):
+    _tool(programs, "dsd-fme", "raise SystemExit(3)")
+    write_scene(
+        programs / "recordings", "a", mix([], HZ, RATE, 5, np.random.default_rng(2)), HZ, RATE
+    )
+    out = programs / "result"
+    assert cli.main(["listen", "440", "--data", str(programs), "--out", str(out)]) == 0
+    assert not (out / "calls.jsonl").read_bytes()
+
+
+def test_checked_positions_only():
+    for mode, (good, bad) in made.reports().items():
+        [fix] = checked(mode, good)
+        assert fix.latitude == fix.longitude == 0
+        assert not list(checked(mode, bad))
+        assert not list(checked(mode, "GPS: (0, 0);"))
+
+
+def test_aprs_cli(tmp_path):
+    iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, np.random.default_rng(1))
+    write_scene(tmp_path / "recordings", "a", iq, HZ, RATE)
+    out = tmp_path / "result"
+    assert (
+        cli.main(["listen", "440", "--mode", "aprs", "--data", str(tmp_path), "--out", str(out)])
+        == 0
+    )
+    data = json.loads((out / "positions.geojson").read_text())
+    assert data["features"] and all(
+        f["geometry"]["coordinates"] == [0, 0] for f in data["features"]
+    )
+    assert (out / "positions.jsonl").read_text().count("\n") == len(data["features"])
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("dsd-fme", "ffmpeg", "c2enc")),
+    reason="optional voice tools",
+)
+def test_m17_codec2_round_trip(tmp_path):
+    encoded = subprocess.run(
+        ["c2enc", "3200", "-", "-"], input=made.test_pcm(), capture_output=True, check=True
+    ).stdout
+    iq = made.m17_audio(encoded)
+    write_scene(tmp_path / "recordings", "a", iq, HZ, RATE)
+    out = tmp_path / "result"
+    assert cli.main(["listen", "440", "--data", str(tmp_path), "--out", str(out)]) == 0
+    [file] = out.glob("*.mp3")
+    pcm = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(file), "-f", "s16le", "-"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert len(pcm) > 2 * 8000 and np.std(np.frombuffer(pcm, "<i2")) > 10
+
+
+def test_freedv_1600_codec2_loopback():
+    """Exercise the optional open modem and codec without an off-air speech fixture."""
+    import ctypes as c
+    from ctypes.util import find_library
+
+    library = find_library("codec2")
+    if not library:
+        pytest.skip("optional libcodec2")
+    api = c.CDLL(library)
+    api.freedv_open.restype = c.c_void_p
+    tx = c.c_void_p(api.freedv_open(0))  # FREEDV_MODE_1600
+    rx = c.c_void_p(api.freedv_open(0))
+    assert tx and rx
+    try:
+        size = api.freedv_get_n_speech_samples(tx)
+        count = api.freedv_get_n_nom_modem_samples(tx)
+        pcm = np.frombuffer(made.test_pcm(), "<i2")
+        modem = bytearray()
+        for first in range(0, len(pcm) - size + 1, size):
+            frame = (c.c_short * count)()
+            speech = (c.c_short * size).from_buffer_copy(pcm[first : first + size])
+            api.freedv_tx(tx, frame, speech)
+            modem.extend(bytes(frame))
+        received = bytearray()
+        at = 0
+        while (n := api.freedv_nin(rx)) > 0 and at + 2 * n <= len(modem):
+            out = (c.c_short * api.freedv_get_n_max_speech_samples(rx))()
+            used = api.freedv_rx(rx, out, (c.c_short * n).from_buffer(modem, at))
+            if api.freedv_get_sync(rx):
+                received.extend(bytes(out)[: 2 * used])
+            at += 2 * n
+        assert len(received) > 16000 and np.std(np.frombuffer(received, "<i2")) > 10
+    finally:
+        api.freedv_close(tx)
+        api.freedv_close(rx)

@@ -14,6 +14,15 @@ This page records the design of airsweeper. It is updated in the same change whe
 
 --------------------------------------------------------------------------------
 
+## Offline voice export
+
+`listen` is an explicit offline operation outside the recorder, examiner, catalogue and web page.
+It indexes SigMF headers, streams a shared overlap-save channel bank and uses the voice detectors'
+sync readers to choose a process. The process interface in `listen/decoder.py` declares IQ or FM
+and a rate, builds an argument list and reads call files and checked reports from a private folder.
+The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
+capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
+
 ## Where the build differs
 
 The rest of this page is the design as approved. Version 0.1 differs from it as follows.

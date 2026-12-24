@@ -1,0 +1,215 @@
+"""Process boundary for offline voice readers. No decoder log leaves its private directory."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import wave
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+import numpy as np
+from scipy import signal
+
+from airsweeper.listen.bank import IQ, RATE
+from airsweeper.listen.positions import Fix, checked
+from airsweeper.listen.sync import Transmission
+
+FLAGS = {
+    "dmr": "s",
+    "dpmr": "m",
+    "nxdn48": "i",
+    "nxdn96": "n",
+    "p25-1": "1",
+    "p25-2": "2",
+    "ysf": "y",
+    "dstar": "d",
+    "m17": "z",
+    "x2-tdma": "x",
+}
+
+
+@dataclass(frozen=True)
+class Call:
+    wav: Path | None
+    sample: int
+    seconds: float
+    slot: int | None = None
+    talkgroup: str = ""
+    source: str = ""
+    code: str = ""
+    encrypted: bool = False
+    headers: int | None = None
+
+
+class Decoder(Protocol):
+    rate: int
+    input: Literal["fm", "iq"]
+
+    def command(self, mode: str, path: Path) -> list[str]: ...
+    def read(self, folder: Path, tx: Transmission) -> tuple[list[Call], list[Fix]]: ...
+
+
+def run(command: list[str], folder: Path, seconds: float) -> None:
+    # Decoder diagnostics may contain content. Never include them in errors.
+    try:
+        with (folder / "diagnostics").open("wb") as log:
+            subprocess.run(
+                command,
+                cwd=folder,
+                env={**os.environ, "HOME": str(folder), "XDG_CONFIG_HOME": str(folder)},
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+                timeout=max(30, seconds * 4),
+            )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"{command[0]} exited with status {error.returncode}") from error
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"{command[0]} timed out") from error
+
+
+def decode(
+    decoder: Decoder, folder: Path, tx: Transmission, iq: IQ
+) -> tuple[list[Call], list[Fix]]:
+    if tx.encrypted and tx.mode != "dmr":
+        return [Call(None, tx.onset, (tx.stop - tx.onset) / RATE, encrypted=True)], []
+    data = iq[tx.first : tx.stop]
+    if decoder.rate != RATE:
+        data = signal.resample_poly(data, decoder.rate, RATE)
+    if decoder.input == "iq":
+        name = Path("input.iq")
+        data.astype("<c8").tofile(folder / name)
+    else:
+        name = Path("input.wav")
+        with wave.open(str(folder / name), "wb") as out:
+            out.setparams((1, 2, decoder.rate, 0, "NONE", ""))
+            # Supply a lead-in for sync acquisition even when the cut begins inside a call.
+            out.writeframesraw(bytes(decoder.rate // 5))
+            for first in range(1, data.size, decoder.rate * 10):
+                part = data[first - 1 : first + decoder.rate * 10]
+                fm = np.angle(part[1:] * part[:-1].conj())
+                out.writeframesraw(
+                    np.clip(fm * (decoder.rate * 4 / np.pi), -32767, 32767).astype("<i2").tobytes()
+                )
+            out.writeframes(bytes(decoder.rate))
+    run(decoder.command(tx.mode, name), folder, data.size / decoder.rate)
+    return decoder.read(folder, tx)
+
+
+def _id(value: str) -> str:
+    clean = re.sub("[^A-Za-z0-9_-]", "_", value).strip("_-")[:40]
+    return str(int(clean)) if clean.isdecimal() else clean
+
+
+def _length(path: Path) -> float:
+    with wave.open(str(path), "rb") as wav:
+        return wav.getnframes() / wav.getframerate()
+
+
+CIPHER = re.compile(
+    r"\b(?:ENC|Encrypted|Scrambler|Scrambled|Privacy|AES(?:128|256)?|DES|ARC4|RC4)\b", re.IGNORECASE
+)
+PAIR = re.compile(r"TGT[:=] *([^; ]+).*?SRC[:=] *([^; ]+)")
+CODE = re.compile(r"\b(CC|CAN|NAC|RAN): *([0-9A-F]+)")
+SLOT = re.compile(r"\b(SLOT|VCH) ([012])(?: -)? TG[T]?[:=] *(\d+);? SRC[:=]? *(\d+)")
+WAV = re.compile(r"_TGT_(.+?)_SRC_(.+)\.wav$")
+
+
+class Dsd:
+    """dsd-fme audio_work, per-call mono WAVs. -V only controls playback, not the WAV writer."""
+
+    rate = RATE
+    input: Literal["fm", "iq"] = "fm"
+
+    def command(self, mode: str, path: Path) -> list[str]:
+        return [
+            "dsd-fme",
+            "-f" + FLAGS[mode],
+            "-i",
+            str(path),
+            "-o",
+            "null",
+            "-7",
+            "calls",
+            "-P",
+            "-J",
+            "events",
+            "-Z",
+        ]
+
+    def read(self, folder: Path, tx: Transmission) -> tuple[list[Call], list[Fix]]:
+        log = re.sub(r"\x1b\[[0-9;]*m", "", (folder / "diagnostics").read_text(errors="replace"))
+        events = (folder / "events").read_text(errors="replace")
+        slots: dict[tuple[str, str], list[int]] = defaultdict(list)
+        headers: dict[tuple[str, str], int] = defaultdict(int)
+        encrypted = set()
+        codes = {}
+        for line in log.splitlines():
+            if slot := SLOT.search(line):
+                pair = (_id(slot[3]), _id(slot[4]))
+                headers[pair] += 1
+                number = int(slot[2]) + (slot[1] == "VCH")
+                if number not in slots[pair]:
+                    slots[pair].append(number)
+                if CIPHER.search(line):
+                    encrypted.add(pair)
+        for line in events.splitlines():
+            if match := PAIR.search(line):
+                pair = (_id(match[1]), _id(match[2]))
+                if CIPHER.search(line):
+                    encrypted.add(pair)
+                if code := CODE.search(line):
+                    codes[pair] = code[1] + " " + code[2]
+        # Some modes give no identifiers until late entry. If a privacy indication
+        # cannot be attributed to a particular call, withhold the whole stretch.
+        private = tx.encrypted or bool(CIPHER.search(log) or CIPHER.search(events))
+        calls = []
+        used = set()
+        elapsed: dict[int | None, float] = defaultdict(float)
+        files = sorted((folder / "calls").glob("*.wav"), key=lambda p: p.stat().st_mtime_ns)
+        for wav in files:
+            seconds = _length(wav)
+            if seconds <= 0:
+                continue
+            name = WAV.search(wav.name)
+            pair = (_id(name[1]), _id(name[2])) if name else ("", "")
+            slot = slots[pair][0] if slots[pair] else None
+            if len(slots[pair]) > 1:
+                slots[pair].pop(0)
+            blocked = pair in encrypted or (private and (not encrypted or pair not in codes))
+            sample = tx.onset + round(elapsed[slot] * RATE)
+            elapsed[slot] += seconds
+            calls.append(
+                Call(
+                    None if blocked else wav,
+                    sample,
+                    seconds,
+                    slot,
+                    *pair,
+                    codes.get(pair, ""),
+                    blocked,
+                    headers.get(pair),
+                )
+            )
+            used.add(pair)
+        for pair in sorted(encrypted - used):
+            calls.append(
+                Call(
+                    None,
+                    tx.onset,
+                    (tx.stop - tx.onset) / RATE,
+                    slots[pair][0] if slots[pair] else None,
+                    *pair,
+                    codes.get(pair, ""),
+                    True,
+                )
+            )
+        if private and not calls:
+            calls.append(Call(None, tx.onset, (tx.stop - tx.onset) / RATE, encrypted=True))
+        fixes = [] if private else list(dict.fromkeys(checked(tx.mode, log)))
+        return calls, fixes

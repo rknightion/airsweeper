@@ -1059,7 +1059,8 @@ def _unknown(bank: Bank) -> tuple[Evidence, ...] | None:
     return None
 
 
-READERS = (_dmr, _p25_1, _ysf, _dstar, _m17, _nxdn, _dpmr, _p25_2, _unknown)
+SYNC_READERS = (_dmr, _p25_1, _ysf, _dstar, _m17, _nxdn, _dpmr, _p25_2)
+READERS = (*SYNC_READERS, _unknown)
 
 
 def wants_narrow(candidate: Candidate) -> bool:
