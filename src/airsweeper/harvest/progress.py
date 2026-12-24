@@ -28,6 +28,15 @@ def read(path: Path) -> dict:
         return {}
 
 
+def worker_limit(jobs: int) -> int:
+    """Return the current admission limit within the pinned worker ceiling."""
+    source = os.environ.get("AIRSWEEPER_RUN_CLOCK")
+    limit = read(Path(source)).get("worker_limit", jobs) if source else jobs
+    if type(limit) is not int or not 1 <= limit <= jobs:
+        raise ValueError("invalid worker limit")
+    return limit
+
+
 def now() -> float:
     source = os.environ.get("AIRSWEEPER_RUN_CLOCK")
     if not source:

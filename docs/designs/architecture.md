@@ -654,6 +654,21 @@ cuts keep their usual handling. Each thread uses its own connection to
 the same checkpoint journal. The writer consumes results in bank order,
 so a restart may use a different number of readers.
 
+The Python runner accepts a memory estimate in MiB for each input
+(`memory_mib`) and a shared `budget_mib`. Give it both or neither.
+It validates the entire set before claiming work. The next input waits
+until both its estimate and a worker slot fit. It keeps the caller's
+order, so interleave small inputs with large ones to use spare capacity.
+Allow for idle processes, the writer and system work outside the budget.
+The operating system still enforces the hard memory limit.
+
+For managed runs, the pinned worker count remains the ceiling.
+`service.control` accepts an optional `worker_limit` on start or
+resume. Pause before changing the limit on a live run. When it thaws,
+active recordings finish normally and new work waits for a free slot
+below the limit. A lower limit persists across stop and resume. Changes
+to the pinned code, command or settings still require a fresh run.
+
 Each harvest worker has its own result pipe and reports completed windows
 on a shared monotonic clock. This lets the parent stop a stalled worker
 while other recordings finish. A managed pause freezes all of the unit's
