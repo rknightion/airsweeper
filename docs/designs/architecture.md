@@ -409,7 +409,12 @@ The index records the parent stream digest in the same read as the channel bank.
 IQ caching requires an explicit reader or type and a shared byte limit.
 A crash can leave an unreferenced file. Replaying a saved interval has a
 separate checkpoint. Cache-only replay never opens the original recording.
-A failed detector remains
+Backfill groups selected SQLite or search replica events by their source
+window. It uses the local interval index to locate a retained SigMF pair,
+a compatible full-length slice or an original recording. Each completed
+source and reader commits its output and sample ranges together. It can
+therefore resume after interruption without treating a partial backfill
+as a full pass. A failed detector remains
 retryable alongside the completed requests. No recording moves or changes state
 in the catalogue. See [operations](../operations.md#check-known-channels).
 

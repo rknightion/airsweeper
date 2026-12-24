@@ -205,6 +205,62 @@ and layout. Missing measurements stay null. Energy onsets have a five
 millisecond resolution. Window times are explicitly marked. A group is a
 search aid and does not identify a transmitter.
 
+### Backfill selected events
+
+Use the same private data folder as the original harvest. Preview the work
+before adding `--apply`. The preview counts matching events, distinct
+outstanding cuts, unavailable rows, recorded seconds and bytes. The time
+estimate uses previous measured throughput for that reader build, or real
+time for the first pass. Supply `--speed` to override the estimate.
+
+```sh
+airsweeper backfill --data results --kind signal --frequency-hz 200031000 --reader pocsag
+airsweeper backfill --data results --kind signal --frequency-hz 200031000 --reader pocsag --apply
+```
+
+Combine `--decoder`, `--version` (the previous build digest), `--protocol`,
+`--kind` (signal, call, frame or message), `--group`, `--frequency-hz` and
+`--from` or `--to` with offset-aware ISO times. The lower bound includes
+the event time. The upper bound excludes it. Each matching row selects
+the original analysis window, including acquisition context. This may
+also recover neighbouring events. New or updated readers replace their
+own results within those windows. The queries exclude metadata-only rows.
+A signal outside the requested channels still needs a fresh harvest.
+
+A recording path can be reused. Selection checks each event's capture
+identity against the interval index before checking replay history. The
+search replica stores the first 128 bits of that identity. A stale event
+reports `original no longer available` and leaves the new recording alone.
+A matching slice can still supply samples after the original is offline.
+
+The default tries an optional cached pair, then a covering version 3 SigMF slice
+under `--slices DIRECTORY` if given, then the source. Use `--read-from cache`,
+`--read-from slice` or `--read-from original` to require one. A slice must
+match the parent, sample clock, time origin and complete passband. Filtering
+a wider slice can move individual detections by a few samples. Unindexed
+zstd needs the preceding stream, so its byte estimate allows the whole file.
+Keep the local `intervals` index even when copying the IQ elsewhere.
+For new index entries the slice must carry the same parent SHA-256, source
+rate, centre and start, with the whole requested width in the flat passband.
+Original reads compare the file and metadata stamps before and after decoding.
+A changed original records a `ChangedInput` failure. Re-harvest the changed
+recording or supply a matching slice to replay the old selection. Missing
+intervals produce a non-zero exit and a count. A run with `--apply` still
+saves the available ones. A retry skips successful cuts, including empty
+ones. The `interval_work` table distinguishes found, empty and skipped
+windows by source sample range, decoder and build. No row means no
+completed attempt. `replay_times` supplies the next estimate.
+If one source is damaged, other selected jobs still run. The command
+returns a non-zero status. Read `backfill_failures` for the affected
+intervals, error types and attempt counts. A successful retry clears
+its entries without repeating successful jobs.
+
+For a search replica use `--source postgresql` with psycopg 3 installed.
+Use libpq settings or `--dsn-file` with an owner-only settings file.
+The connection reads the radio schema in a read-only transaction. The
+local harvest database still supplies sample ranges and receives all
+writes. Resynchronise the replica after a successful run.
+
 Run the same command after an interruption. The `work` table records each
 attempt's state. A changed input or detector version makes its checks due again.
 Adding a channel leaves the previous results in place. Use a separate data folder
