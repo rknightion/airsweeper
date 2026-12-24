@@ -19,6 +19,7 @@ class Storage:
     limit_gb: float = 0.0
     lossless: bool = False
     delete_oldest: bool = False
+    collection: str = ""
 
 
 @dataclass(frozen=True, slots=True)

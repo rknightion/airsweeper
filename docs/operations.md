@@ -409,3 +409,69 @@ airsweeper fetch-register
 - **Everything looks weak, or "overload" is everywhere.** See [gain](radios.md#gain).
 
 The page has no login. Keep it inside your own network.
+
+## Keep a personal signal collection
+
+Choose a private folder outside the recordings directory. Relative paths start beside the configuration file.
+Add the setting to the existing storage section.
+
+```toml
+[storage]
+collection = "my-signals"
+```
+
+Run these commands from the folder containing your configuration, or pass
+`--config FILE` before the command name.
+
+```sh
+python -m airsweeper.web.collection build
+python -m airsweeper.web.collection legacy OLD_FOLDER
+python -m airsweeper.web.collection note ENTRY "Heard again in the evening"
+python -m airsweeper.web.collection rename ENTRY "New name"
+python -m airsweeper.web.collection pin ENTRY EXAMPLE
+python -m airsweeper.web.collection merge OLD_ENTRY KEEP_ENTRY
+python -m airsweeper.web.collection export NEW_BACKUP_FOLDER
+```
+
+Open `my-signals/site/index.html` locally. Each page gives the entry and example identifiers.
+The site includes downloadable samples and may contain speech. Keep it private.
+A merge keeps the destination name if both names were corrected, combines notes and keeps the old link.
+Use `unpin` to put an automatically generated example back into selection.
+Imports preserve pinned clips and media you added yourself. If a stronger identification
+excludes a format or limits it to metadata, those clips stay in the private database
+and its backups. The next build removes them from the site. The same rule hides
+sound for encrypted calls. A weaker identification cannot undo the stronger one.
+
+The legacy importer reads the original static index and its media together.
+Imported examples start pinned. Excluded formats leave an explanation at the old address.
+Use `restore BACKUP_FOLDER` with a configuration pointing at a new, absent collection folder.
+Restore checks the SHA-256 digest before copying. Use only your own trusted backups.
+Keep the database even if you discard the generated site. Run `build` to recreate the pages.
+
+### Add new finds
+
+After each sweep or harvest, run the build again with any combination of trusted local inputs.
+
+```sh
+python -m airsweeper.web.collection build --survey catalogue.db --sensitive weak --listen calls/listen.db
+```
+
+The survey includes weak burst and periodic searches. The optional sensitive scan directory holds JSON files with
+a UTC `start`, an optional SigMF `recording` and a `finds` array. Each find gives `f` in MHz and can give
+`type`, `certainty`, `method`, `count`, `best_db`, `width_khz`, `burst_ms`, `offset_s` and a SigMF `clip`.
+Only use inputs you trust. They can point to local files. Use `--audio DIRECTORY` for relocated call MP3s.
+
+An entry groups a type in a broad frequency band. Unidentified signals use width and burst length.
+A sighting counts once per source event, even after another build. A survey observation and a decoded
+packet can describe the same transmission. The total counts observations across sources.
+Legacy snapshots have their own identifiers. Merge matching entries by hand when the old names differ.
+
+Three automatic examples compete by signal strength, or duration for calls without a level.
+Pins are extra. New channel cuts cover up to two seconds and 192,000 complex samples.
+A full cut takes at most 768 kB before plots, burst detail and sound. Imported files and call MP3s retain
+their original size. Allow space for both the collection and the offline site.
+
+The plots show time from left to right. Download both SigMF files with matching names to open a cut.
+AM and FM previews show what demodulation sounds like. Digital calls use available decoded audio.
+The collection skips ACARS, VDL2, ADS-B, Mode S and AIS. Broadcast FM, DAB and mobile networks
+keep metadata only. Encrypted calls have no sound. The rules depend on the identification supplied by the source.
