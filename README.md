@@ -11,6 +11,8 @@ airsweeper sweeps a wide stretch of radio spectrum with one or more software-def
 
 The picture shows invented signals, as does everything else in this repository.
 
+For authorised recordings, [export digital voice calls and checked positions](docs/listen.md) with the separate `airsweeper listen` command.
+
 ## Try it, without a radio
 
 You need [Docker](https://docs.docker.com/get-started/get-docker/).

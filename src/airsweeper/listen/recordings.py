@@ -1,0 +1,230 @@
+"""Find SigMF pairs and map contiguous pieces to UTC and file sample offsets."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from airsweeper.sigmf import DTYPES, FULL_SCALE
+from airsweeper.storage import Folder
+
+META = ".sigmf-meta"
+
+
+def utc(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise ValueError("use an ISO date and time with Z or a UTC offset")
+    return value.astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class Cut:
+    data: Path
+    start: datetime
+    rate: int
+    centre: int
+    width: int
+    datatype: str
+    scale: float
+    first: int
+    stop: int | None
+    frames: tuple[int, ...]
+    receiver: str = ""
+
+    def covers(self, hz: int) -> bool:
+        return 2 * abs(hz - self.centre) < self.width
+
+
+def _entries(db: sqlite3.Connection, path: Path, seen: set[Path]) -> Iterator[dict]:
+    if path in seen:
+        return
+    seen.add(path)
+    stamp = path.stat().st_mtime_ns
+    row = db.execute(
+        "SELECT value FROM cache WHERE name=? AND stamp=?", (str(path), stamp)
+    ).fetchone()
+    directory = path.is_dir()
+    if row:
+        value = json.loads(row[0])
+    else:
+        if directory:
+            value = sorted(p.name for p in path.iterdir() if p.name.endswith(META) or p.is_dir())
+        else:
+            doc = json.loads(path.read_text("utf-8"))
+            if (
+                not isinstance(doc, dict)
+                or not isinstance(doc.get("global"), dict)
+                or not doc.get("captures")
+                or not all(isinstance(c, dict) for c in doc["captures"])
+            ):
+                raise ValueError(f"invalid SigMF metadata in {path}")
+            # Cache only what the reader needs. Annotations may contain messages.
+            info = doc["global"]
+            value = {
+                k: info[k]
+                for k in (
+                    "core:datatype",
+                    "core:sample_rate",
+                    "core:num_channels",
+                    "core:dataset",
+                    "airsweeper:file",
+                    "airsweeper:removed",
+                    "airsweeper:radio",
+                    "airsweeper:scale",
+                    "airsweeper:full_scale",
+                    "airsweeper:samples",
+                    "airsweeper:frames",
+                    "airsweeper:gaps",
+                    "airsweeper:usable_hz",
+                )
+                if k in info
+            }
+            value["captures"] = [
+                {
+                    k: c[k]
+                    for k in ("core:datetime", "core:sample_start", "core:frequency")
+                    if k in c
+                }
+                for c in doc["captures"]
+            ]
+        db.execute(
+            "INSERT OR REPLACE INTO cache VALUES (?,?,?)", (str(path), stamp, json.dumps(value))
+        )
+    if directory:
+        for name in value:
+            child = path / name
+            if child.exists():
+                yield from _entries(db, child.resolve() if child.is_dir() else child, seen)
+    elif isinstance(value, dict) and not value.get("airsweeper:removed"):
+        yield dict(value, path=path)
+
+
+def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterator[Cut]:
+    path = info["path"]
+    name = (
+        info.get("airsweeper:file")
+        or info.get("core:dataset")
+        or path.with_suffix(".sigmf-data").name
+    )
+    if Path(name).name != name or name.startswith("."):
+        raise ValueError("SigMF data must be beside its metadata")
+    data = path.with_name(name)
+    if not data.exists() and not data.name.endswith(".zst"):
+        data = data.with_name(name + ".zst")
+    if not data.is_file():
+        raise ValueError(f"missing samples for {path}")
+    datatype = info["core:datatype"]
+    rate = round(info["core:sample_rate"])
+    scale = info.get("airsweeper:scale", 1) * (
+        info.get("airsweeper:full_scale") or FULL_SCALE[datatype]
+    )
+    if info.get("core:num_channels", 1) != 1 or not 12000 <= rate <= 1_000_000_000 or not scale > 0:
+        raise ValueError(f"unsupported SigMF settings in {path}")
+    size = DTYPES[datatype].itemsize * 2
+    end = info.get("airsweeper:samples")
+    if end is None and not data.name.endswith(".zst"):
+        end, tail = divmod(data.stat().st_size, size)
+        if tail:
+            raise ValueError(f"incomplete sample in {data}")
+    captures = info["captures"]
+    gaps = dict(info.get("airsweeper:gaps", ()))
+    clock = None
+    for i, cap in enumerate(captures):
+        first = int(cap.get("core:sample_start", 0))
+        last = int(captures[i + 1]["core:sample_start"]) if i + 1 < len(captures) else end
+        if first < 0 or (last is not None and last < first):
+            raise ValueError(f"bad capture limits in {path}")
+        if "core:datetime" in cap:
+            clock = utc(cap["core:datetime"])
+        if clock is None:
+            raise ValueError(f"no recording clock in {path}")
+        breaks = sorted(g for g in gaps if first < g and (last is None or g < last))
+        for stop in [*breaks, last]:
+            clock += timedelta(seconds=gaps.get(first, 0) / rate)
+            low = (
+                max(first, first + round((after - clock).total_seconds() * rate))
+                if after
+                else first
+            )
+            high = stop
+            if before:
+                limit = first + round((before - clock).total_seconds() * rate)
+                high = min(stop, limit) if stop is not None else limit
+            if high is None or low < high:
+                yield Cut(
+                    data.resolve(),
+                    clock + timedelta(seconds=(low - first) / rate),
+                    rate,
+                    round(cap["core:frequency"]),
+                    info.get("airsweeper:usable_hz") or rate,
+                    datatype,
+                    scale,
+                    low,
+                    high,
+                    tuple(info.get("airsweeper:frames", ())),
+                    str(info.get("airsweeper:radio", "")),
+                )
+            if stop is not None:
+                clock += timedelta(seconds=(stop - first) / rate)
+                first = stop
+
+
+def find(
+    folder: Folder,
+    paths: Sequence[Path],
+    channels: Sequence[int],
+    after: datetime | None,
+    before: datetime | None,
+) -> Iterator[tuple[Cut, list[int]]]:
+    """Prefer an existing narrow cut when it covers the whole requested interval."""
+    folder.root.mkdir(parents=True, exist_ok=True)
+    roots = ([folder.recordings] if folder.recordings.exists() else []) + list(paths)
+    cuts = set()
+    with closing(sqlite3.connect(folder.root / "listen.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS cache(name TEXT PRIMARY KEY,stamp INTEGER,value TEXT)"
+        )
+        seen: set[Path] = set()
+        for path in roots:
+            if not path.is_dir():
+                path = path.with_name(
+                    path.name.removesuffix(".zst").removesuffix(".sigmf-data").removesuffix(META)
+                    + META
+                )
+            for info in _entries(db, path.absolute(), seen):
+                try:
+                    cuts.update(_cuts(info, after, before))
+                except (KeyError, TypeError) as error:
+                    raise ValueError(
+                        f"invalid or unsupported SigMF header in {info['path']}"
+                    ) from error
+    covered: dict[int, dict[int, list[tuple[datetime, datetime]]]] = {}
+    for cut in sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)):
+        wanted = []
+        for hz in channels:
+            if not cut.covers(hz):
+                continue
+            if cut.stop is not None:
+                end = cut.start + timedelta(seconds=(cut.stop - cut.first) / cut.rate)
+                by_rate = covered.setdefault(hz, {})
+                if any(
+                    a <= cut.start and b >= end
+                    for r, periods in by_rate.items()
+                    if r < cut.rate
+                    for a, b in periods
+                ):
+                    continue
+                periods = by_rate.setdefault(cut.rate, [])
+                if periods and periods[-1][1] >= cut.start:
+                    periods[-1] = (periods[-1][0], max(end, periods[-1][1]))
+                else:
+                    periods.append((cut.start, end))
+            wanted.append(hz)
+        if wanted:
+            yield cut, wanted

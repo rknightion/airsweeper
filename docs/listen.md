@@ -1,0 +1,45 @@
+---
+description: Export clear digital voice calls and checked positions from recordings you may use.
+kind: guide
+reader: operator
+---
+
+# Export calls from recordings
+
+Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
+
+Install airsweeper on the computer holding the recordings. Install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
+
+Give the centre frequency in MHz. To include extra recordings, repeat `--in` with a folder, a metadata file or its data file. For example, with invented frequencies and dates, run
+
+```sh
+airsweeper listen 440
+airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
+  --from 2026-01-01T00:00:00Z --to 2026-01-01T00:03:00Z --format aac
+```
+
+The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
+
+## What it reads
+
+Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel in the largest recording, plus the decoder's temporary files.
+
+The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
+
+## What it saves
+
+- Each clear call gets a file named with UTC time, frequency in Hz, format, slot, destination, source and a sequence number. A missing slot is shown as `s0`.
+- `calls.csv` and `calls.jsonl` list calls, including those skipped for encryption. The level is received power in dB relative to full scale. The code field can hold a colour code, RAN, NAC or CAN. Unknown fields are left empty. Decoders may report zero for an unknown address.
+- `positions.jsonl` and `positions.geojson` contain only reports that pass a frame or message check. The reader understands uncompressed APRS, D-PRS, M17 GNSS, YSF GPS, DMR location link control and a subset of LRRP. It ignores unsupported fields and unchecked location logs.
+
+Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When the format changes without a gap, the two decoders share the samples around the change. The new call is timed from its first recognised sync. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
+
+Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If a decoder fails or times out, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status.
+
+## Continue an export
+
+The command creates a private output folder. If you supply an existing folder, only its owner may have access. The command leaves its permissions alone.
+
+After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
+
+Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.

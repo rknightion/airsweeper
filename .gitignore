@@ -12,3 +12,15 @@ airsweeper-data/
 *.iq
 *.db
 *.npz
+# Explicit, private listen exports
+calls/
+.listen-*/
+*.mp3
+*.aac
+*.wav
+calls.csv
+calls.jsonl
+positions.jsonl
+positions.geojson
+listen.sqlite*
+.listen.jsonl

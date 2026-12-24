@@ -520,7 +520,7 @@ def m17_frame(sync: str, bits: Bits) -> Bits:
     return np.concatenate([hex_bits(sync), out ^ M17_RANDOM])
 
 
-def m17_bits(rng: np.random.Generator, frames: int) -> Bits:
+def m17_bits(rng: np.random.Generator, frames: int, payload: bytes | None = None) -> Bits:
     setup = m17_setup()
     parts = [np.tile(hex_bits("77"), 48)]
     parts.append(m17_frame("55F7", m17_code(setup, [1, *[1, 0, 1, 1] * 15])))
@@ -528,7 +528,12 @@ def m17_bits(rng: np.random.Generator, frames: int) -> Bits:
         chunk = np.concatenate([setup.reshape(6, 40)[index % 6], bits_of(index % 6 << 5, 8)])
         link = [bits_of(golay24(to_int(part)), 24) for part in chunk.reshape(4, 12)]
         number = index % 0x8000 | (0x8000 if index == frames - 1 else 0)
-        stream = np.concatenate([bits_of(number, 16), random_bits(rng, 128)])
+        voice = (
+            random_bits(rng, 128)
+            if payload is None
+            else np.unpackbits(np.frombuffer(payload, np.uint8, count=16, offset=16 * index))
+        )
+        stream = np.concatenate([bits_of(number, 16), voice])
         body = np.concatenate([*link, m17_code(stream, [1] * 11 + [0])])
         parts.append(m17_frame("FF5D", body))
     return np.concatenate([*parts, np.tile(hex_bits("555D"), 24)])

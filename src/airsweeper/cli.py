@@ -55,6 +55,40 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--pass", dest="passes", action="append", metavar="NAME")
         if name == "record":
             command.add_argument("--radio", metavar="LABEL")
+    command = add(
+        "listen",
+        "export authorised digital voice, identifiers and checked positions from recordings",
+    )
+    command.add_argument("frequencies", nargs="+", type=_mhz, metavar="MHZ")
+    command.add_argument(
+        "--in", dest="inputs", action="append", type=Path, default=[], metavar="FILE_OR_FOLDER"
+    )
+    command.add_argument("--out", type=Path, default=Path("calls"))
+    command.add_argument(
+        "--mode",
+        default="auto",
+        choices=(
+            "auto",
+            "dmr",
+            "dpmr",
+            "nxdn48",
+            "nxdn96",
+            "p25-1",
+            "p25-2",
+            "ysf",
+            "dstar",
+            "m17",
+            "x2-tdma",
+            "fusion",
+            "p25",
+            "p25p2",
+            "x2",
+            "aprs",
+        ),
+    )
+    command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
+    command.add_argument("--from", dest="after", metavar="ISO_TIME")
+    command.add_argument("--to", dest="before", metavar="ISO_TIME")
     command = add("analyse", "only analyse")
     command.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     add("web", "only serve the page")
@@ -254,6 +288,35 @@ class App:
             raise Failure(f"{radio.label}: {error}") from error
         finally:
             source.close()
+        return OK
+
+    def listen(self) -> int:
+        import sqlite3
+        import wave
+        from compression import zstd
+
+        from airsweeper.listen import listen
+        from airsweeper.listen.recordings import utc
+
+        args = self.args
+        try:
+            saved, skipped, positions, failed = listen(
+                self.folder,
+                args.inputs,
+                args.out,
+                args.frequencies,
+                args.mode,
+                args.format,
+                utc(args.after) if args.after else None,
+                utc(args.before) if args.before else None,
+            )
+        except (OSError, ValueError, sqlite3.Error, wave.Error, zstd.ZstdError, EOFError) as error:
+            raise Failure(str(error)) from error
+        print(
+            f"{saved} calls saved, {skipped} encrypted calls skipped, {positions} checked positions"
+        )
+        if failed:
+            raise Failure(f"{failed} failed stretches, rerun to retry them")
         return OK
 
     def analyse(self) -> int:
