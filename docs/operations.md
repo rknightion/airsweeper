@@ -138,6 +138,22 @@ needs at least 1.35 times the symbol rate in usable bandwidth. Use the
 available 8 MHz for 625-line television. These wide channels use short
 windows. JS8 uses the UTC period of its selected speed.
 
+Packet radio and ARDOP readers timestamp frame ends. The 300 baud
+reader can inspect the previous 70 seconds, other packet rates and
+ARDOP the previous 20 seconds. Each gets one more second for decoder
+output. Only the interval containing the end owns the result. Replay
+stops at gaps and leaves adjacent results in place.
+
+DMR and automatic voice readers use a second of guard samples on each side
+when available. For an unconfirmed DMR call or one touching a boundary,
+the reader can retry with the adjacent channel windows. Only the interval
+containing the onset owns the call. The merged decode supplies the verdict.
+It cannot borrow a clear verdict from a different call. A `privacy-unknown`
+row retains its sample offset and reason without an MP3. The interval
+index lets you replay from the original. The harvest withholds new sample
+caches on overlapping channels during the affected minutes. Use
+`--read-from original` to revisit an indexed window from its parent.
+
 An unverified result is an observation. A picture from SSTV, Feld Hell,
 analogue television or a checked digital television message is listed under `decoded.file` and `decoded.sha256`. A table check does not verify video.
 The PPM file lives in the private audio folder. It is published after the same passband

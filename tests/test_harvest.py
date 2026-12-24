@@ -1576,3 +1576,182 @@ def _check_picture(tmp_path: Path, profile: str, rate: int, checked: bool) -> No
                 else:
                     assert len(rows) == 1 and picture.read_bytes() == blob
                     assert json.loads(rows[0][0])["decoded"]["sha256"] == digest
+
+
+def test_frame_end_owns_crossing_packet_and_replay(tmp_path: Path) -> None:
+    from argparse import Namespace
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper.harvest import EXTRA, backfill, decode, parse, store
+    from airsweeper.synth.scene import write_scene
+
+    rate = 12000
+    write_scene(tmp_path, "frames", np.zeros(138 * rate, "complex64"), CENTRE, rate)
+    source = tmp_path / "frames.sigmf-meta"
+    name = "listen-packet-300"
+    calls = []
+
+    def receiver(meta, channel, mode, staging, path):
+        start, stop = channel.times[0].start, channel.times[-1].stop
+        calls.append((start, stop))
+        for end in (59.5, 60, 61, 120):
+            if start <= end - 55 and stop >= end + 1:
+                yield (
+                    "messages",
+                    {
+                        "sample_offset": round(end * rate),
+                        "passed": True,
+                        "check": "test",
+                        "frequency_hz": CENTRE,
+                        "mode": mode,
+                        "utc": meta.start,
+                        "decoded": {},
+                    },
+                )
+
+    with (
+        patch("airsweeper.harvest.EXTRA", EXTRA | {name}),
+        patch.object(decode, "EXTRA", EXTRA | {name}),
+        patch.object(decode.events, "voice", side_effect=receiver),
+        store.connect(tmp_path, {}) as (db, ident),
+    ):
+        requests = parse([f"{CENTRE}:8000:{name}"])
+        job = store.claim(db, source, requests, 0, False, True, tmp_path, True, False)
+        assert job
+        output = decode.scan(job, None)
+        assert not output[1]
+        got = [
+            (m, item["sample_offset"] / rate)
+            for (_, m), r in output[0].items()
+            for k, item in r.output
+            if k == "messages"
+        ]
+        assert got == [(0, 59.5), (1, 60), (1, 61), (2, 120)]
+        store.finish(db, ident, job, *output)
+        calls.clear()
+        import json
+        from dataclasses import replace
+
+        cut = json.loads(
+            db.execute("select cut from intervals where sample_offset=?", (60 * rate,)).fetchone()[
+                0
+            ]
+        )
+        args = Namespace(reader=name, read_from="original", slices=None)
+        assert backfill.locate(args, tmp_path, backfill.Plan(), str(source), job.meta, cut)
+        replay = backfill.history(replace(job, saved=(cut,)), db, args, backfill.Plan())
+        assert replay
+        rows, errors, *_ = decode.scan(replay, None)
+        assert not errors
+        assert calls == [(0, 121)]
+        assert [
+            item["sample_offset"] / rate
+            for r in rows.values()
+            for k, item in r.output
+            if k == "messages"
+        ] == [60, 61]
+
+
+def test_dmr_without_clear_evidence_keeps_only_call_metadata(tmp_path: Path) -> None:
+    import json
+    from unittest.mock import patch
+
+    from airsweeper import listen
+    from airsweeper.harvest import decode, parse, store
+
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=200000)
+    reader.close()
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+
+    def fake(cut, hz, iq, mode, *, work):
+        row = {
+            "utc": cut.start.isoformat(),
+            "frequency_hz": hz,
+            "mode": "dmr",
+            "status": "privacy-unknown",
+            "seconds": 0.5,
+            "slot": 1,
+            "encrypted": False,
+            "privacy": "unknown",
+            "file": "",
+        }
+        if mode == "auto":
+            # Even a stray staged file cannot override the reader's verdict.
+            row.update(file="unconfirmed.mp3")
+            (work / row["file"]).write_bytes(b"unverified")
+        return listen.Batch(calls=[row])
+
+    with patch.object(listen, "decode_channel", side_effect=fake):
+        for mode in ("dmr", "auto"):
+            dest = tmp_path / mode
+            with store.connect(dest, {}) as (db, ident):
+                name = "listen-" + mode
+                plan = parse([f"{ACTIVE}:15000:{name}"])
+                job = store.claim(
+                    db, path, plan, 0, False, False, dest, True, False, (name,), 1000000
+                )
+                assert job
+                result = decode.scan(job, None)
+                assert not result[1]
+                store.finish(db, ident, job, *result)
+                status, audio, fields = db.execute("select status,mp3,fields from calls").fetchone()
+                assert status == "privacy-unknown" and audio is None
+                assert json.loads(fields)["privacy"] == "unknown"
+                assert not list((dest / "audio").glob("*.mp3"))
+                assert not list((dest / "intervals").glob("*.sigmf-data.zst"))
+
+
+def test_split_dmr_uses_guarded_original_and_owns_onset(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper import listen
+    from airsweeper.harvest import decode, parse, store
+    from airsweeper.synth.scene import write_scene
+
+    rate = 12000
+    write_scene(tmp_path, "voice", np.zeros(76 * rate, "complex64"), CENTRE, rate)
+    source = tmp_path / "voice.sigmf-meta"
+    seen = []
+
+    def receiver(cut, hz, iq, mode, *, work):
+        seen.append((cut.first // rate, cut.stop // rate))
+        whole = seen[-1] == (0, 76)
+        name = "checked.mp3" if whole else ""
+        if whole:
+            (work / name).write_bytes(b"checked")
+        return listen.Batch(
+            calls=[
+                {
+                    "sample_offset": 59 * rate,
+                    "mode": "dmr",
+                    "frequency_hz": hz,
+                    "privacy": "clear" if whole else "unknown",
+                    "slot": 1,
+                    "status": "audio" if whole else "privacy-unknown",
+                    "seconds": 6,
+                    "utc": cut.start.isoformat(),
+                    "file": name,
+                }
+            ]
+        )
+
+    with (
+        patch.object(listen, "decode_channel", side_effect=receiver),
+        store.connect(tmp_path, {}) as (db, ident),
+    ):
+        job = store.claim(
+            db, source, parse([f"{CENTRE}:8000:listen-dmr"]), 0, False, False, tmp_path, True, False
+        )
+        assert job
+        result = decode.scan(job, None)
+        assert not result[1]
+        assert seen == [(0, 61), (0, 76), (59, 76), (0, 76)]
+        store.finish(db, ident, job, *result)
+        assert [tuple(row) for row in db.execute("select status,sample_offset from calls")] == [
+            ("audio", 59 * rate)
+        ]
+        assert len(list((tmp_path / "audio").glob("*.mp3"))) == 1

@@ -448,6 +448,10 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
                     row.update(timing="measurement", group_id=f"{mode}:{hz}")
                 elif kind == "positions":
                     row.update(passed=True, check=listen_store.POSITION_CHECKS[row["format"]])
+                elif kind == "calls" and row.get("status") == "privacy-unknown":
+                    # The reader resolves the whole call. Keep the verdict and
+                    # timing, but never publish a staged file for an unknown call.
+                    row.update(file="", metadata_only=True)
                 elif kind == "calls":
                     name = row["file"]
                     if not name or name != Path(name).name or not name.endswith(".mp3"):
@@ -480,3 +484,43 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
                     n = round((datetime.fromisoformat(row["utc"]) - start).total_seconds() * rate)
                     row["sample_offset"] = round((channel.times[0].start + n / rate) * meta.rate_hz)
                 yield kind, row
+
+
+def call_window(
+    meta: Meta,
+    core: Channel,
+    merged: Channel,
+    mode: str,
+    folder: Path,
+    path: Path,
+    first: int,
+    stop: int,
+) -> list[Event]:
+    """Retry a split or unconfirmed DMR call on contiguous samples from the same source."""
+    from dataclasses import replace
+
+    from airsweeper.model import Span
+
+    rate = merged.rate_hz
+    start = merged.times[0].start
+    left = max(0, round((core.times[0].start - start - 1) * rate))
+    right = min(len(merged.iq), round((core.times[-1].stop - start + 1) * rate))
+    times = (Span(start + left / rate, start + right / rate),)
+    narrow = Channel(
+        replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
+    )
+    batch = list(voice(meta, narrow, mode, folder, path))
+    # Adjacent windows carry no call identifier. Use the reader's complete
+    # replacement batch, never the verdict of a neighbouring call.
+    if (left or right < len(merged.iq)) and any(
+        kind == "calls"
+        and row["mode"] == "dmr"
+        and (
+            row.get("status") == "privacy-unknown"
+            or row["sample_offset"] <= first
+            or row["sample_offset"] + round(row.get("seconds", 0) * meta.rate_hz) >= stop
+        )
+        for kind, row in batch
+    ):
+        batch = list(voice(meta, merged, mode, folder, path))
+    return [(kind, row) for kind, row in batch if first <= row["sample_offset"] < stop]

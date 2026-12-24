@@ -41,6 +41,53 @@ LOOKAHEAD = (
 )
 FUTURE = {**PERIOD, "sstv": LOOKAHEAD}
 
+# The decoder timestamps the end of a checked frame. A stuffed 2 KiB
+# packet at 300 bit/s can occupy more than a minute.
+CALLS = {"dmr", "auto"}
+HISTORY = {
+    **dict.fromkeys(CALLS, 60),
+    "packet-300": 70,
+    **dict.fromkeys(
+        ("ardop", "packet-2400", "packet-2400-j", "packet-4800", "packet-19200", "packet-38400"), 20
+    ),
+}
+RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1)}
+
+
+class FrameHistory:
+    def __init__(self, seconds: int, *, adjacent: bool = False):
+        self.adjacent = adjacent
+        self.seconds = seconds
+        self.previous: Channel | None = None
+
+    def feed(self, core: Channel, extra: Channel) -> tuple[float, Channel]:
+        """Prepend only contiguous history. Each frame end belongs to one core."""
+        rate = core.rate_hz
+        start = core.times[0].start
+        stop = core.times[-1].stop
+        owner = start
+        prefix = core.iq[:0]
+        past = self.previous
+        if past is not None and past.rate_hz == rate:
+            overlap = round((past.times[-1].stop - start) * rate)
+            if 0 <= overlap < len(core.iq):
+                owner = start + overlap / rate
+                prefix = past.iq[: len(past.iq) - overlap]
+        ahead = extra.iq if self.adjacent else extra.iq[: len(core.iq) + rate]
+        samples = np.concatenate((prefix, ahead))
+        end = len(prefix) + len(core.iq)
+        tail = core.iq if self.adjacent else samples[max(0, end - self.seconds * rate) : end].copy()
+        times = (Span(stop - len(tail) / rate, stop),)
+        self.previous = Channel(
+            replace(core.candidate, spans=times), rate, tail, times, core.noise_power
+        )
+        first = start - len(prefix) / rate
+        times = (Span(first, first + len(samples) / rate),)
+        return owner, Channel(
+            replace(core.candidate, spans=times), rate, samples, times, core.noise_power
+        )
+
+
 type Window = tuple[int, Tuning, Channel, int]
 
 
@@ -72,7 +119,7 @@ def context(parts: deque[Window], seconds: float) -> Channel:
 
 
 def extended(
-    stream: Iterable[Window], needed: dict[Tuning, float]
+    stream: Iterable[Window], needed: dict[Tuning, float], calls: set[Tuning] | None = None
 ) -> Iterator[tuple[Window, Channel]]:
     pending: dict[Tuning, deque[Window]] = {}
     for frame in stream:
@@ -83,11 +130,15 @@ def extended(
         parts = pending.setdefault(tune, deque())
         parts.append(frame)
         while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + needed[tune]:
-            extended_channel = context(parts, needed[tune])
+            extended_channel = context(
+                parts, max(needed[tune], 60) if calls and tune in calls else needed[tune]
+            )
             yield parts.popleft(), extended_channel
     for tune, parts in pending.items():
         while parts:
-            extended_channel = context(parts, needed[tune])
+            extended_channel = context(
+                parts, max(needed[tune], 60) if calls and tune in calls else needed[tune]
+            )
             yield parts.popleft(), extended_channel
 
 
