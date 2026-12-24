@@ -575,45 +575,47 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
 
     # With so few transitions the power ramp can skew a phase discriminator.
     # The energy in the two tones gives a cleaner clock through the long low tone.
-    high, delta = tones(round(nominal))
-    period = _packet_period(delta, nominal, mode.tolerance)
+    initial = tones(round(nominal))
+    fitted = _packet_period(initial[1], nominal, mode.tolerance)
     prefix = _bits("10" * 32 + f"{0x2DD4:016b}")
-    grid = np.rint(np.arange(592) * period).astype(int)
-    starts = burst.iq.size - grid[-1]
-    if starts <= 0:
-        return None
-    offsets = grid[:80].tolist()
-    for width in (1.0, 1.25, 1.5):
-        if width != 1.0:
-            high, delta = tones(round(width * period))
-        # Walk the sampling phase one sample at a time. Every candidate
-        # must have a complete body, an exact sync and an alternating lead.
-        # Accumulate one symbol at a time so memory grows only with the burst.
-        scores = np.zeros(starts)
-        for at, bit in zip(offsets, prefix, strict=True):
-            if bit:
-                scores += delta[at : at + starts]
-            else:
-                scores -= delta[at : at + starts]
-        start = int(np.argmax(scores))
-        symbols = delta[start + grid]
-        wrong = (symbols[:80] > 0) != prefix
-        if wrong[64:].any() or wrong[:64].sum() > 8:
+    # A long uninterrupted tone leaves no edges to keep the fitted clock
+    # on track. Try the nominal grid as well, stopping at the first CRC.
+    for period in (fitted, nominal):
+        grid = np.rint(np.arange(592) * period).astype(int)
+        starts = burst.iq.size - grid[-1]
+        if starts <= 0:
             continue
-        body = symbols[80:]
-        bits = (body > 0).astype(np.uint8)
-        if _hopper_packet(bits):
-            return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
-        # Average only the sparse section. Preserve isolated, strong high
-        # symbols and leave the header, early data and CRC untouched.
-        quiet = slice(56, 496)
-        if width == 1.0 and bits[quiet].mean() <= 0.12:
-            floor = np.median(high[start + grid[80:][quiet]])
-            bits[quiet] = (ndimage.uniform_filter1d(body[quiet], 9) > 0) | (
-                body[quiet] > 12 * floor
-            )
+        offsets = grid[:80].tolist()
+        for width in (1.0, 1.25, 1.5):
+            high, delta = initial if width == 1.0 else tones(round(width * period))
+            # Walk the sampling phase one sample at a time. Every candidate
+            # must have a complete body, an exact sync and an alternating lead.
+            # Accumulate one symbol at a time so memory grows only with the burst.
+            scores = np.zeros(starts)
+            for at, bit in zip(offsets, prefix, strict=True):
+                if bit:
+                    scores += delta[at : at + starts]
+                else:
+                    scores -= delta[at : at + starts]
+            start = int(np.argmax(scores))
+            symbols = delta[start + grid]
+            wrong = (symbols[:80] > 0) != prefix
+            if wrong[64:].any() or wrong[:64].sum() > 8:
+                continue
+            body = symbols[80:]
+            bits = (body > 0).astype(np.uint8)
             if _hopper_packet(bits):
                 return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
+            # Average only the sparse section. Preserve isolated, strong high
+            # symbols and leave the header, early data and CRC untouched.
+            quiet = slice(56, 496)
+            if width == 1.0 and bits[quiet].mean() <= 0.12:
+                floor = np.median(high[start + grid[80:][quiet]])
+                bits[quiet] = (ndimage.uniform_filter1d(body[quiet], 9) > 0) | (
+                    body[quiet] > 12 * floor
+                )
+                if _hopper_packet(bits):
+                    return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
     return None
 
 
@@ -965,7 +967,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 5
+    version = 6
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1114,7 +1116,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 5
+    version = 6
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

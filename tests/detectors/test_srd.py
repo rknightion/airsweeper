@@ -534,3 +534,26 @@ def test_crc_extremes_are_valid_only_on_nonconstant_bodies(mode: str, case: str)
     if valid:
         assert np.all(check == int(case == "ones-crc"))
     assert accepted == valid
+
+
+@pytest.mark.parametrize("seed", [7, 40])
+def test_hopper_with_no_transitions_during_the_long_low_tone(seed: int) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth import srd as synth
+    from airsweeper.synth.scene import mix
+
+    burst = partial(synth.hopper_packet, uninterrupted=True)
+    make = partial(synth.repeat, rate_hz=184_000, burst=burst, pause_s=(2, 2))
+    wave = replace(generators()["fhss-23000"], make=make)
+    iq = mix([Placement(wave, 1500, 10)], 0, 100_000, 0.1, np.random.default_rng(seed))
+    spans = (Span(0, 0.1),)
+    candidate = Candidate(0, -22500, 22500, 0, 10, -30, 1, spans)
+    channel = Channel(candidate, 100_000, iq, spans, 0.0001)
+    (hit,) = srd.ShortRange().examine(channel, Context(0, 100_000, 0.1))
+    assert hit.type == "fhss-23000" and hit.certainty == Certainty.DECODED
+    assert hit.facts["frames"] == 1 and hit.facts["bytes"] == 64
