@@ -426,11 +426,17 @@ def hopper_bits(header: Sequence[int], body: Sequence[int], bad: bool = False) -
 
 
 def hopper_packet(
-    rng: np.random.Generator, *, bad: bool = False, length: int = 64, stuck_low: bool = False
+    rng: np.random.Generator,
+    *,
+    bad: bool = False,
+    length: int = 64,
+    stuck_low: bool = False,
+    uninterrupted: bool = False,
 ) -> IQ:
-    """One hop with isolated high symbols in a long run of the lower tone."""
+    """One hop with a long low tone, sometimes interrupted by a single high symbol."""
     body = [*rng.bytes(3), *([0] * 55)]
-    body[17] = 1
+    if not uninterrupted:
+        body[17] = 1
     if stuck_low:
         body = [0] * 58
     packet = hopper_bits([*rng.bytes(3), length], body, bad)
