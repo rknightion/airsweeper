@@ -350,7 +350,7 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
                     ]
                 continue
             # A second reader on the same passband must not publish the
-            # sample cache for a call without a positive privacy verdict.
+            # sample cache for an encrypted or metadata-only call.
             if any(
                 2 * abs(tune.centre - other.centre) < tune.width + other.width
                 for other in private.get(minute, ())

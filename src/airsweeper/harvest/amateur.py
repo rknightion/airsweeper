@@ -160,9 +160,6 @@ def extended(
         if not isinstance(first.iq, np.memmap):
             resident -= first.iq.nbytes
         ahead = lookahead(tune, parts)
-        # Retain the adjacent core for a DMR privacy retry on a minute boundary.
-        if calls and tune in calls and first.times[0].start % 60 == 0:
-            ahead = max(ahead, 60)
         extra = context(parts, ahead)
         return parts.popleft(), extra
 

@@ -535,10 +535,6 @@ def voice(
                     row.update(passed=True, check=listen_store.POSITION_CHECKS[row["format"]])
                 elif kind == "calls" and row.get("encrypted"):
                     pass
-                elif kind == "calls" and row.get("status") == "privacy-unknown":
-                    # The reader resolves the whole call. Keep the verdict and
-                    # timing, but never publish a staged file for an unknown call.
-                    row.update(file="", metadata_only=True)
                 elif kind == "calls":
                     name = row["file"]
                     suffix = ".wav" if pcm else ".mp3"
@@ -595,7 +591,7 @@ def call_window(
     first: int,
     stop: int,
 ) -> list[Event]:
-    """Decode with guard samples. Only an unresolved DMR verdict needs a wider retry."""
+    """Decode with guard samples and keep only the audio owned by this core."""
     from dataclasses import replace
 
     from airsweeper.model import Span
@@ -617,19 +613,6 @@ def call_window(
         replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
     )
     batch = list(voice(meta, narrow, mode, folder, path, pcm=True))
-    # Adjacent windows carry no call identifier. Use the reader's complete
-    # replacement batch, never the verdict of a neighbouring call.
-    if (left or right < len(merged.iq)) and any(
-        kind == "calls" and row.get("status") == "privacy-unknown" for kind, row in batch
-    ):
-        # Auto can also return positions and checked messages. Those are
-        # independent of the call and already belong to the guarded batch.
-        batch = [(kind, row) for kind, row in batch if kind != "calls"]
-        batch.extend(
-            (kind, row)
-            for kind, row in voice(meta, merged, mode, folder, path, pcm=True)
-            if kind == "calls"
-        )
     calls.batch = batch
     calls.next_sample = stop
     calls.until = round(min(end, merged.times[-1].stop) * meta.rate_hz)

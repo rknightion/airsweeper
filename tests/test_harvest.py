@@ -1662,7 +1662,8 @@ def test_frame_end_owns_crossing_packet_and_replay(tmp_path: Path) -> None:
         ] == [60, 61]
 
 
-def test_dmr_without_clear_evidence_keeps_only_call_metadata(tmp_path: Path) -> None:
+@pytest.mark.parametrize("duration", [0.0, 0.5])
+def test_dmr_encrypted_keeps_only_call_metadata(tmp_path: Path, duration: float) -> None:
     import json
     from unittest.mock import patch
 
@@ -1678,11 +1679,10 @@ def test_dmr_without_clear_evidence_keeps_only_call_metadata(tmp_path: Path) -> 
             "utc": cut.start.isoformat(),
             "frequency_hz": hz,
             "mode": "dmr",
-            "status": "privacy-unknown",
-            "seconds": 0.5,
+            "status": "encrypted-skip",
+            "seconds": duration,
             "slot": 1,
-            "encrypted": False,
-            "privacy": "unknown",
+            "encrypted": True,
             "file": "",
         }
         if mode == "auto":
@@ -1705,8 +1705,8 @@ def test_dmr_without_clear_evidence_keeps_only_call_metadata(tmp_path: Path) -> 
                 assert not result[1]
                 store.finish(db, ident, job, *result)
                 status, audio, fields = db.execute("select status,mp3,fields from calls").fetchone()
-                assert status == "privacy-unknown" and audio is None
-                assert json.loads(fields)["privacy"] == "unknown"
+                assert status == "encrypted-skip" and audio is None
+                assert json.loads(fields)["encrypted"]
                 assert not list((dest / "audio").glob("*.mp3"))
                 assert not list((dest / "intervals").glob("*.sigmf-data.zst"))
 
@@ -1760,19 +1760,17 @@ def test_split_dmr_uses_guarded_original_and_owns_onset(tmp_path: Path, call_cod
 
     def receiver(cut, hz, iq, mode, *, work, codec):
         seen.append((cut.first // rate, cut.stop // rate))
-        whole = seen[-1] == (0, 76)
-        name = "checked.wav" if whole else ""
-        if whole:
-            _silence(work / name, 6)
+        name = "voice.wav"
+        _silence(work / name, 6)
         return listen.Batch(
             calls=[
                 {
                     "sample_offset": 59 * rate,
                     "mode": "dmr",
                     "frequency_hz": hz,
-                    "privacy": "clear" if whole else "unknown",
+                    "encrypted": None,
                     "slot": 1,
-                    "status": "audio" if whole else "privacy-unknown",
+                    "status": "audio",
                     "seconds": 6,
                     "utc": cut.start.isoformat(),
                     "file": name,
@@ -1790,8 +1788,11 @@ def test_split_dmr_uses_guarded_original_and_owns_onset(tmp_path: Path, call_cod
         assert job
         result = decode.scan(job, None)
         assert not result[1]
-        assert seen == [(0, 61), (0, 76), (59, 76), (0, 76)]
+        assert seen == [(0, 61), (59, 76)]
         store.finish(db, ident, job, *result)
+        assert (
+            db.execute("select json_type(fields,'$.encrypted') from calls").fetchone()[0] == "null"
+        )
         assert [tuple(row) for row in db.execute("select status,sample_offset from calls")] == [
             ("audio", 59 * rate)
         ]
@@ -2012,11 +2013,10 @@ def test_call_identity_gap_limit_and_late_privacy(tmp_path: Path, call_codec) ->
     assert all(v["file"].endswith(".mp3") for _, v in first)
     second = calls.feed([event(6), event(6, slot=2), event(7.2, 0.8)], 6 * rate, 8 * rate)
     assert len(second) == 3
-    calls.feed(
-        [event(8, metadata_only=True, status="privacy-unknown", file="")], 8 * rate, 9 * rate
-    )
+    calls.feed([event(8, encrypted=True, status="encrypted-skip", file="")], 8 * rate, 9 * rate)
     calls.finish()
-    assert second[-1][1]["status"] == "privacy-unknown"
+    assert second[-1][1]["encrypted"] is True
+    assert second[-1][1]["status"] == "encrypted-skip"
     assert not second[-1][1]["file"]
     assert second[-1][1]["seconds"] == 1.8
     assert len(list(audio.glob("*.mp3"))) == 5
