@@ -6,6 +6,7 @@ from contextlib import closing
 
 import numpy as np
 import pytest
+from scipy import signal
 
 from airsweeper import cli, listen_fields
 from airsweeper.synth import hdlc
@@ -71,7 +72,7 @@ def test_packet_cli(tmp_path, capsys, mode):
     assert outputs[0] and outputs[0] == outputs[1]
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        assert row["decoder_version"] == 1
+        assert row["decoder_version"] == (1 if mode == "pocsag-512-batch" else 2)
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:
@@ -94,3 +95,41 @@ def test_weak_batches():
     )
     assert not list(exact_batches(rng.permutation(x), 48000))
     assert len(list(exact_batches(np.tile(x, 5), 48000))) == 5
+
+
+@pytest.mark.parametrize("rate", [48000, 50000])
+def test_short_aprs_in_wide_noise(rate):
+    """A quiet channel between transmissions makes loud wideband FM noise."""
+    rng = np.random.default_rng(21)
+    raw = hdlc.ax25("APZTST", "TEST1", 3, 0xF0, b">TEST1 status text")
+    bits = np.concatenate([np.tile(hdlc.FLAG, 12), hdlc.frame(raw), np.tile(hdlc.FLAG, 3)])
+    burst = signal.resample_poly(hdlc.bell202(rng, bits), rate, 48000)
+    iq = rng.standard_normal(6 * rate, dtype="f4").view("c8") * 0.04
+    iq[rate : rate + burst.size] += burst
+    (hit,) = list(listen_fields.packets(iq, rate, "ax25"))
+    delay, _, row = hit
+    assert delay == pytest.approx(1 + 96 / 1200, abs=1 / 1200)
+    assert row["aprs"] and bytes.fromhex(row["frame_hex"]) == raw
+    assert not list(listen_fields.packets(rng.permutation(iq), rate, "ax25"))
+
+
+@pytest.mark.parametrize("baud", [300, 4800, 9600])
+@pytest.mark.parametrize("rate", [48000, 50000])
+def test_packet_bandwidth(baud, rate):
+    rng = np.random.default_rng(19)
+    raw = hdlc.plain_frames(rng)[0]
+    bits = np.concatenate([np.tile(hdlc.FLAG, 12), hdlc.frame(raw), np.tile(hdlc.FLAG, 3)])
+    if baud == 300:
+        # SSB centred between the two tones, 200 Hz apart.
+        levels = np.repeat(hdlc.nrzi(bits).astype(float) * 2 - 1, 48000 // baud)
+        burst = hdlc.fm(levels * 100, 48000)
+    else:
+        burst = signal.resample_poly(hdlc.g3ruh(rng, bits), 9600, baud)
+    burst = signal.resample_poly(burst, rate, 48000)
+    iq = rng.standard_normal(8 * rate, dtype="f4").view("c8") * 0.04
+    iq[rate : rate + burst.size] += burst
+    (hit,) = list(listen_fields.packets(iq, rate, "ax25"))
+    delay, _, row = hit
+    assert delay == pytest.approx(1 + 96 / baud, abs=1 / baud + 1 / rate)
+    assert row["speed"] == baud and bytes.fromhex(row["frame_hex"]) == raw
+    assert not list(listen_fields.packets(rng.permutation(iq), rate, "ax25"))

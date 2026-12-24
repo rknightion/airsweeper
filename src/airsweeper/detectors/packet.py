@@ -220,7 +220,7 @@ def four_level_frames(hz: hdlc.Floats, rate: int) -> Iterator[tuple[float, bytes
     if step < 2 or hz.size < 92 * step:
         return
     template = np.array([3, 3, -3, 3, 3, 3, 3, -3, -3, 3, -3, -3, 3, -3, -3, -3], float)
-    filtered = hdlc.smooth(hz, 0.75 * step)
+    filtered = hdlc.direct(hz, step)
     for phase in range(hdlc.TIMINGS):
         at = np.arange(phase * step / hdlc.TIMINGS, hz.size - 1, step).round().astype(int)
         levels = filtered[at].astype(float)
@@ -276,7 +276,7 @@ def _read(bits: hdlc.Bits, direct: bool) -> Iterator[tuple[str, int]]:
 
 class PacketRadio:
     name = "packet-fec"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("il2p", "fx25")
     needs = ()
@@ -300,14 +300,12 @@ class PacketRadio:
                 step = air.rate / speed
                 if step < 2 or hz.size < 144 * step:
                     continue
-                direct = hdlc.smooth(hz, step * 0.8)
-                paths = [(direct, True)]
+                bounds = [(0, hz.size)]
+                paths = [(hdlc.slices(hdlc.direct(hz, step), bounds, step), True)]
                 if speed == 1200:
-                    tones = hdlc.tones(hz, air.rate, 1200, 2200, 1200)
-                    if tones is not None:
-                        paths.append((tones, False))
-                for values, is_direct in paths:
-                    for bits in hdlc.slices(values, [(0, hz.size)], step):
+                    paths.append((hdlc.afsk(hz, air.rate, speed, bounds), False))
+                for streams, is_direct in paths:
+                    for bits in streams:
                         for key, pos in _read(bits, is_direct):
                             t = start / air.rate + pos / speed
                             found[key].add(t)

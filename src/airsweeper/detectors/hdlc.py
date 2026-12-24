@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 import numpy as np
@@ -125,12 +126,12 @@ def slices(values: Floats, stretches: list[tuple[int, int]], step: float) -> Ite
     level = np.zeros(values.size, np.float32)
     for start, stop in stretches:
         level[start:stop] = level_between(values[start:stop])
+    over = values - level
     count = int(values.size / step) - 1
     for timing in range(TIMINGS):
         at = (np.arange(count) + timing / TIMINGS) * step
         low = at.astype(np.int64)
         share = (at - low).astype(np.float32)
-        over = values - level
         yield (over[low] * (1 - share) + over[low + 1] * share > 0).astype(np.uint8)
 
 
@@ -395,16 +396,58 @@ def carried(heard_: list[Packet]) -> str:
     return "data" if any(packet.info for packet in heard_) else "control"
 
 
+@lru_cache(maxsize=32)
+def _passband(rate: int, baud: int) -> Floats:
+    # The two tones plus the modulation sidebands. Four bit periods keep
+    # the transition width in proportion at both input rates.
+    edges = (500, 2900) if baud == 1200 else (1400, 2000)
+    return signal.firwin(2 * round(2 * rate / baud) + 1, edges, fs=rate, pass_zero=False).astype(
+        "f4"
+    )
+
+
+def afsk(hz: Floats, rate: int, baud: int, stretches: list[tuple[int, int]]) -> Iterator[Bits]:
+    """Measure both the tone power and its reference in the same audio band."""
+    if rate <= 2 * (2900 if baud == 1200 else 2000):
+        return
+    # Decimate only after filtering and map the bounds to the new sample clock.
+    stride = max(1, rate // 12000)
+    filtered = signal.oaconvolve(hz, _passband(rate, baud), mode="same")[::stride]
+    one, zero = (1200, 2200) if baud == 1200 else (1600, 1800)
+    values = tones(filtered, rate / stride, one, zero, baud)
+    if values is not None:
+        bounds = [(a // stride, (b + stride - 1) // stride) for a, b in stretches if a < b]
+        yield from slices(values, bounds, rate / stride / baud)
+
+
+@lru_cache(maxsize=32)
+def _baseband(step: float) -> Floats:
+    # Keep DC and the raised-cosine transition either side of half the baud rate.
+    return signal.firwin(2 * round(2 * step) + 1, 1.2 / step).astype("f4")
+
+
+def direct(hz: Floats, step: float) -> Floats:
+    """Low-pass direct FSK before estimating the decision level or fitting the sync."""
+    return signal.convolve(hz, _baseband(step), mode="same")
+
+
 def tones(hz: Floats, rate: float, one_hz: float, zero_hz: float, baud: float) -> Floats | None:
     """Strength of one tone less that of the other over a bit, or None when neither is there.
 
     Each is measured against its own strongest, because radios often send or receive the higher tone
     louder or weaker.
     """
-    turn = 2j * np.pi / rate * np.arange(hz.size)
+    if not hz.size:
+        return None
     strength = []
     for tone in (one_hz, zero_hz):
-        mixed = hz * np.exp(-tone * turn).astype(np.complex64)
+        # Repeat one exact period at integer rates. Fractional sample
+        # rates need the full oscillator to avoid a phase jump.
+        period = hz.size
+        if float(rate).is_integer() and float(tone).is_integer():
+            period = min(period, int(rate) // math.gcd(int(rate), int(tone)))
+        turn = np.exp(-2j * np.pi * tone / rate * np.arange(period)).astype(np.complex64)
+        mixed = hz * np.tile(turn, math.ceil(hz.size / period))[: hz.size]
         size = rate / baud
         strength.append(np.hypot(smooth(mixed.real, size), smooth(mixed.imag, size)))
     # a pure tone of size 1 gives 0.5 here and has a mean square of 0.5
@@ -417,7 +460,7 @@ def tones(hz: Floats, rate: float, one_hz: float, zero_hz: float, baud: float) -
 
 class Packet1200:
     name = "ax25-1200"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("ax25-1200", "aprs")
     needs = ()
@@ -430,10 +473,7 @@ class Packet1200:
         on_air = heard(subject, 12.0, 0.1)
         if on_air.hz.size < 0.1 * on_air.rate:
             return
-        audio = tones(np.clip(on_air.hz, -8000, 8000), on_air.rate, 1200.0, 2200.0, 1200.0)
-        if audio is None:
-            return
-        found = packets(slices(audio, on_air.stretches, on_air.rate / 1200))
+        found = packets(afsk(np.clip(on_air.hz, -8000, 8000), on_air.rate, 1200, on_air.stretches))
         aprs = [packet for packet in found if packet.aprs]
         other = [packet for packet in found if not packet.aprs]
         if other:
@@ -445,7 +485,7 @@ class Packet1200:
 
 class Packet9600:
     name = "ax25-9600"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("ax25-9600",)
     needs = ()
@@ -457,9 +497,9 @@ class Packet9600:
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         on_air = heard(subject, 6.0, 0.02)
         step = on_air.rate / 9600
-        if on_air.hz.size < 160 * step:
+        if step <= 1.2 or on_air.hz.size < 160 * step:
             return
-        values = smooth(np.clip(on_air.hz, -10_000, 10_000), step)
+        values = direct(np.clip(on_air.hz, -10_000, 10_000), step)
         found = packets(map(self.unscramble, slices(values, on_air.stretches, step)))
         if found:
             yield evidence("ax25-9600", found, carried(found))

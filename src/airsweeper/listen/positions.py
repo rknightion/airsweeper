@@ -62,10 +62,7 @@ def aprs(iq: IQ) -> Iterator[Fix]:
             continue
         block = np.convolve(block, _APRS_TAPS, mode="same")
         hz = np.angle(block[1:] * block[:-1].conj()) * np.float32(RATE / (2 * np.pi))
-        audio = hdlc.tones(np.clip(hz, -8000, 8000), RATE, 1200, 2200, 1200)
-        if audio is None:
-            continue
-        for bits in hdlc.slices(audio, [(0, audio.size)], RATE / 1200):
+        for bits in hdlc.afsk(np.clip(hz, -8000, 8000), RATE, 1200, [(0, hz.size)]):
             for at, _, data in hdlc.frames(bits, 17, 400):
                 sample = first + at * (RATE // 1200)
                 packet = hdlc.parse_ax25(data)

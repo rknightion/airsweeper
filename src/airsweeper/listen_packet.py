@@ -6,7 +6,7 @@ from scipy import signal
 from airsweeper.detectors import hdlc
 
 NAME = "ax25"
-VERSION = 1
+VERSION = 2
 MODES = ("ax25",)
 
 
@@ -47,7 +47,7 @@ def fields(raw: bytes, speed: int) -> dict | None:
 
 
 def blocks(iq, rate):
-    """Four-second centres with enough overlap for the slowest complete frame."""
+    """Four-second centres with enough overlap for the slowest FM frame."""
     if rate < 24000 or iq.ndim != 1:
         raise ValueError("expected one packet channel at 24 kS/s or more")
     taps = signal.firwin(81, 9500, fs=rate).astype("f4")
@@ -73,24 +73,49 @@ def distinct(hits, rate):
             yield sample / rate, decoded
 
 
+def _hf(iq, rate):
+    """SSB centred between the 1600 and 1800 Hz tones. Allow 13 s for a stuffed frame."""
+    if iq.size < rate * 0.45:
+        return
+    # The wanted IQ is within 300 Hz of centre. Reject images before
+    # reducing the sample rate and translating it to real audio.
+    common = np.gcd(rate, 6000)
+    down = rate // common
+    taps = signal.firwin(6 * down + 1, 0.5 / down).astype("f4")
+    for start in range(0, iq.size, 30 * rate):
+        left = max(0, start - rate // 4)
+        part = iq[left : start + 43 * rate]
+        base = signal.resample_poly(part, 6000 // common, down, window=taps)
+        audio = (base * np.exp(2j * np.pi * 1700 / 6000 * np.arange(base.size))).real.astype("f4")
+        for bits in hdlc.afsk(audio, 6000, 300, [(0, audio.size)]):
+            for at, _, raw in hdlc.frames(bits, 17, 400):
+                sample = left + round(at * rate / 300)
+                if start <= sample < start + 30 * rate:
+                    yield sample, 300, raw
+
+
 def read(iq, rate, mode="ax25"):
     if mode not in MODES:
         raise ValueError("expected ax25")
     hits = []
     for left, start, hz in blocks(iq, rate):
-        for baud in (1200, 9600):
+        for baud in (1200, 4800, 9600):
             step = rate / baud
-            values = (
-                hdlc.tones(hz, rate, 1200, 2200, baud) if baud == 1200 else hdlc.smooth(hz, step)
-            )
-            if values is None:
-                continue
-            for bits in hdlc.slices(values, [(0, values.size)], step):
-                if baud == 9600:
-                    bits = hdlc.Packet9600.unscramble(bits)
+            if baud == 1200:
+                streams = hdlc.afsk(hz, rate, baud, [(0, hz.size)])
+            else:
+                # The 4 s lookahead covers 1200 baud. At higher rates a
+                # maximally stuffed frame needs just under 4000 bits.
+                end = start - left + 4 * rate + round(4000 * step)
+                values = hdlc.direct(hz[:end], step)
+                streams = map(
+                    hdlc.Packet9600.unscramble, hdlc.slices(values, [(0, values.size)], step)
+                )
+            for bits in streams:
                 for at, _, raw in hdlc.frames(bits, 17, 400):
                     sample = left + round(at * step)
                     if start <= sample < start + 4 * rate:
                         hits.append((sample, baud, raw))
+    hits.extend(_hf(iq, rate))
     for delay, item in distinct(hits, rate):
         yield delay, "AX.25 FCS and addresses", item
