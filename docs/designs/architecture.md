@@ -663,6 +663,16 @@ Replaying the bank reconstructs ownership and joins any open calls from
 their original PCM. The reader build, input, tuning and guard samples
 determine whether a saved batch can be reused.
 
+An energy burst can share a window with a completely different message.
+The harvest waits for joined calls and delayed packets before removing
+fallback measurements. Only a timed result on the same centre covers a
+burst. The energy measurement uses five-millisecond bins, so the comparison
+allows one bin for rounding. A detector's search window or a pager's
+timing uncertainty cannot account for every burst in that window.
+When a checked packet takes the place of a burst on a predicted track,
+a signal replay still needs the adjacent cuts for Doppler correction.
+It reads the pass as context and writes only the selected samples.
+
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file
 uses the listen schema alongside the queue. The writer claims outstanding

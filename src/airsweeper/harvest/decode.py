@@ -576,11 +576,27 @@ def _scan(
             for req, links in satellite.routes(work).items()
         }
 
+        # A pass can need neighbouring cuts that backfill did not select.
+        # Only publish packets that belong to requested samples.
+        owned = (
+            [
+                (round(c["start"] * meta.rate_hz), round(c["stop"] * meta.rate_hz))
+                for c in work.saved
+                if not c.get("warm_up")
+            ]
+            if tracks and any(c.get("warm_up") for c in work.saved)
+            else None
+        )
+
         def follow(req, segments):
             name = req.decoder
             starts = []
             for cut, raw in segments:
                 out = events.packet_events(meta, cut, name, work.retain, raw)
+                if owned is not None:
+                    out = [
+                        (k, v) for k, v in out if any(a <= v["sample_offset"] < b for a, b in owned)
+                    ]
                 job.outcome(name, len(out))
                 if not out:
                     continue
@@ -914,9 +930,29 @@ def _scan(
                                         saved.clear()
                                         saved.update(current)
                                 row.cuts.append(saved)
-                            kind = best.type if best else "unknown"
-                            if not present and kind not in reported and request.reason is None:
-                                unknown = list(events.observations(meta, channel, name, best))
+                            evidence = None if present else best
+                            kind = evidence.type if evidence else "unknown"
+                            # A key-train measurement already describes the unknown
+                            # pulses themselves. Do not count every key as another signal.
+                            measured = name in signalling.MODULES and any(
+                                k == "observations" and v.get("mode") == "unknown" for k, v in out
+                            )
+                            if (
+                                not measured
+                                and kind not in reported
+                                and (present or request.reason is None)
+                            ):
+                                unknown = [
+                                    event
+                                    for event in events.observations(meta, channel, name, evidence)
+                                    if not present
+                                    or (
+                                        event[1]["timing"] == "energy"
+                                        # A continuous carrier across the entire cut
+                                        # necessarily contains the detected transmission.
+                                        and event[1]["duration_s"] < channel.seconds
+                                    )
+                                ]
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
                                 )
@@ -955,6 +991,8 @@ def _scan(
         if not rows:
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
+        if work.retain:
+            events.remove_covered(rows.values(), meta.rate_hz)
         for (request, _), row in rows.items():
             if disk:
                 for cut in row.cuts:

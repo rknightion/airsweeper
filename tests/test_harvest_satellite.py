@@ -112,6 +112,10 @@ def test_doppler_harvest(tmp_path, monkeypatch, embedded):
         assert not seen
     else:
         assert len(seen) == 1 and seen[0][0] == 7 * 64000 and seen[0][-1] > 0.99
+    # A checked packet covered the first burst. Replaying the remaining
+    # signals needs its samples, but cannot replace that earlier packet.
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select sample_offset from messages").fetchall() == [(round(1.5 * rate),)]
     decode.build.cache_clear()
 
 

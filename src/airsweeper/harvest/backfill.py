@@ -179,6 +179,12 @@ def locate(
     return True
 
 
+def _passes(cut, reader):
+    return [
+        p for p in cut.get("passes", ()) if "packet-" + p["mode"] == reader and p["hz"] == cut["hz"]
+    ]
+
+
 def following(
     work: Work, db: sqlite3.Connection, args: argparse.Namespace, plan: Plan, seconds: float
 ) -> Work | None:
@@ -190,6 +196,10 @@ def following(
     for first, cut in reversed(targets.items()):
         stop = round(cut["stop"] * rate)
         end = stop + round(seconds * rate)
+        for link in _passes(cut, args.reader):
+            end = max(end, round(link["end"] * rate))
+        if stop >= end:
+            continue
         for offset, meta_text, text in db.execute(
             """select sample_offset,meta,cut from intervals
             where path=? and hz=? and width=? and sample_offset>?
@@ -220,7 +230,10 @@ def history(
     seconds = ctx.before
     # A replay follows the owned call up to the part limit.
     ahead = MAX_SAMPLES / RATE if ctx.adjacent else ctx.ahead
-    if not seconds:
+    # A checked packet may remove a signal row in the middle of a
+    # Doppler track. Its cached cut is still needed for coherent replay.
+    passes = any(_passes(cut, args.reader) for cut in work.saved)
+    if not seconds and not passes:
         return following(work, db, args, plan, ahead) if ahead else work
     rate = work.meta.rate_hz
     path = str(work.path)
@@ -230,13 +243,16 @@ def history(
     # enough earlier context for every later verification point.
     for first, cut in targets.items():
         start = first
+        begin = first - round(seconds * rate)
+        for link in _passes(cut, args.reader):
+            begin = min(begin, round(link["start"] * rate))
         for offset, meta_text, prior in db.execute(
             """select sample_offset,meta,cut from intervals
             where path=? and hz=? and width=? and sample_offset<?
             order by sample_offset desc""",
             (path, cut["hz"], cut["width"], first),
         ):
-            if first - start >= seconds * rate or offset in cuts:
+            if start <= begin or offset in cuts:
                 break
             previous = json.loads(prior)
             if round(previous["stop"] * rate) < start:
@@ -252,7 +268,7 @@ def history(
             cuts[offset] = previous
             start = offset
     expanded = replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
-    return following(expanded, db, args, plan, ahead) if ahead else expanded
+    return following(expanded, db, args, plan, ahead) if ahead or passes else expanded
 
 
 def select(
