@@ -7,16 +7,19 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from airsweeper import diagnostics
 from airsweeper.listen.decoder import Dsd
 
 
 class _Worker:
     def __init__(self, path: Path):
         self.path = path
+        self.started = False
         self.process: subprocess.Popen | None = None
         self.channel: socket.socket | None = None
 
@@ -49,8 +52,11 @@ class _Worker:
         # One packet carries the exact same arguments as the standalone reader.
         # The descriptor gives the child its private working directory.
         packet = b"\0".join(map(os.fsencode, command)) + b"\0"
+        began = time.monotonic()
+        restart = self.channel is None and self.started
         try:
             channel = self.channel or self.start()
+            self.started = True
             channel.settimeout(max(30, seconds * 4))
             fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -62,9 +68,11 @@ class _Worker:
             if not reply:
                 raise OSError("decoder disconnected")
         except OSError as error:
+            diagnostics.pooled(time.monotonic() - began, None, False)
             self.close()  # No stale reply can be mistaken for the next job.
             reason = "timed out" if isinstance(error, TimeoutError) else "unavailable"
             raise ValueError(f"decoder pool {reason}") from error
+        diagnostics.pooled(time.monotonic() - began, reply[0], restart)
         if reply[0]:
             raise ValueError(f"dsd-fme exited with status {reply[0]}")
 

@@ -17,6 +17,7 @@ from scipy import signal
 
 from airsweeper import diagnostics
 from airsweeper.channel import Channel
+from airsweeper.diagnostics import run_program
 from airsweeper.model import Candidate, Evidence, Fact
 from airsweeper.sigmf import Reader
 from airsweeper.survey import Survey
@@ -63,7 +64,7 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
 
         with output.open("wb") as out:
             try:
-                done = subprocess.run(
+                done = run_program(
                     # Without the folder: rtl_433 also reads a rate or a format out of its random name.
                     [source.name if part == "{input}" else part for part in argv],
                     stdin=subprocess.DEVNULL,
@@ -76,7 +77,6 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
                 )
             except subprocess.TimeoutExpired as error:
                 raise ToolError(program, "timeout") from error
-        diagnostics.log("child", code=done.returncode)
         if done.returncode < 0:
             raise ToolError(program, "crash")
         if done.returncode > 0:

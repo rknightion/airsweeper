@@ -44,14 +44,18 @@ def test_listen_channel_workers(programs, receiver, failed):
         ["listen", "440", "440.03", "--data", str(programs), "--out", str(programs / "result")]
     )
     assert result == int(failed)
-    logs, spans, _ = signals(receiver)
+    logs, spans, metrics = signals(receiver)
     (recording,) = [s for s in spans if s.name == "recording"]
     workers = [s for s in spans if s.name == "worker" and s.parent_span_id == recording.span_id]
     assert len(workers) == 2
     assert {s.trace_id for s in spans} == {recording.trace_id}
     assert sum(r.body.string_value == "skip" for r in logs) == (0 if failed else 2)
     assert sum(r.body.string_value == "failure" for r in logs) == (2 if failed else 0)
+    assert any(m.name == "radio.job.results" for m in metrics)
+    assert any(m.name == "radio.job.reader.calls" for m in metrics)
+    assert any(m.name == "radio.job.child.calls" for m in metrics)
     for _, body in receiver:
+        assert b"radio.recording" not in body
         assert b"_tg1_src1" not in body and b"Group Call" not in body
         assert b"private diagnostic" not in body
 

@@ -126,7 +126,9 @@ def embed(pg, settings, execute):
                   WHERE m.name=%s AND m.dimensions=%s AND e.text_hash=d.text_hash) ORDER BY 1""",
                     (model, dims),
                 )
+            idle = True
             for group in batched(cur, 64, strict=False):
+                idle = False
                 with activity("embed") as totals:
                     totals[0] = len(group)
                     selected = []
@@ -165,6 +167,9 @@ def embed(pg, settings, execute):
                     totals[1] = saved
     finally:
         pg.execute("SELECT pg_advisory_unlock(119323302)")
+    if idle:
+        with activity("embed"):
+            pass
     cost = price * tokens / 1000000
     print(
         "distinct",

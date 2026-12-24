@@ -73,8 +73,16 @@ def init(role: str) -> bool:
     from airsweeper.taxonomy import load
 
     types = load()
+    readers = ()
+    if role == "listen":
+        from airsweeper.listen import DATA_MODES, FLAGS, analogue
+
+        readers = ("auto", "aprs", *DATA_MODES, *FLAGS, *analogue.PROFILES)
     telemetry.init(
-        "airsweeper", role, __file__, decoders=(*types, *sorted({t.family for t in types.values()}))
+        "airsweeper",
+        role,
+        __file__,
+        decoders=(*readers, *types, *sorted({t.family for t in types.values()})),
     )
     return True
 
@@ -154,3 +162,33 @@ def waiting(count: int) -> None:
         from airsweeper import telemetry
 
         telemetry.update(files_waiting=count)
+
+
+reader_job: ContextVar[Job | None] = ContextVar("radio_reader", default=None)
+
+
+def run_program(command, *, check, **kwargs):
+    """Time one invocation. Only the allowlisted executable and exit status leave here."""
+    import subprocess
+
+    job = reader_job.get()
+    if job is None and (active := current()):
+        job = active.job
+    if job is None:
+        return subprocess.run(command, check=check, **kwargs)
+    began = time.monotonic()
+    code = None
+    try:
+        result = subprocess.run(command, check=check, **kwargs)
+        code = result.returncode
+        return result
+    except subprocess.CalledProcessError as exc:
+        code = exc.returncode
+        raise
+    finally:
+        job.child(command[0], time.monotonic() - began, code)
+
+
+def pooled(seconds, code, restarted):
+    if job := reader_job.get():
+        job.child("dsd-fme", seconds, code, restarted=restarted)

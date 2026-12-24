@@ -31,7 +31,8 @@ def activity(command, delay=0):
     job.phase("load")
     start = time.monotonic()
     try:
-        yield totals
+        with job.reader(command):
+            yield totals
     except BaseException:
         job.finish(error=RuntimeError("search batch failed"))
         raise
@@ -39,7 +40,8 @@ def activity(command, delay=0):
         read, written = totals
         job.stage("load", time.monotonic() - start, decoder=command, passed=read)
         job.stage("gate", 0, decoder=command, passed=read - written)
-        job.stage("write", 0, decoder=command, passed=written)
+        job.stage("write", 0, decoder=command, passed=written, results=written)
+        job.outcome(command, written)
         job.rows(written)
         job.finish()
 
@@ -231,6 +233,9 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
             not in (None, (VERSION,))
         ):
             rebuild(pg, replica=True)
+    if not counts[0]:
+        with activity("sync"):
+            pass
     return counts
 
 

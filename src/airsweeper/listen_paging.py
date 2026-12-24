@@ -13,6 +13,7 @@ from math import gcd
 import numpy as np
 from scipy import ndimage, signal
 
+from airsweeper.diagnostics import run_program
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
 
@@ -318,7 +319,7 @@ def _read(pcm, mode, stream=None, clock_map=None):
         pad = np.zeros(11025, "<i2")
         source = {"input": np.r_[pad, pcm, pad].astype("<i2").tobytes()}
     try:
-        result = subprocess.run(
+        result = run_program(
             [
                 "multimon-ng",
                 "-v",

@@ -24,6 +24,8 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
+from airsweeper.diagnostics import reader_job
+
 _PHASES = (
     "idle",
     "queue",
@@ -194,6 +196,31 @@ class Job:
     def __init__(self, owner=None, token=None):
         self._owner = owner
         self.token = token
+        self.running = None
+        self.outcomes = Counter()
+
+    @contextlib.contextmanager
+    def reader(self, name):
+        """One in-flight call per job. Sample live age without queueing each window."""
+        if not self._owner:
+            yield
+            return
+        key = _decoder(name, self._owner.allowed)
+        before = reader_job.set(self)
+        self.running = (key, time.monotonic())
+        try:
+            yield
+        except BaseException:
+            self.outcomes[key, "error"] += 1
+            raise
+        finally:
+            self.running = None
+            reader_job.reset(before)
+
+    def outcome(self, name, count, *, failed=False):
+        if self._owner:
+            key = _decoder(name, self._owner.allowed)
+            self.outcomes[key, "error" if failed else "found" if count else "empty"] += 1
 
     def _put(self, action, *args):
         if self.token and self._owner and self._owner.pid == os.getpid():
@@ -242,9 +269,13 @@ class Job:
                 fields["radio.exit_code"] = exit_code
             self._put("log", event, fields)
 
-    def child(self, command, seconds, exit_code, stderr=b""):
+    def child(self, command, seconds, exit_code, stderr=b"", *, restarted=False):
         """Record only known program names and whole, known diagnostic lines."""
-        if not self._owner or not _number(seconds) or not isinstance(exit_code, int):
+        if (
+            not self._owner
+            or not _number(seconds)
+            or (exit_code is not None and not isinstance(exit_code, int))
+        ):
             return
         executable = os.path.basename(command) if isinstance(command, str) else ""
         if re.fullmatch(r"python[0-9.]*", executable):
@@ -263,8 +294,10 @@ class Job:
         fields = {
             "radio.command": executable,
             "radio.duration": float(seconds),
-            "radio.exit_code": exit_code,
+            "radio.restarted": bool(restarted),
         }
+        if exit_code is not None:
+            fields["radio.exit_code"] = exit_code
         if stderr:
             fields["radio.stderr"] = "Diagnostic withheld"
             for line in (
@@ -285,6 +318,8 @@ class Job:
 
     def finish(self, error=None, seconds=0, reported=False):
         if self._owner:
+            if self.outcomes:
+                self._put("outcomes", dict(self.outcomes))
             self._put(
                 "finish",
                 _failure(error) if error is not None else {},
@@ -345,8 +380,9 @@ def start(recording=None, parent=None, *, kind="recording"):
                 "spanId": trace.format_span_id(sc.span_id),
                 "traceFlags": int(sc.trace_flags),
             }
-            if owner.put("start", token["spanId"], span, attrs, kind, stamp=stamp):
-                return Job(owner, token)
+            job = Job(owner, token)
+            if owner.put("start", token["spanId"], span, attrs, kind, job, stamp=stamp):
+                return job
             span.end()
     return Job()
 
@@ -594,6 +630,12 @@ class _Providers:
                 1200,
             ),
         )
+        self.outcomes = meter.create_counter("radio.job.reader.calls", unit="{call}")
+        self.age = meter.create_gauge("radio.job.reader.elapsed", unit="s")
+        self.previous_readers = set()
+        self.child_calls = meter.create_counter("radio.job.child.calls", unit="{call}")
+        self.child_time = meter.create_counter("radio.job.child.duration", unit="s")
+        self.restarts = meter.create_counter("radio.job.child.restarts", unit="{restart}")
         self.results = meter.create_counter("radio.job.results", unit="{result}")
         self.checks = meter.create_counter("radio.job.checks", unit="{check}")
         self.errors = meter.create_counter("radio.job.errors", unit="{error}")
@@ -608,11 +650,12 @@ class _Providers:
             level, name, extra={"when": stamp, "span_context": job["context"], "fields": fields}
         )
 
-    def begin(self, stamp, key, span, attrs, kind):
+    def begin(self, stamp, key, span, attrs, kind, handle):
         from opentelemetry.context import Context
 
         job = {
             "span": span,
+            "handle": handle,
             "kind": kind,
             "context": self.trace.set_span_in_context(span, Context()),
             "attrs": attrs,
@@ -657,7 +700,23 @@ class _Providers:
                 job["phase_start"] = stamp
                 job["phase"] = args[0]
                 self.event(job, "phase", stamp)
+        elif action == "outcomes":
+            for (decoder, outcome), count in args[0].items():
+                labels = {**self.labels, "radio.decoder": decoder, "radio.outcome": outcome}
+                self.outcomes.add(count, labels, context=job["context"])
+                if outcome == "error":
+                    self.event(job, "reader_error", stamp, {**labels, "radio.calls": count})
         elif action == "log":
+            if args[0] == "child" and "radio.command" in args[1]:
+                fields = args[1]
+                labels = {**self.labels, "radio.command": fields["radio.command"]}
+                outcome = "ok" if fields.get("radio.exit_code") == 0 else "error"
+                self.child_calls.add(
+                    1, {**labels, "radio.outcome": outcome}, context=job["context"]
+                )
+                self.child_time.add(fields["radio.duration"], labels, context=job["context"])
+                if fields.get("radio.restarted"):
+                    self.restarts.add(1, labels, context=job["context"])
             if args[0] == "skip":
                 job["skipped"] = True
                 job["span"].set_attribute("radio.skipped", True)
@@ -781,6 +840,14 @@ class _Providers:
             )
         for k, v in values.items():
             self.gauges[k].set(v, self.labels)
+        ages = {}
+        for job in self.live.values():
+            if running := job["handle"].running:
+                decoder, began = running
+                ages[decoder] = max(ages.get(decoder, 0), time.monotonic() - began)
+        for decoder in self.previous_readers | ages.keys():
+            self.age.set(ages.get(decoder, 0.0), {**self.labels, "radio.decoder": decoder})
+        self.previous_readers = set(ages)
         active = Counter(j["phase"] for j in self.live.values()) or {"idle": 1}
         for phase in _PHASES:
             self.gauges["phase"].set(active.get(phase, 0), {**self.labels, "radio.phase": phase})

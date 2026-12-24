@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import tempfile
+import time
 import wave
 from collections.abc import Generator, Sequence
 from compression import zstd
@@ -261,18 +262,20 @@ def _worker(
 ) -> Batch:
     if not parent:
         return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
-    with diagnostics.operation(None, parent, "worker") as active, diagnostics.phase("decode"):
-        batch = _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
-        if active:
-            active.job.rows(
-                len(batch.calls)
-                + len(batch.positions)
-                + len(batch.messages)
-                + len(batch.observations)
-            )
-            if batch.retry:
-                active.error = "ExitCode"
-                active.reported = True
+    with diagnostics.operation(None, parent, "worker") as active:
+        if not active:
+            return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
+        active.job.phase("decode")
+        began = time.monotonic()
+        with active.job.reader(mode):
+            batch = _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
+        count = sum(map(len, (batch.calls, batch.positions, batch.messages, batch.observations)))
+        active.job.rows(count)
+        active.job.stage("decode", time.monotonic() - began, decoder=mode, results=count)
+        active.job.outcome(mode, count, failed=bool(batch.retry))
+        if batch.retry:
+            active.error = "ExitCode"
+            active.reported = True
         return batch
 
 
@@ -826,7 +829,7 @@ def listen(
             if ok:
                 fault(key)
                 return
-            with diagnostics.operation(path.name, diagnostics.token()) as active:
+            with diagnostics.operation(None, diagnostics.token()) as active:
                 if active:
                     active.error = "DamagedInput"
                 diagnostics.log("skip", "DamagedInput")
@@ -859,7 +862,7 @@ def listen(
             required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
             **selection,
         ):
-            with diagnostics.operation(cut.data.name, diagnostics.token()) as active:
+            with diagnostics.operation(None, diagnostics.token()) as active:
                 pending = wanted
                 # Keep a read failure separate from a partially decoded channel.
                 # A replacement file gets a new fingerprint but clears the old fault.
