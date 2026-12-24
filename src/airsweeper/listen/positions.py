@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.signal import firwin
 
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import hdlc
@@ -39,6 +40,12 @@ def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
     return Fix(protocol, lat, lon, sample)
 
 
+# The file bank tapers from 8.5 to 10.5 kHz. An array may still contain
+# wideband noise in the gaps, which dominates the FM discriminator. Centre
+# the odd filter on each sample so it cannot move the reported packet time.
+_APRS_TAPS = firwin(41, 9500, fs=RATE).astype(np.float32)
+
+
 def aprs(iq: IQ) -> Iterator[Fix]:
     """Bell 202, using the same AX.25 flag, stuffing, FCS and address checks as the detector."""
     seen: dict[bytes, list[int]] = {}
@@ -52,6 +59,7 @@ def aprs(iq: IQ) -> Iterator[Fix]:
         block = iq[first : first + 8 * RATE]
         if block.size < RATE // 10:
             continue
+        block = np.convolve(block, _APRS_TAPS, mode="same")
         hz = np.angle(block[1:] * block[:-1].conj()) * np.float32(RATE / (2 * np.pi))
         audio = hdlc.tones(np.clip(hz, -8000, 8000), RATE, 1200, 2200, 1200)
         if audio is None:
@@ -84,16 +92,20 @@ def _m17(frame: bytes) -> Fix | None:
     return None
 
 
-def _lrrp(pdu: bytes) -> Fix | None:
-    if len(pdu) < 18 or len(pdu) % 2:
-        return None
+def packet_crc(pdu: bytes) -> bool:
+    if len(pdu) < 4 or len(pdu) % 2:
+        return False
     # DMR packet CRC-32: least significant octet of each 16-bit word first.
     crc = 0
     for index in range(len(pdu) - 4):
         crc ^= pdu[index ^ 1] << 24
         for _ in range(8):
             crc = ((crc << 1) ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
-    if crc != int.from_bytes(pdu[-4:], "little"):
+    return crc == int.from_bytes(pdu[-4:], "little")
+
+
+def _lrrp(pdu: bytes) -> Fix | None:
+    if len(pdu) < 18 or not packet_crc(pdu):
         return None
     data = pdu[:-4]
     if data[:1] == b"E" and data[9] == 17 and int.from_bytes(data[22:24]) == 4001:

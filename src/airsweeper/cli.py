@@ -13,6 +13,8 @@ from pathlib import Path
 
 from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, PassPlan, load
+from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_readers import NARROW_MODES
 from airsweeper.storage import GB, Folder
 
 OK, FAILED, USAGE = 0, 1, 2
@@ -68,11 +70,32 @@ def _parser() -> argparse.ArgumentParser:
         "--decoder-pool", type=Path, metavar="PATH", help="use a persistent Linux DSD-FME launcher"
     )
     command.add_argument(
+        "--database", type=Path, help="use private SQLite output instead of loose reports"
+    )
+    command.add_argument(
+        "--save-data",
+        action="store_true",
+        help="save checked positions and messages in the private database",
+    )
+    command.add_argument(
         "--mode",
         default="auto",
         choices=(
             "auto",
+            "am",
+            "airband-am",
+            "military-am",
+            "nfm",
+            "marine-fm",
+            "amateur-fm",
+            "repeater-fm",
+            "business-fm",
+            "short-fm",
+            "broadcast-fm",
+            "usb",
+            "lsb",
             "dmr",
+            "dmr-data",
             "dpmr",
             "nxdn48",
             "nxdn96",
@@ -87,6 +110,20 @@ def _parser() -> argparse.ArgumentParser:
             "p25p2",
             "x2",
             "aprs",
+            "dcs",
+            *(m for m in NARROW_MODES if m not in DEVICES),
+            "mpt",
+            "telemetry-4fsk",
+            *DEVICES,
+            "p25-data",
+            "smartnet",
+            "edacs",
+            "dpmr-data",
+            "fusion-data",
+            "tetra-bsch",
+            "dstar-data",
+            "m17-data",
+            "nxdn-data",
         ),
     )
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
@@ -315,6 +352,8 @@ class App:
                     utc(args.after) if args.after else None,
                     utc(args.before) if args.before else None,
                     decoder=decoder,
+                    database=args.database,
+                    save_data=args.save_data,
                 )
         except (OSError, ValueError, sqlite3.Error, wave.Error, zstd.ZstdError, EOFError) as error:
             raise Failure(str(error)) from error
@@ -651,7 +690,16 @@ def _free_near(path: Path) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    values = list(sys.argv[1:] if argv is None else argv)
+    if len(values) >= 2 and values[0] == "listen" and values[1] in ("sync", "embed"):
+        from airsweeper.listen_search import command as search_command
+
+        return search_command(values[1:])
+    if len(values) >= 2 and values[0] == "listen" and values[1] in ("import", "query"):
+        from airsweeper.listen_store import command as store_command
+
+        return store_command(values[1:])
+    args = _parser().parse_args(values)
     # a stop asked for by Docker or systemd should end every command as Ctrl+C does
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:

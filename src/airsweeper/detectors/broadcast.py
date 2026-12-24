@@ -188,6 +188,11 @@ class BroadcastFm:
             if stereo:
                 yield from self._rds(subject, stereo)
             return
+        if stereo and deviation > 100:
+            # Wide digital signals can mimic the pilot. Above the mono deviation
+            # ceiling, require independent evidence from checked RDS blocks.
+            yield from self._rds(subject, stereo)
+            return
         if stereo:
             yield Evidence(
                 "wfm",

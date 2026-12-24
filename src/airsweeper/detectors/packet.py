@@ -101,16 +101,16 @@ def _trailer(raw: bytes, trailer: bytes) -> bool:
     return hdlc.check_passes(raw + crc.to_bytes(2, "little"))
 
 
-def il2p(data: bytes, *, require_fcs: bool = False) -> bool:
+def il2p_frame(data: bytes, *, require_fcs: bool = True) -> bytes | None:
     if len(data) < 15:
-        return False
+        return None
     header = IL.correct(data[:15], 2)
     if header is None:
-        return False
+        return None
     head = _descramble(header[:13])
     size = _field(head[2:12], 7)
     if not head[1] & 128 and (size < 15 or any(v & 127 for v in head[:12]) or head[12]):
-        return False
+        return None
     for limit in (239, 247):
         if limit == 247 and head[0] & 128:
             break
@@ -135,22 +135,32 @@ def il2p(data: bytes, *, require_fcs: bool = False) -> bool:
             if hdlc.parse_ax25(raw) is None:
                 continue
             if _trailer(raw, data[pos : pos + 4]):
-                return True
+                return raw
             if not require_fcs and size and (pristine or checks == 16):
-                return True
-    return False
+                return raw
+    return None
 
 
-def fx25(word: bytes, size: int, parity: int) -> bool:
+def il2p(data: bytes, *, require_fcs: bool = False) -> bool:
+    return il2p_frame(data, require_fcs=require_fcs) is not None
+
+
+def fx25_frames(word: bytes, size: int, parity: int) -> Iterator[bytes]:
     if len(word) != size + parity:
-        return False
+        return
     # Shortening removes the zero fill between information and parity.
     full = word[:size] + bytes(255 - size - parity) + word[size:]
     block = FX.correct(full, parity)
     if block is None or any(block[size:-parity]):
-        return False
+        return
     bits = np.unpackbits(np.frombuffer(block[:size], np.uint8), bitorder="little")
-    return any(hdlc.parse_ax25(raw) for _, _, raw in hdlc.checked_frames(bits, 17, size))
+    for _, _, raw in hdlc.checked_frames(bits, 17, size):
+        if hdlc.parse_ax25(raw):
+            yield raw
+
+
+def fx25(word: bytes, size: int, parity: int) -> bool:
+    return next(fx25_frames(word, size, parity), None) is not None
 
 
 def _pattern(value: int, size: int, order: Literal["little", "big"]) -> bytes:
@@ -204,7 +214,7 @@ def _audio(hz: hdlc.Floats, rate: int) -> Iterator[tuple[hdlc.Bits, int]]:
         )
 
 
-def _four_level(hz: hdlc.Floats, rate: int) -> Iterator[float]:
+def four_level_frames(hz: hdlc.Floats, rate: int) -> Iterator[tuple[float, bytes]]:
     """Use the outer sync to fit the bias, polarity and separation of the four levels."""
     step = rate / 4800
     if step < 2 or hz.size < 92 * step:
@@ -226,29 +236,42 @@ def _four_level(hz: hdlc.Floats, rate: int) -> Iterator[float]:
             data = np.packbits(
                 np.column_stack((dibits < 0, abs(dibits) > 2))[: len(dibits) // 4 * 4]
             ).tobytes()
-            if il2p(data, require_fcs=True):
-                yield (i + 16) / 4800
+            if raw := il2p_frame(data, require_fcs=True):
+                yield (i + 16) / 4800, raw
 
 
-def _read(bits: hdlc.Bits, direct: bool) -> Iterator[tuple[str, int]]:
+def _four_level(hz: hdlc.Floats, rate: int) -> Iterator[float]:
+    for when, _ in four_level_frames(hz, rate):
+        yield when
+
+
+def frames(
+    bits: hdlc.Bits, direct: bool, *, require_fcs: bool = True
+) -> Iterator[tuple[str, int, bytes]]:
     stream = bits.tobytes()
     for mark, flip in IL_MARKS:
         for pos, damaged in _near_sync(stream, mark):
             length = min(1122, (bits.size - pos) // 8)
-            if il2p(
-                np.packbits(bits[pos : pos + 8 * length] ^ flip).tobytes(), require_fcs=damaged
+            if raw := il2p_frame(
+                np.packbits(bits[pos : pos + 8 * length] ^ flip).tobytes(),
+                require_fcs=require_fcs or damaged,
             ):
-                yield "il2p", pos
+                yield "il2p", pos, raw
     levels = hdlc.Packet9600.unscramble(bits) if direct else bits
     line = 1 - (levels[:-1] ^ levels[1:])
     stream = line.tobytes()
     for mark, size, checks in FX_MARKS:
         for pos in _starts(stream, mark):
             end = pos + 8 * (size + checks)
-            if end <= line.size and fx25(
-                np.packbits(line[pos:end], bitorder="little").tobytes(), size, checks
-            ):
-                yield "fx25", pos + 1
+            if end <= line.size:
+                word = np.packbits(line[pos:end], bitorder="little").tobytes()
+                for raw in fx25_frames(word, size, checks):
+                    yield "fx25", pos + 1, raw
+
+
+def _read(bits: hdlc.Bits, direct: bool) -> Iterator[tuple[str, int]]:
+    for mode, pos, _ in frames(bits, direct, require_fcs=False):
+        yield mode, pos
 
 
 class PacketRadio:

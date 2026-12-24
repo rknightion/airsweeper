@@ -1,5 +1,5 @@
 ---
-description: Export clear digital voice calls and checked positions from recordings you may use.
+description: Export analogue and clear digital voice calls and checked positions from recordings you may use.
 kind: guide
 reader: operator
 ---
@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper on the computer holding the recordings. Install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
+Install airsweeper on the computer holding the recordings. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
 
 Give the centre frequency in MHz. To include extra recordings, repeat `--in` with a folder, a metadata file or its data file. For example, with invented frequencies and dates, run
 
@@ -19,6 +19,97 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 ```
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
+
+## Save analogue transmissions
+
+Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.
+These modes require FFmpeg alone. To keep each file and its measurements in a
+private database, add `--database calls/listen.db`.
+
+| Mode | Channel width | De-emphasis |
+| --- | --- | --- |
+| `airband-am` | 8 kHz | none |
+| `am`, `military-am` | 10 kHz | none |
+| `nfm`, `business-fm`, `short-fm` | 12.5 kHz | 300 µs |
+| `amateur-fm`, `repeater-fm` | 15 kHz | 300 µs |
+| `marine-fm` | 18 kHz | 300 µs |
+| `usb`, `lsb` | 3 kHz on the chosen side of the supplied carrier | none |
+| `broadcast-fm` | 200 kHz, mono | 50 µs |
+
+Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
+100 kHz of usable recording bandwidth on each side of the centre. Squelch tests
+20 ms blocks and keeps up to
+80 ms either side of each transmission. A transmission must span at least 100 ms.
+The reader filters and levels each file and rejects unmodulated carriers. It checks
+longer narrow channels for speech. Weak calls and short access tones can be missed.
+
+The call fields include the file start, carrier onset, duration, input level in
+dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
+audio. This estimates signal to noise after demodulation and before de-emphasis,
+using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
+For long calls the reader reports the strongest qualifying four-second window,
+including any access tone found there. It keeps one gain and one file per call.
+Memory use stays bounded. Allow scratch space for filtered samples and a mono
+WAV, about 1.04 GB per hour of broadcast FM or 173 MB per hour of narrow audio.
+
+## Keep a digital squelch code without speech
+
+Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.
+This stores signalling alone, even where squelch rejects the audio. Each run
+needs four matching 23-bit words out of five and a valid Golay check. The
+reader measures the bit rate and frequency offset. A continuous code has no
+start marker. Other rotations or the opposite polarity can represent the
+same waveform. The row keeps alternative readings alongside the preferred
+three-digit octal code. No station identity can be inferred from that code.
+
+## Read DMR data without exporting voice
+
+For recordings you may decode, run
+`airsweeper listen 440 --mode dmr-data --database calls/listen.db --save-data`.
+This mode needs neither a vocoder nor FFmpeg. It timestamps each checked burst
+at sync. The reader checks the slot type and CRC before saving control, data
+headers and status. Protected blocks, unrecognised manufacturer extensions and unknown
+single-block services supply header fields only. A checked packet header
+alone gives no assurance about the following data blocks.
+
+The reader follows each slot and colour separately. A complete clear packet
+needs a message CRC, plus the serial and CRC of each confirmed block.
+The checked blocks stay in `blocks_hex`. Short data can carry text, binary
+data or a status code. The reader also recognises IPv4 endpoints, LRRP,
+UDT NMEA and single-block LIP positions. A missing or damaged block leaves
+the checked header. Tests generate all three coding rates and both delivery
+modes. A real replay checked Capacity Plus controls and ARS packets.
+The reader also handles selected Tier III and Connect Plus grants, registration,
+status, call alerts, radio checks, Hytera XPT activity and UDP text services.
+It keeps the network indices in compressed IP headers. Their local mappings
+are unknown. An address hash never identifies a radio.
+
+For embedded positions and talker aliases, include the preceding clear call
+link control in the cut. The reader validates four embedded signalling words,
+the product code and the link control sum. A gap or privacy indication stops
+assembly. Tests use generated calls. A slot or party absent from the signalling
+is null.
+
+An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
+or cut. It returns rows with offsets in seconds and separate CRC pass and
+failure totals. The decoder name and version travel with each row.
+
+## Save paging data
+
+For authorised recordings, use `--mode pocsag` or `--mode flex` with both
+`--save-data` and `--database calls/listen.db`. Install multimon-ng separately
+with the POCSAG and FLEX_NEXT demodulators. Tests used version 1.6.2.
+The reader sends it raw demodulated samples on standard input. It saves private
+pages and recipient addresses in SQLite, with no decoder output on the console.
+
+Page times mark the start of the contiguous input channel. The tool supplies no
+sample offsets. Every clock gets one continuous stream, even across 30-second
+filter blocks. Long inputs need temporary space for two PCM streams (about
+320 MB per hour per channel). The reader keeps the
+fixed clock and a clock fitted to the signal. It counts checked words once per
+rate and window and takes pages from just one clock with BCH evidence. This
+check does not guarantee every character. The reader keeps the modulation,
+routing and service fields separately from FLEX text.
 
 ## Reuse the decoder on Linux
 
@@ -40,7 +131,7 @@ to retry with the standalone decoder. Use separate output folders to compare bot
 
 ## What it reads
 
-Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel in the largest recording, plus the decoder's temporary files.
+Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel (1.92 MB for broadcast FM) in the largest recording, plus the decoder's temporary files.
 
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
@@ -61,3 +152,90 @@ The command creates a private output folder. If you supply an existing folder, o
 After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+
+## Keep results in a private database
+
+For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. The recorder and the web page have no connection to this database.
+
+```sh
+airsweeper listen 440 --out calls --database calls/listen.db
+airsweeper listen 440 --out calls --database calls/listen.db --save-data --mode mpt
+airsweeper listen import old-results --database calls/listen.db --save-data
+airsweeper listen query --kind calls --mhz 440 --limit 10
+airsweeper listen query --protocol mpt --format csv --output frames.csv
+airsweeper listen query --kind positions --format geojson --output fixes.geojson
+```
+
+Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
+
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+
+### Writing results from a recording
+
+The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
+
+Pass the absolute input sample offset in `sample_offset`. For several events at that sample, assign a stable `event_index` to each. Include `decoder`, `decoder_version`, `width_hz`, `level_db` (dBFS) and `snr_db` when known. An observation may include its modulation, symbol rate, deviation, sync, frame layout, duration and group. A later decode replaces the named reader's results over a half-open sample range in the caller's transaction. Observations remain available for replay.
+
+The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.
+
+With both `--database` and `--save-data`, use `--mode ax25` for 1200 or 9600 baud packet radio, including APRS. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
+
+Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
+
+## Decode a channel in memory
+
+An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second, or 240,000 for `broadcast-fm`. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
+
+```python
+from airsweeper.listen import decode_channel
+
+batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
+```
+
+This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Only clear calls have audio files. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
+
+For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at its input rate. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
+
+## Search a private copy
+
+Install the optional `search` extra. The database needs PostgreSQL with pg_search, PostGIS and vector. Give the writer a private `radio` schema and permission to create temporary tables. Keep that schema out of the web application's search path. The login file contains one libpq connection string. Restrict it and the settings file to the account running the command.
+
+```sh
+airsweeper listen sync --dsn-file writer.dsn --database calls/listen.db
+airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
+```
+
+The first command reads a snapshot of a version 2 SQLite store. Repeat `--database` to add another store. Use the same local paths on each pass. Replacing a store at its path removes events which have disappeared from every source. Moving the source database creates a second import source. The MP3 paths refer to the recorder's disk. Audio stays there.
+
+The second command estimates the number of distinct texts, tokens and cost without sending text. It needs only PostgreSQL and a settings file. Here is a local example with an illustrative price per million input tokens.
+
+```json
+{
+  "address": "http://localhost:8080/v1",
+  "model": "example",
+  "dimensions": 1024,
+  "headers": {},
+  "encoding": "cl100k_base",
+  "tokens_per_day": 100000,
+  "price_per_million": "0.10"
+}
+```
+
+Only use `--execute` if you intend to send the selected text to that server. The command appends `/embeddings` to the address. It sends no metadata with the text. It selects checked, clear messages and skips position reports. A conservative English filter excludes digits, codes, routing marks and most abbreviations. It misses some prose and cannot guarantee anonymity. Use an approved endpoint. The command reserves tokens against a shared UTC daily cap before each request. A failed request can consume the reservation. Distinct texts share a vector within one model and dimension. The similarity index covers 1024 dimensions.
+
+For a service, add `--loop 300` to either command to wait five minutes between passes. Include the `otel` extra for optional job telemetry. Preload the chosen tokenizer in the image with the same writable `TIKTOKEN_CACHE_DIR` at build and run time. Mount the login and settings files at run time. Neither command needs a radio. The embedding service needs no access to recordings or the SQLite folder.
+
+### Short-range data
+
+Use `airsweeper listen 868.300 --mode e9ca --save-data --database private.db --out private`.
+The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
+Use `--mode` with one of the following names.
+
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x` and `v23-kermit`.
+* Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
+* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
+* Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload.
+
+For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
+
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000` and `fsk-2504` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.

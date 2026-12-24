@@ -1,0 +1,6 @@
+[cc-50000]
+label = "CC1101-style packet at 50000 baud"
+kind = "signal"
+parent = "short-range-device"
+told_by = "marker"
+description = "Two coherent tones, alternating training, repeated sync, PN9 whitening and CRC-16/CMS. The sync and payload are discarded."

@@ -15,23 +15,28 @@ import wave
 from collections.abc import Generator, Sequence
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics
-from airsweeper.listen.bank import RATE, extract, stretches
-from airsweeper.listen.decoder import Call, Decoder, Dsd, decode, run
+from airsweeper import diagnostics, listen_store
+from airsweeper.listen import analogue
+from airsweeper.listen.bank import IQ, RATE, extract, stretches
+from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
+from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_devices import packets as device_packets
+from airsweeper.listen_readers import NARROW_MODES, ReaderError, reader
 from airsweeper.storage import Folder
 
 FIELDS = (
     "utc",
+    "onset_utc",
     "mhz",
     "mode",
     "status",
@@ -47,8 +52,36 @@ FIELDS = (
     "frequency_hz",
     "dbfs",
     "code",
+    "ctcss_hz",
+    "dcs_code",
+    "measurements",
+    "snr_db",
+    "decoder",
+    "decoder_version",
+    "sample_offset",
+    "width_hz",
+    "level_db",
 )
 MODES = {"ysf": "fusion", "p25-1": "p25", "p25-2": "p25p2", "x2-tdma": "x2"}
+
+
+DATA_MODES = (
+    *(m for m in NARROW_MODES if m not in DEVICES),
+    "dmr-data",
+    *DEVICES,
+    "mpt",
+    "telemetry-4fsk",
+    "dcs",
+    "p25-data",
+    "smartnet",
+    "edacs",
+    "dpmr-data",
+    "fusion-data",
+    "tetra-bsch",
+    "dstar-data",
+    "m17-data",
+    "nxdn-data",
+)
 
 
 def _csv_text(text: str) -> str:
@@ -120,12 +153,94 @@ class Batch:
     calls: list[dict] = field(default_factory=list)
     positions: list[dict] = field(default_factory=list)
     retry: list[int] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list)
+    observations: list[dict] = field(default_factory=list)
+    data_saved: bool = False
 
 
-def _key(cut: Cut, hz: int, mode: str, codec: str) -> str:
-    info = cut.data.stat()
-    settings = (cut, info.st_size, info.st_mtime_ns, hz, mode, codec)
-    return hashlib.sha256(repr(settings).encode()).hexdigest()
+def _checkpoint(
+    cut: Cut, hz: int, mode: str, codec: str, batches: dict[str, Batch], out: Path | None
+) -> str:
+    """Version the explicit settings. Dataclass additions must not invalidate a run."""
+    settings = {
+        "version": 1,
+        "first": cut.first,
+        "stop": cut.stop,
+        "hz": hz,
+        "mode": mode,
+        "codec": codec,
+    }
+    if out is None:
+        info = cut.data.stat()
+        settings.update(
+            data=str(cut.data),
+            start=cut.start.isoformat(),
+            rate=cut.rate,
+            centre=cut.centre,
+            width=cut.width,
+            datatype=cut.datatype,
+            scale=cut.scale,
+            frames=cut.frames,
+            receiver=cut.receiver,
+            size=info.st_size,
+            mtime_ns=info.st_mtime_ns,
+        )
+    else:
+        # The header's logical dataset path survives archival behind a symlink.
+        # Group an uncropped final interval with later versions of a growing file.
+        info = cut.data.stat()
+        stop = None if cut.stop == cut.source_samples else cut.stop
+        scope = (str(cut.data.absolute()), cut.first, stop, hz, mode, codec)
+        window = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        settings.update(
+            recording=listen_store.identity(cut.recording()),
+            output=str(out.resolve()),
+            start=cut.start.isoformat(),
+            rate=cut.rate,
+            centre=cut.centre,
+            width=cut.width,
+            datatype=cut.datatype,
+            scale=cut.scale,
+            frames=cut.frames,
+            receiver=cut.receiver,
+            compressed=cut.compressed,
+            known_end=cut.known_end,
+            size=info.st_size,
+            channel_rate=DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode),
+        )
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        return f"window:{window}:{digest}:" + hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    if key in batches or not batches:
+        return key
+    if out is None:
+        # Old loose reports keyed the Python spelling of the original eleven
+        # fields. Rebuild only those bytes, independently of the current Cut.
+        names = [
+            "data",
+            "start",
+            "rate",
+            "centre",
+            "width",
+            "datatype",
+            "scale",
+            "first",
+            "stop",
+            "frames",
+            "receiver",
+        ]
+        for fields in (
+            names,
+            [*names, "source_start", "source_samples", "source_centre", "checksum"],
+        ):
+            values = ", ".join(f"{name}={getattr(cut, name)!r}" for name in fields)
+            old = f"(Cut({values}), {settings['size']}, {settings['mtime_ns']}, {hz!r}, {mode!r}, {codec!r})"
+            previous = hashlib.sha256(old.encode()).hexdigest()
+            if previous in batches:
+                batches[key] = batches.pop(previous)
+                break
+    return key
 
 
 def _worker(
@@ -137,13 +252,20 @@ def _worker(
     codec: str,
     decoder: Decoder,
     previous: Batch | None,
+    upgrade: bool,
+    database: bool,
 ) -> Batch:
     if not parent:
-        return _channel(cut, hz, path, mode, codec, decoder, previous)
+        return _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
     with diagnostics.operation(None, parent, "worker") as active, diagnostics.phase("decode"):
-        batch = _channel(cut, hz, path, mode, codec, decoder, previous)
+        batch = _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
         if active:
-            active.job.rows(len(batch.calls) + len(batch.positions))
+            active.job.rows(
+                len(batch.calls)
+                + len(batch.positions)
+                + len(batch.messages)
+                + len(batch.observations)
+            )
             if batch.retry:
                 active.error = "ExitCode"
                 active.reported = True
@@ -151,16 +273,228 @@ def _worker(
 
 
 def _channel(
-    cut: Cut, hz: int, path: Path, mode: str, codec: str, decoder: Decoder, previous: Batch | None
+    cut: Cut,
+    hz: int,
+    path: Path,
+    mode: str,
+    codec: str,
+    decoder: Decoder,
+    previous: Batch | None,
+    upgrade: bool = False,
+    database: bool = False,
 ) -> Batch:
+    if not path.stat().st_size:
+        return Batch()
+    iq = np.memmap(path, dtype=np.complex64, mode="r")
+    try:
+        return decode_channel(
+            cut,
+            hz,
+            iq,
+            mode,
+            codec,
+            decoder,
+            work=path.parent,
+            previous=previous,
+            upgrade=upgrade,
+            database=database,
+        )
+    except ReaderError as error:
+        # No partial packets or artificial voice calls. A fresh pass reads the channel again.
+        diagnostics.failure(error)
+        return Batch(retry=[0])
+
+
+def _canonical(mode: str) -> str:
+    return {name: key for key, name in MODES.items()}.get(mode, mode)
+
+
+def decode_channel(
+    cut: Cut,
+    hz: int,
+    iq: IQ,
+    mode: str = "auto",
+    codec: str = "mp3",
+    decoder: Decoder | None = None,
+    *,
+    work: Path,
+    previous: Batch | None = None,
+    upgrade: bool = False,
+    database: bool = True,
+    channel_rate: int | None = None,
+) -> Batch:
+    """Opt in to private content for one contiguous channel. Broadcast FM needs 240 kHz and other voice needs 48 kHz.
+
+    Device modes use their bank rate unless channel_rate is supplied.
+    Sample zero is cut.start. The source file is never reopened. Give each job a
+    private staging directory. Publish the audio basenames in calls before saving
+    the batch. Passing a previous batch returns only its retried stretches.
+    Use upgrade to recover data for completed calls without replacing audio.
+    Database output uses stable names, loose reports use descriptive names.
+    """
+    if iq.ndim != 1 or iq.dtype != np.complex64:
+        raise ValueError("expected one complex64 channel")
+    mode = _canonical(mode)
+    if (
+        mode not in analogue.PROFILES
+        and mode not in FLAGS
+        and mode not in ("auto", "aprs", *DATA_MODES)
+    ):
+        raise ValueError("unknown channel mode")
+    if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
+        raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
+    work = work.resolve()
+    if not work.is_dir() or work.stat().st_mode & 0o077:
+        raise ValueError("channel work folder must be private")
+    start_utc = cut.start.astimezone(UTC)
     batch = Batch()
     calls, positions = batch.calls, batch.positions
-    if not path.stat().st_size:
+    if not iq.size or (previous is not None and not previous.retry and not upgrade):
         return batch
-    iq = np.memmap(path, dtype=np.complex64, mode="r")
+
+    if mode in DEVICES:
+        rate = DEVICES[mode][1] if channel_rate is None else channel_rate
+        if rate <= 0 or not database:
+            raise ValueError("device modes need a positive rate and database output")
+        for delay, check, fields, name, version in device_packets(iq, rate, mode):
+            row = {
+                "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                "frequency_hz": hz,
+                "mode": mode,
+                "sample_offset": cut.first + round(delay * cut.rate),
+                "decoder": name,
+                "decoder_version": str(version),
+                "passed": bool(check),
+                "check": check,
+                "decoded": fields,
+            }
+            if check:
+                batch.messages.append(row)
+            else:
+                for key in ("modulation", "sync", "symbol_rate", "layout"):
+                    if key in fields:
+                        row[key] = fields[key]
+                batch.observations.append(row)
+        return batch
+
+    if mode == "fusion-data":
+        from airsweeper.listen.fusion import read
+
+        return read(iq, cut, hz)
+
+    if mode == "tetra-bsch":
+        from airsweeper.listen.tetra import read
+
+        return read(iq, cut, hz)
+
+    if mode == "dstar-data":
+        from airsweeper.listen.dstar import read
+
+        return read(iq, cut, hz)
+
+    if mode == "m17-data":
+        from airsweeper.listen.m17 import read
+
+        return read(iq, cut, hz)
+
+    if mode in ("p25-data", "smartnet", "edacs", "dpmr-data", "nxdn-data"):
+        from airsweeper.listen.control import read
+
+        return read(iq, cut, hz, mode)
+
+    if mode == "dmr-data":
+        from airsweeper import listen_dmr
+
+        for delay, check, fields in listen_dmr.read(iq, RATE)[0]:
+            if "position_format" in fields:
+                positions.append(
+                    dict(
+                        fields,
+                        format=fields["position_format"],
+                        frequency_hz=hz,
+                        utc=(start_utc + timedelta(seconds=delay)).isoformat(),
+                        sample_offset=cut.first + round(delay * cut.rate),
+                    )
+                )
+            batch.messages.append(
+                {
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "frequency_hz": hz,
+                    "mode": "dmr",
+                    "check": check,
+                    "passed": True,
+                    "decoder": listen_dmr.NAME,
+                    "decoder_version": listen_dmr.VERSION,
+                    "decoded": fields,
+                }
+            )
+        return batch
+
+    if mode in DATA_MODES:
+        from airsweeper.listen_fields import PACKET_MODES, narrow, packets
+
+        levels = {}
+        module = reader(mode) if mode in PACKET_MODES else None
+        if mode == "dcs":
+            from airsweeper import listen_squelch
+
+            events = listen_squelch.read(iq, RATE)[0]
+        else:
+            events = (packets if module else narrow)(iq, RATE, mode)
+        copies: dict[tuple[int, str], int] = {}
+        for delay, check, fields in events:
+            metadata = {}
+            if mode == "dcs":
+                metadata = {
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "decoder": fields["decoder"],
+                    "decoder_version": fields["decoder_version"],
+                }
+            elif module:
+                metadata.update(
+                    decoder=module.NAME,
+                    decoder_version=module.VERSION,
+                    sample_offset=cut.first + round(delay * cut.rate),
+                )
+            elif mode == "mpt":
+                from airsweeper import listen_mpt
+
+                metadata.update(
+                    decoder=listen_mpt.NAME,
+                    decoder_version=listen_mpt.VERSION,
+                    sample_offset=cut.first + round(delay * cut.rate),
+                )
+            if mode in ("pocsag", "flex"):
+                # The writer already keys packets by checked bytes. Pages have no
+                # frame_hex. Use immutable page fields and count only identical
+                # copies at this sample. Decoder flags can depend on earlier pages.
+                identity = listen_store.page_identity(fields)
+                key = (cut.first + round(delay * cut.rate), identity)
+                ordinal = copies.get(key, 0)
+                copies[key] = ordinal + 1
+                metadata["event_index"] = f"{identity}:{ordinal}"
+                start = round(delay * RATE)
+                stop = start + round(fields["time_window_s"] * RATE)
+                if start not in levels:
+                    power = analogue.mean_power(iq[start:stop])
+                    levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)
+                metadata.update(width_hz=18000, level_db=levels[start])
+            batch.messages.append(
+                {
+                    **metadata,
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "frequency_hz": hz,
+                    "mode": mode,
+                    "check": check,
+                    "passed": True,
+                    "decoded": fields,
+                }
+            )
+        return batch
 
     def position(fix: Fix, base: int) -> None:
-        when = cut.start + timedelta(seconds=(base + fix.sample) / RATE)
+        when = start_utc + timedelta(seconds=(base + fix.sample) / RATE)
         positions.append(
             {
                 "utc": when.isoformat(),
@@ -171,20 +505,30 @@ def _channel(
             }
         )
 
-    if previous is None and mode in ("auto", "aprs"):
+    if (previous is None or upgrade) and mode in ("auto", "aprs"):
         for start, stop in stretches(iq):
             for fix in aprs(iq[start:stop]):
                 position(fix, start)
     if mode == "aprs":
         return batch
-    for tx in transmissions(iq, mode):
-        if previous is not None and tx.first not in previous.retry:
+    decoder = decoder or Dsd()
+    fs = analogue.rate(mode)
+    analogue_mode = mode in analogue.PROFILES
+    intervals = analogue.intervals if analogue_mode else transmissions
+    for tx in intervals(iq, mode):
+        data_only = previous is not None and tx.first not in previous.retry
+        if data_only and not upgrade:
             continue
         nc, np_before = len(calls), len(positions)
         try:
-            with tempfile.TemporaryDirectory(dir=path.parent) as name:
+            with tempfile.TemporaryDirectory(dir=work) as name:
                 folder = Path(name)
-                decoded, fixes = decode(decoder, folder, tx, iq)
+                details = {}
+                if analogue_mode:
+                    decoded, details = analogue.render(folder, tx, iq)
+                    fixes = []
+                else:
+                    decoded, fixes = decode(decoder, folder, tx, iq)
                 if (
                     tx.mode == "dmr"
                     and not tx.encrypted
@@ -198,27 +542,60 @@ def _channel(
                                     position(fix, at)
                 for fix in fixes:
                     position(fix, tx.onset)
+                if data_only:
+                    continue
                 for call in decoded:
-                    when = cut.start + timedelta(seconds=call.sample / RATE)
+                    when = start_utc + timedelta(seconds=call.sample / fs)
                     if call.encrypted:
                         diagnostics.log("skip", "Encrypted")
                     with diagnostics.phase("encode"):
                         file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
                     if file:
-                        target = path.parent / file
-                        suffix = 0
-                        while target.exists() or (path.parent.parent / target.name).exists():
-                            suffix += 1
-                            target = target.with_name(f"{Path(file).stem}_{suffix}.{codec}")
+                        target = work / file
+                        if database:
+                            # Stable even if the process dies after linking the MP3
+                            # but before the SQLite transaction commits.
+                            with (folder / file).open("rb") as audio:
+                                audio_digest = hashlib.file_digest(audio, "sha256").hexdigest()
+                            token = hashlib.sha256(
+                                repr(
+                                    (
+                                        listen_store.identity(cut.recording()),
+                                        cut.first,
+                                        cut.stop,
+                                        hz,
+                                        when,
+                                        tx.mode,
+                                        call.slot,
+                                        audio_digest,
+                                    )
+                                ).encode()
+                            ).hexdigest()[:20]
+                            target = target.with_name(
+                                f"{when:%Y%m%dT%H%M%S%f}Z_{hz}_{tx.mode}_{token}.{codec}"
+                            )
+                        else:
+                            suffix = 0
+                            while target.exists() or (work.parent / target.name).exists():
+                                suffix += 1
+                                target = target.with_name(f"{Path(file).stem}_{suffix}.{codec}")
+                        (folder / file).chmod(0o600)
                         (folder / file).rename(target)
                         file = target.name
-                    signal = iq[
-                        call.sample : min(tx.stop, call.sample + round(call.seconds * RATE))
-                    ]
-                    power = float(np.mean(np.abs(signal) ** 2)) if signal.size else 0
+                    signal = iq[call.sample : min(tx.stop, call.sample + round(call.seconds * fs))]
+                    power = analogue.mean_power(signal)
+                    if analogue_mode:
+                        details.update(
+                            level_db=round(10 * np.log10(max(power, 1e-15)), 2),
+                            sample_offset=cut.first + round(call.sample * cut.rate / fs),
+                        )
                     calls.append(
                         {
+                            **details,
                             "utc": when.isoformat(),
+                            "onset_utc": (start_utc + timedelta(seconds=tx.onset / fs))
+                            .isoformat(timespec="microseconds")
+                            .replace("+00:00", "Z"),
                             "seconds": call.seconds,
                             "frequency_hz": hz,
                             "dbfs": round(10 * np.log10(max(power, 1e-15)), 2),
@@ -233,6 +610,15 @@ def _channel(
                             "destination": call.talkgroup,
                             "source": call.source,
                             "encrypted": call.encrypted,
+                            **(
+                                {
+                                    "event_index": listen_store.call_index(
+                                        call.source, call.talkgroup
+                                    )
+                                }
+                                if call.encrypted and database
+                                else {}
+                            ),
                             "file": file,
                         }
                     )
@@ -241,14 +627,17 @@ def _channel(
             # Drop partial results from this decoder run. Its diagnostics may contain speech data.
             for row in calls[nc:]:
                 if row["file"]:
-                    (path.parent / row["file"]).unlink(missing_ok=True)
+                    (work / row["file"]).unlink(missing_ok=True)
             del calls[nc:]
             del positions[np_before:]
+            if data_only:
+                # An unsuccessful enrichment must leave the old checkpoint intact.
+                raise ValueError("data replay failed") from None
             batch.retry.append(tx.first)
             calls.append(
                 {
-                    "utc": (cut.start + timedelta(seconds=tx.onset / RATE)).isoformat(),
-                    "seconds": (tx.stop - tx.onset) / RATE,
+                    "utc": (start_utc + timedelta(seconds=tx.onset / fs)).isoformat(),
+                    "seconds": (tx.stop - tx.onset) / fs,
                     "frequency_hz": hz,
                     "mhz": f"{hz / 1e6:.6f}",
                     "mode": MODES.get(tx.mode, tx.mode),
@@ -332,45 +721,97 @@ def listen(
     after: datetime | None,
     before: datetime | None,
     decoder: Decoder | None = None,
+    *,
+    database: Path | None = None,
+    save_data: bool = False,
 ) -> tuple[int, int, int, int]:
+    if mode in DATA_MODES and not save_data:
+        raise ValueError("packet mode needs --save-data and --database")
+    if save_data and database is None:
+        raise ValueError("--save-data needs --database")
+    if database is not None and codec != "mp3":
+        raise ValueError("database output needs MP3")
     if min(frequencies) <= 0 or (after and before and after >= before):
         raise ValueError("use positive frequencies and an increasing time interval")
-    mode = {name: key for key, name in MODES.items()}.get(mode, mode)
+    mode = _canonical(mode)
     workers = min(4, os.process_cpu_count() or 1)
     saved = skipped = positions = failed = 0
-    with workspace(out.resolve()) as work, ThreadPoolExecutor(workers) as pool:
-        if mode != "aprs":
-            for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
+    with (
+        workspace(out.resolve()) as work,
+        ThreadPoolExecutor(workers) as pool,
+        ExitStack() as stack,
+    ):
+        if mode not in DATA_MODES and mode != "aprs":
+            for program in (
+                ("dsd-fme", "ffmpeg")
+                if decoder is None and mode not in analogue.PROFILES
+                else ("ffmpeg",)
+            ):
                 if not shutil.which(program):
                     diagnostics.log("skip", "MissingTool")
-                    raise ValueError(f"{program} is required for digital voice export")
-        batches = _resume(out)
+                    raise ValueError(f"{program} is required for voice export")
+        store = None
+        if database is not None:
+            store = stack.enter_context(
+                listen_store.run(database, {"mode": mode, "save_data": save_data})
+            )
+            db, _ident = store
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS listen_inputs(stamp TEXT PRIMARY KEY,checkpoint TEXT)"
+            )
+            batches = {
+                k: Batch(**json.loads(row))
+                for k, row in db.execute("SELECT key,batch FROM progress")
+            }
+        else:
+            batches = _resume(out)
         published = False
         unreadable: set[Cut] = set()
+
+        def fault(key: str, batch: Batch | None = None) -> None:
+            # An unreadable folder has neither a frequency nor a time, so its
+            # failure belongs in the checkpoint, never in the calls table.
+            if batch is None:
+                if batches.pop(key, None) is not None and store:
+                    with store[0] as connection:
+                        connection.execute("DELETE FROM progress WHERE key=?", (key,))
+            else:
+                batches[key] = batch
+                if store:
+                    with store[0] as connection:
+                        connection.execute(
+                            "INSERT OR REPLACE INTO progress VALUES (?,?)",
+                            (key, json.dumps(vars(batch), allow_nan=False)),
+                        )
 
         def header(path: Path, ok: bool) -> None:
             nonlocal failed
             key = "header:" + hashlib.sha256(os.fsencode(path)).hexdigest()
             if ok:
-                batches.pop(key, None)
+                fault(key)
                 return
             with diagnostics.operation(path.name, diagnostics.token()) as active:
                 if active:
                     active.error = "DamagedInput"
                 diagnostics.log("skip", "DamagedInput")
             failed += 1
-            batches[key] = Batch(
-                calls=[
-                    {
-                        "utc": "",
-                        "frequency_hz": None,
-                        "status": "failed",
-                        "recording": _csv_text(path.name),
-                        "file": "",
-                    }
-                ]
+            fault(
+                key,
+                Batch(
+                    calls=[
+                        {
+                            "utc": "",
+                            "frequency_hz": None,
+                            "status": "failed",
+                            "recording": _csv_text(path.name),
+                            "file": "",
+                        }
+                    ]
+                ),
             )
 
+        # A narrow voice slice must never hide a wider packet recording.
+        selection = {"minimum_width": DEVICES[mode][1] // 2} if mode in DEVICES else {}
         for cut, wanted in find(
             folder,
             paths,
@@ -379,6 +820,8 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
+            required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
+            **selection,
         ):
             with diagnostics.operation(cut.data.name, diagnostics.token()) as active:
                 pending = wanted
@@ -391,18 +834,85 @@ def listen(
                     ).hexdigest()
                     for hz in wanted
                 }
-                for key in faults.values():
-                    batches.pop(key, None)
                 try:
-                    keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
+                    keys = {
+                        hz: _checkpoint(cut, hz, mode, codec, batches, out if store else None)
+                        for hz in wanted
+                    }
+                    if store:
+                        stamps = keys.copy()
+                        for hz, stamp in stamps.items():
+                            cached = (
+                                store[0]
+                                .execute(
+                                    "SELECT checkpoint FROM listen_inputs WHERE stamp=?", (stamp,)
+                                )
+                                .fetchone()
+                            )
+                            key = keys[hz] = cached[0] if cached else stamp
+                            old = batches.get(key)
+                            if old and any(
+                                v.get("file") and not (out / v["file"]).is_file() for v in old.calls
+                            ):
+                                batches.pop(key)
                     pending = [
-                        hz for hz, key in keys.items() if key not in batches or batches[key].retry
+                        hz
+                        for hz, key in keys.items()
+                        if key not in batches
+                        or batches[key].retry
+                        or (save_data and not batches[key].data_saved)
                     ]
                     if not pending:
                         diagnostics.log("skip", "AlreadyDone")
+                        for key in faults.values():
+                            fault(key)
                         continue
                     with diagnostics.phase("cut"):
-                        files = extract(cut, pending, work, max(1, workers - 1))
+                        output_rate = DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode)
+                        if output_rate != RATE:
+                            files = extract(cut, pending, work, max(1, workers - 1), output_rate)
+                        else:
+                            files = extract(cut, pending, work, max(1, workers - 1))
+                    if store:
+                        # Archiving may change the target inode and mtime. Hash the
+                        # already extracted channel, never reread the wide recording.
+                        needed = []
+                        inputs = []
+                        for hz, path in zip(pending, files, strict=True):
+                            stamp = stamps[hz]
+                            if stamp != _checkpoint(cut, hz, mode, codec, batches, out):
+                                raise ValueError("recording changed during extraction")
+                            with path.open("rb") as channel:
+                                digest = hashlib.file_digest(channel, "sha256").hexdigest()
+                            prefix, settings, _ = stamp.rsplit(":", 2)
+                            key = keys[hz] = (
+                                prefix
+                                + ":"
+                                + hashlib.sha256((settings + digest).encode()).hexdigest()
+                            )
+                            with store[0] as db:
+                                db.execute(
+                                    "INSERT OR REPLACE INTO listen_inputs VALUES (?,?)",
+                                    (stamp, key),
+                                )
+                            old = batches.get(key)
+                            if (
+                                old
+                                and not old.retry
+                                and (old.data_saved or not save_data)
+                                and all(
+                                    not v.get("file") or (out / v["file"]).is_file()
+                                    for v in old.calls
+                                )
+                            ):
+                                path.unlink()
+                                fault(faults[hz])
+                                continue
+                            needed.append(hz)
+                            inputs.append(path)
+                        pending, files = needed, inputs
+                        if not pending:
+                            continue
                 except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
                     # An output or scratch failure is fatal for the whole export.
                     if isinstance(error, OSError) and (
@@ -415,26 +925,30 @@ def listen(
                     diagnostics.log("skip", "DamagedInput")
                     unreadable.add(cut)
                     for hz in pending:
-                        batches[faults[hz]] = Batch(
-                            calls=[
-                                {
-                                    "utc": cut.start.isoformat(),
-                                    "frequency_hz": hz,
-                                    "mhz": f"{hz / 1e6:.6f}",
-                                    "status": "failed",
-                                    "recording": _csv_text(cut.data.name),
-                                    "receiver": _csv_text(cut.receiver),
-                                    "file": "",
-                                }
-                            ]
+                        fault(
+                            faults[hz],
+                            Batch(
+                                calls=[
+                                    {
+                                        "utc": cut.start.isoformat(),
+                                        "frequency_hz": hz,
+                                        "mhz": f"{hz / 1e6:.6f}",
+                                        "status": "failed",
+                                        "recording": _csv_text(cut.data.name),
+                                        "receiver": _csv_text(cut.receiver),
+                                        "file": "",
+                                    }
+                                ]
+                            ),
                         )
                     failed += len(pending)
-                    _publish(work, out, batches)
+                    if not store:
+                        _publish(work, out, batches)
                     published = True
                     continue
                 if active:
                     active.seconds = (
-                        files[0].stat().st_size / np.dtype(np.complex64).itemsize / RATE
+                        files[0].stat().st_size / np.dtype(np.complex64).itemsize / output_rate
                     )
                 jobs = [
                     pool.submit(
@@ -447,6 +961,8 @@ def listen(
                         codec,
                         decoder or Dsd(),
                         batches.get(keys[hz]),
+                        save_data and keys[hz] in batches and not batches[keys[hz]].data_saved,
+                        store is not None,
                     )
                     for hz, path in zip(pending, files, strict=True)
                 ]
@@ -462,11 +978,48 @@ def listen(
                         active.reported = True
                     if old := batches.get(keys[hz]):
                         batch.calls.extend(row for row in old.calls if row["status"] != "failed")
-                        batch.positions.extend(old.positions)
+                        if save_data or not store:
+                            batch.positions.extend(old.positions)
+                    batch.data_saved = save_data
                     batches[keys[hz]] = batch
                 with diagnostics.phase("write"):
-                    _publish(work, out, batches)
+                    if store:
+                        for file in work.glob("*.mp3"):
+                            file.chmod(0o600)
+                            try:
+                                os.link(file, out / file.name)
+                            except FileExistsError:
+                                existing = out / file.name
+                                if (
+                                    existing.is_symlink()
+                                    or not existing.is_file()
+                                    or existing.read_bytes() != file.read_bytes()
+                                ):
+                                    raise ValueError("conflicting audio at output path") from None
+                            file.unlink()
+                        for hz in pending:
+                            key = keys[hz]
+                            b = batches[key]
+                            prefix = key.rsplit(":", 1)[0] + ":"
+                            prior = [k for k in batches if k != key and k.startswith(prefix)]
+                            if b.retry and prior:
+                                # An incomplete replacement must leave the last good window intact.
+                                batches.pop(key)
+                                continue
+                            if not save_data:
+                                b.positions.clear()
+                            metadata = cut.recording()
+                            listen_store.save_batch(
+                                store, out, metadata, keys[hz], vars(b), clear_fault=faults[hz]
+                            )
+                            for k in prior:
+                                batches.pop(k, None)
+                            batches.pop(faults[hz], None)
+                    else:
+                        for key in faults.values():
+                            fault(key)
+                        _publish(work, out, batches)
             published = True
-        if not published:
+        if not published and not store:
             _publish(work, out, batches)
     return saved, skipped, positions, failed

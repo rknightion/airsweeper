@@ -266,3 +266,32 @@ def weak_batch(rng: np.random.Generator, exact: int, sync_errors: int = 0) -> IQ
     sync[:sync_errors] ^= 1
     bits = np.concatenate([sync, words.ravel()])
     return fm(_hold(3800.0 * (1 - 2.0 * np.pad(bits, 5)), 512), RATE)
+
+
+def crossing_pages(speed: int) -> IQ:
+    """Put the same complete message across the 30 and 60 second boundaries."""
+    rng = np.random.default_rng(11)
+    if speed:
+        frame, words = _pocsag_message(rng, 1)
+        idle = bits_of(POCSAG_IDLE, 32)
+        offset = frame * 2
+        bits = np.concatenate(
+            [
+                np.tile([1, 0], 288),
+                bits_of(POCSAG_SYNC, 32),
+                *[idle] * offset,
+                *words,
+                *[idle] * (16 - offset - len(words)),
+            ]
+        )
+        wave = _hold(4500.0 * (1 - 2.0 * bits), speed)
+        middle = (576 + 32 + 32 * offset + 112) / speed
+    else:
+        wave = _flex_frame(rng, 0x78F3, 1, 2)
+        middle = 0.15
+    burst = fm(wave, RATE)
+    iq = np.zeros(63 * RATE, np.complex64)
+    for second in (30, 60):
+        at = round((second - middle) * RATE)
+        iq[at : at + len(burst)] = burst
+    return iq

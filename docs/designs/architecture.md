@@ -25,6 +25,34 @@ per busy channel thread. It passes the same arguments and a private directory de
 Unix socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
+`listen.decode_channel` accepts a contiguous array at that same rate, except for mono
+broadcast FM at 240 kHz. Explicit analogue modes use the same bank and call writer.
+They run squelch, demodulation and tone measurements in process. The command passes a memory
+map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
+calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
+With SQLite output selected, listen_store writes a separate private WAL database in short batches.
+Only an explicit data export stores messages and fixes. The catalogue and web process never open it.
+The same store accepts harvest rows from any band inside the queue writer's transaction.
+An observation keeps the recording path, absolute sample offset and available measurements even
+after a reader recognises it. This allows another reader to replay that interval. A successful
+pass can replace the results of its decoder on one frequency and half-open sample interval.
+Failed and superseded passes leave the last committed data alone. A repeated event is identified
+by the original recording, sample, tuning, protocol and slot or frame. A reader gives simultaneous
+items a stable event index. Imports without sample offsets retain their original UTC identity.
+
+## Optional private search
+
+The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
+in batches, copies changed rows to staging tables and removes missing events after a complete scan.
+The original event key stays in the search copy. Its first 128 bits identify the event in PostgreSQL.
+The import replaces affected events and their dependent rows together. Typed tables link parties,
+measurements, positions, calls and unread signals. Text search indexes the document table. Hourly
+counts are recalculated for affected hours. Indexes follow the initial load.
+
+The independent `listen embed` process reads selected messages from the search copy. It shares one
+embedding across identical texts per model and dimension. A dry run counts tokens locally. Sending
+text needs an explicit flag. The two processes report counts and timing through the job telemetry
+module. Neither runs in the recording or analysis process.
 
 ## Where the build differs
 
