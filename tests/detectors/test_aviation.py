@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from airsweeper.catalogue import Observed
-from airsweeper.detectors.aviation import DETECTORS, rs_correct
+from airsweeper.detectors.aviation import DETECTORS, ident_length, rs_correct
 from airsweeper.model import Certainty
 from airsweeper.synth import aviation, generators
 from airsweeper.synth.base import IQ, Generator, fm, speech, unit
@@ -145,3 +145,25 @@ def test_code_words_match_the_uat_manual() -> None:
     assert rs_correct(bytes(word), 12) == data + parity
     word[7] ^= 1
     assert rs_correct(bytes(word), 12) is None
+
+
+@pytest.mark.parametrize("key", ["vor", "ils"])
+def test_repeated_identification(key: str) -> None:
+    found = assert_named(key, Certainty.MEASURED, seconds=16, detectors=[key], rate_hz=600_000)
+    hit = evidence(found, key)
+    assert hit and hit.certainty == Certainty.MEASURED
+    assert hit.facts.get("ident_letters") == 3
+    assert hit.content == ()
+    assert aviation.IDENT not in str(hit.facts)
+
+
+def test_identification_controls() -> None:
+    rng = np.random.default_rng(2)
+    rate = aviation.NAV_RATE
+    iq = aviation.ils(rng, 16)
+    assert ident_length(abs(iq), rate) == 3
+    assert ident_length(abs(iq[: rate * 6]), rate) is None
+    assert ident_length(abs(aviation.ils_tones(rng, 16, 0.2, 0.1, 0)), rate) is None
+    assert ident_length(abs(aviation.ils_tones(rng, 16, 0.2, 0.1, 0.1, 1070)), rate) is None
+    assert ident_length(rng.permutation(abs(iq)), rate) is None
+    assert ident_length(abs(rng.normal(size=len(iq))), rate) is None

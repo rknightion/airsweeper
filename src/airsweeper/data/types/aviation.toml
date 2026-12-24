@@ -21,7 +21,7 @@ label = "VOR beacon"
 kind = "signal"
 told_by = "tones"
 parent = "aviation"
-description = "A ground beacon that tells aircraft in which direction they are from it."
+description = "A ground beacon that tells aircraft in which direction they are from it. Repeated Morse identification adds a letter count only."
 widths_hz = [1000, 27000]
 waveform = ["carrier", "sidebands"]
 
@@ -30,7 +30,7 @@ label = "ILS landing aid"
 kind = "signal"
 told_by = "tones"
 parent = "aviation"
-description = "A beam at a runway that guides aircraft down to it."
+description = "A beam at a runway that guides aircraft down to it. A localiser may also carry a repeated Morse identification. Only its length is reported."
 widths_hz = [300, 8000]
 waveform = ["carrier", "sidebands"]
 

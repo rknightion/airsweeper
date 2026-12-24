@@ -221,7 +221,7 @@ def vdl2(rng: np.random.Generator, seconds: float) -> IQ:
 NAV_RATE = 48_000
 
 
-def _ident(rng: np.random.Generator, count: int) -> NDArray[np.float64]:
+def _ident(rng: np.random.Generator, count: int, tone_hz: float = 1020) -> NDArray[np.float64]:
     """Morse on 1,020 Hz, dots of 0.12 s, sent again after two seconds, from a random point in the
     cycle.
     """
@@ -234,7 +234,7 @@ def _ident(rng: np.random.Generator, count: int) -> NDArray[np.float64]:
     gate = np.repeat(np.array(keyed, float), round(0.12 * NAV_RATE))
     gate = np.roll(gate, int(rng.integers(gate.size)))
     gate = np.resize(gate, count)
-    return gate * np.sin(2 * np.pi * 1020 * np.arange(count) / NAV_RATE)
+    return gate * np.sin(2 * np.pi * tone_hz * np.arange(count) / NAV_RATE)
 
 
 def vor(rng: np.random.Generator, seconds: float) -> IQ:
@@ -248,7 +248,12 @@ def vor(rng: np.random.Generator, seconds: float) -> IQ:
 
 
 def ils_tones(
-    rng: np.random.Generator, seconds: float, depth: float, difference: float, ident: float
+    rng: np.random.Generator,
+    seconds: float,
+    depth: float,
+    difference: float,
+    ident: float,
+    tone_hz: float = 1020,
 ) -> IQ:
     """A carrier with 90 and 150 Hz. depth is the mean depth of the two, difference what sets them
     apart.
@@ -257,7 +262,7 @@ def ils_tones(
     turn = 2 * np.pi * (np.arange(count) / NAV_RATE + rng.random())
     audio = (depth + difference / 2) * np.sin(90 * turn)
     audio += (depth - difference / 2) * np.sin(150 * turn)
-    return unit(1 + audio + ident * _ident(rng, count) + 0j)
+    return unit(1 + audio + ident * _ident(rng, count, tone_hz) + 0j)
 
 
 def ils(rng: np.random.Generator, seconds: float) -> IQ:

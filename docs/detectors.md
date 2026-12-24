@@ -44,10 +44,10 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | ACARS | good | synthetic recordings | - | Short text messages between airliners and the ground. |
 | DME | good | synthetic recordings | - | Pulses that aircraft use to measure their distance from a ground station. |
-| ILS landing aid | good | synthetic recordings | - | A beam at a runway that guides aircraft down to it. |
+| ILS landing aid | good | synthetic recordings | - | A beam at a runway that guides aircraft down to it. A localiser may also carry a repeated Morse identification. Only its length is reported. |
 | UAT | good | synthetic recordings | - | Position reports from light aircraft and weather from the ground on 978 MHz, used in the United States. |
 | VDL Mode 2 | good | real and synthetic recordings | - | The faster digital link that is replacing ACARS between airliners and the ground. |
-| VOR beacon | good | synthetic recordings | - | A ground beacon that tells aircraft in which direction they are from it. |
+| VOR beacon | good | synthetic recordings | - | A ground beacon that tells aircraft in which direction they are from it. Repeated Morse identification adds a letter count only. |
 
 ## broadcast
 

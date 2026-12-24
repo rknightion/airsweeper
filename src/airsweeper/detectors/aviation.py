@@ -8,6 +8,7 @@ acarsdec and dumpvdl2.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -18,6 +19,7 @@ from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel
+from airsweeper.detectors.amateur import MORSE
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
 from airsweeper.survey import Survey
@@ -511,6 +513,64 @@ def _around(
     return float(np.sqrt(np.mean(chosen**2))) if chosen.size else 0.0
 
 
+_LETTERS = {key for key, letter in MORSE.items() if letter.isalpha()}
+
+
+def _groups(level: NDArray[np.floating]) -> Iterator[tuple[float, tuple[str, ...]]]:
+    # 100 samples/s. Bridge brief dropouts, preserving the gaps between dots.
+    mask = level > 0.45 * np.percentile(level, 98)
+    mask = ndimage.binary_closing(ndimage.binary_opening(mask, iterations=3), iterations=3)
+    runs = np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+    for group in np.split(runs, np.flatnonzero(runs[1:, 0] - runs[:-1, 1] > 95) + 1):
+        if len(group) < 3 or group[0, 0] < 6 or group[-1, 1] > len(mask) - 6:
+            continue
+        starts, ends = group.T
+        marks, gaps = ends - starts, starts[1:] - ends[:-1]
+        if max(marks) > 51 or max(gaps) > 67:
+            continue
+        letters = np.split(marks, np.flatnonzero(gaps > 23) + 1)
+        if len(letters) not in (2, 3, 4):
+            continue
+        code = tuple("".join("-" if m > 22 else "." for m in c) for c in letters)
+        if all(c in _LETTERS for c in code):
+            yield starts[0] / 100, code
+
+
+def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
+    """Compare complete keyed groups in memory. Return only the number of letters.
+
+    AM detection combines the sidebands. Downconvert the identification tone, then
+    estimate its residual frequency before measuring dots and dashes at 100 Hz.
+    """
+    if len(envelope) < 12 * rate:
+        return None
+    audio = envelope[: 60 * rate]
+    shifted = (audio - audio.mean()) * np.exp((-2j * np.pi * 1020 / rate) * np.arange(audio.size))
+    ident = signal.resample_poly(shifted, *_ratio(100, rate))
+    ident = ndimage.uniform_filter1d(ident, 7)
+    n = 4 * len(ident)
+    spectrum = np.fft.fft(ident, n)
+    peak = int(abs(spectrum).argmax())
+    if min(peak, n - peak) * 100 / n > 10 or abs(spectrum[peak]) < 0.001 * n * audio.mean():
+        return None
+    phase = 2 * np.pi * peak * np.arange(len(ident)) / n + np.angle(spectrum[peak])
+    level = (ident * np.exp(-1j * phase)).real
+    ac = signal.correlate(level - level.mean(), level - level.mean())[len(level) - 1 :]
+    lag = 400 + int(np.argmax(ac[400:2500]))
+    if ac[0] <= 0 or ac[lag] < 0.20 * ac[0]:
+        return None
+    groups = list(_groups(level))
+    if len(groups) < 2:
+        return None
+    code, count = Counter(code for _, code in groups).most_common(1)[0]
+    if 2 * count <= len(groups):
+        return None
+    times = [t for t, other in groups if code == other]
+    if any(abs(dt * 100 - round(dt * 100 / lag) * lag) > 18 for dt in np.diff(times)):
+        return None
+    return len(code)
+
+
 VOR_REACH_HZ = 11_500  # the 9,960 Hz subcarrier and its swing
 
 
@@ -522,11 +582,12 @@ class Vor:
     """
 
     name = "vor"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = ("vor",)
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
+        "ident_letters": Fact(unit="letters", low=2, high=4),
         "depth_30": Fact(unit="%", low=0, high=100),
         "depth_9960": Fact(unit="%", low=0, high=100),
         "swing": Fact(unit="Hz", low=0, high=1000),
@@ -552,6 +613,15 @@ class Vor:
             iq = subject.tune(carrier, 60_000, 0.0, seconds, self.RATE)
             found = self._measure(iq)
             if found is not None:
+                if subject.survey.seconds >= 12:
+                    # Each tune reads wideband samples, so bound its working set.
+                    envelopes = [
+                        np.abs(subject.tune(carrier, 60000, t, 1, self.RATE))
+                        for t in range(min(60, int(subject.survey.seconds)))
+                    ]
+                    letters = ident_length(np.concatenate(envelopes), self.RATE)
+                    if letters is not None:
+                        found[1]["ident_letters"] = letters
                 reach = (round(carrier) - VOR_REACH_HZ, round(carrier) + VOR_REACH_HZ)
                 yield Evidence(
                     "vor", Certainty.MEASURED, found[0], found[1], candidate, covers=reach
@@ -604,12 +674,13 @@ class Ils:
     """A carrier with tones of 90 and 150 Hz and none of 30 Hz."""
 
     name = "ils"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ils",)
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
         "role": Fact(words=frozenset({"localiser", "glide-path"})),
+        "ident_letters": Fact(unit="letters", low=2, high=4),
         "depth_90": Fact(unit="%", low=0, high=100),
         "depth_150": Fact(unit="%", low=0, high=100),
     }
@@ -650,6 +721,10 @@ class Ils:
             "depth_150": round(100 * high, 1),
             "carries": "position",
         }
+        if role == "localiser":
+            letters = ident_length(subject.envelope[longest], subject.rate_hz)
+            if letters is not None:
+                facts["ident_letters"] = letters
         yield Evidence("ils", Certainty.MEASURED, score_db(20 * np.log10(weak / noise / 4)), facts)
 
 
