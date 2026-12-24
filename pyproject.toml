@@ -1,6 +1,6 @@
 [project]
 name = "airsweeper"
-version = "0.3.1"
+version = "0.4.0"
 description = "Sweeps a wide stretch of radio spectrum with software-defined radios and works out what every signal is"
 readme = "README.md"
 license = "MIT"
