@@ -88,3 +88,60 @@ def test_ethernet_needs_the_idle_spectrum(seed: int) -> None:
             assert not hits
             if signal is wrong:
                 assert any(o.named.type == "comb-steady" for o in found)
+
+
+@pytest.mark.parametrize("line", [9805, 9803])
+def test_dmr_beacon_on_an_idle_ethernet_line(line: int) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.fourfsk import dmr_beacon
+    from airsweeper.synth.interference import ethernet
+
+    waves = generators()
+    idle = replace(waves["ethernet-100tx"], make=partial(ethernet, centre_line=line))
+    beacon = replace(waves["dmr"], make=dmr_beacon)
+    hz = 150_143_000
+    found = analyse(
+        [Placement(idle, hz, 4), Placement(beacon, hz, 42)],
+        150_000_000,
+        0.5,
+        rate_hz=4_800_000,
+        detectors=["steady-comb", "fourfsk"],
+    )
+    (comb,) = [o for o in found if o.named.type == "ethernet-100tx"]
+    assert len(comb.candidate.teeth) > 50
+    (signal,) = [o for o in found if o.named.type == "dmr"]
+    assert signal.named.certainty == Certainty.MEASURED and not signal.inside
+    assert signal.candidate.low_hz <= hz <= signal.candidate.high_hz
+    # On the faint harmonic only the burst is visible. On the strong
+    # harmonic the same candidate also contains a genuine steady line.
+    assert (signal.candidate.centre_hz in comb.candidate.teeth) == (line == 9803)
+
+
+def test_keyed_packet_on_a_steady_comb_tooth() -> None:
+    hz = 150_143_000
+    waves = generators()
+    found = analyse(
+        [
+            Placement(waves["comb-steady"], hz, 20),
+            Placement(waves["ook-device"], hz, 24, seconds=0.29),
+        ],
+        150_000_000,
+        1.0,
+        detectors=["steady-comb", "srd"],
+    )
+    (comb,) = [o for o in found if o.named.type == "comb-steady"]
+    (signal,) = [o for o in found if o.named.type == "ook-device"]
+    assert signal.named.certainty == Certainty.MEASURED and not signal.inside
+    assert signal.candidate.centre_hz in comb.candidate.teeth
+
+
+@pytest.mark.parametrize("seconds", [0.0, 0.01])
+def test_truncated_beacon_and_comb(seconds: float) -> None:
+    from airsweeper.synth.fourfsk import dmr_beacon
+    from airsweeper.synth.interference import ethernet
+
+    rng = np.random.default_rng(1)
+    assert ethernet(rng, seconds).size == round(seconds * 4_800_000)
+    assert dmr_beacon(rng, seconds).size == round(seconds * 48_000)

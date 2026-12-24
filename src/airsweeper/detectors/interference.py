@@ -101,7 +101,7 @@ def _idle_match(subject: SliceSubject) -> tuple[float, float] | None:
 
 class SteadyComb:
     name = "steady-comb"
-    version = 2
+    version = 3
     scope = "slice"
     types = ("comb-steady", "ethernet-100tx")
     needs: tuple[str, ...] = ()
@@ -122,11 +122,14 @@ class SteadyComb:
             step = 2 * IDLE_HZ
             teeth = [
                 c
-                for c in everything
+                for c in left
                 if abs((c.centre_hz - context.centre_hz - phase + step / 2) % step - step / 2)
                 <= TOOTH_SLACK_HZ
             ]
             if len(teeth) >= TEETH:
+                teeth = self._weak_teeth(
+                    everything, teeth, step, context.centre_hz + phase, TOOTH_SLACK_HZ
+                )
                 facts = {
                     "spacing": round(4 * IDLE_HZ, 1),
                     "teeth": len(teeth),
@@ -142,7 +145,8 @@ class SteadyComb:
             if not found:
                 return
             teeth, spacing = found
-            teeth = self._weak_teeth(everything, teeth, spacing)
+            slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
+            teeth = self._weak_teeth(everything, teeth, spacing, teeth[0].centre_hz, slack)
             facts = {"spacing": round(spacing, 1), "teeth": len(teeth)}
             score = score_count(len(teeth), TEETH)
             comb = _comb(teeth)
@@ -152,15 +156,19 @@ class SteadyComb:
             left = [c for c in left if c.id not in taken]
 
     def _weak_teeth(
-        self, items: list[Candidate], teeth: list[Candidate], spacing: float
+        self,
+        items: list[Candidate],
+        teeth: list[Candidate],
+        spacing: float,
+        first: float,
+        slack: float,
     ) -> list[Candidate]:
         """Add lines that sit on the comb but were too weak or broken to help find it."""
-        first = teeth[0].centre_hz
-        slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
+        limit = max(t.snr_db for t in teeth) + 3
         chosen = {c.id for c in teeth}
         for c in items:
             away = (c.centre_hz - first + spacing / 2) % spacing - spacing / 2
-            if abs(away) <= slack and c.snr_db < max(t.snr_db for t in teeth) + 3:
+            if abs(away) <= slack and c.snr_db < limit:
                 chosen.add(c.id)
         return [c for c in items if c.id in chosen]
 

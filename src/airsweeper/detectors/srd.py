@@ -35,6 +35,7 @@ from airsweeper.model import (
     Fact,
     FactValue,
     Span,
+    overlap_s,
     score_count,
     score_db,
 )
@@ -84,6 +85,8 @@ def _rate(track: Floats, rate_hz: float, low: float, high: float) -> _Rate:
     line = band.max()
     # changes that fall on a grid also give lines at two and three times the rate
     strong = np.flatnonzero(band > line / 3)
+    if not strong.size:  # constant frequency, no symbol clock
+        return _Rate(low, 0.0)
     top = int(strong[0])
     top += int(np.argmax(band[top : top + 3 * max(1, size // change.size)]))
     around = power[max(1, a + top - near) : a + top + near]
@@ -129,6 +132,8 @@ class _Burst:
 def _bursts(subject: Channel) -> list[_Burst]:
     """The longest stretches on air whose envelope is steady enough for frequency modulation."""
     rate = subject.rate_hz
+    if subject.seconds < 0.002:
+        return []
     out = []
     runs: list[tuple[int, int, float]] = []
     # Channel.active goes by the 98th percentile, which a meter that sends for 10 ms in a second never reaches.
@@ -725,6 +730,8 @@ class ShortRange:
         return 1_500 <= candidate.width_hz <= 450_000 and candidate.snr_db > 3
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        if subject.seconds < 0.002:
+            return []
         bursts = _bursts(subject)
         if named := self.named(subject, bursts):
             return [named]
@@ -915,11 +922,7 @@ class SplitShortRange:
                 min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low) for c in candidates
             ):
                 continue  # the search found it whole as well
-            shared = sum(
-                max(0.0, min(a.stop, b.stop) - max(a.start, b.start))
-                for a in first.spans[:50]
-                for b in second.spans[:50]
-            )
+            shared = overlap_s(first.spans[:50], second.spans[:50])
             if shared < 0.5 * min(first.on_air_s, second.on_air_s):
                 continue
             strong = max(first, second, key=lambda c: c.snr_db)

@@ -138,3 +138,23 @@ def test_checked_words_with_tuning_error(name: str, other: str) -> None:
             (hit,) = hits
             assert hit.type == name and hit.certainty == Certainty.DECODED
             assert int(hit.facts["checked_words"]) >= 4
+
+
+@pytest.mark.parametrize("scattered", [True, False])
+@pytest.mark.parametrize("pager", ["pocsag", "flex"])
+def test_a_partial_batch_needs_consecutive_checked_words(scattered: bool, pager: str) -> None:
+    from airsweeper.synth.paging import partial_batch, partial_flex
+
+    if pager == "pocsag":
+        make, expected, detector = partial_batch, 8, module.Pocsag()
+    else:
+        make, expected, detector = partial_flex, 5, module.Flex()
+    iq = make(np.random.default_rng(2), scattered=scattered)
+    seconds = iq.size / 48_000
+    spans = (Span(0, seconds),)
+    # The candidate search identified only short bursts within the channel.
+    bursts = tuple(Span(i / 20, i / 20 + 0.025) for i in range(4))
+    candidate = Candidate(0, -7500, 7500, 0, 20, -30, 0.5, bursts)
+    channel = Channel(candidate, 48_000, iq, spans, 0.0001)
+    hits = list(detector.examine(channel, Context(0, 48_000, seconds)))
+    assert [hit.facts["checked_words"] for hit in hits] == ([] if scattered else [expected])

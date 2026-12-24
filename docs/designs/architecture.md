@@ -447,11 +447,10 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
     properties. The first type whose width, channel spacing and waveform all fit is reported as `likely`, never higher.
     If only width fits, it is stored as a hint and the observation stays unknown.
 2.  Cap evidence for experimental types at `likely`. Then the highest certainty wins.
-3.  **Interference wins a tie.** At equal certainty, evidence for interference beats evidence for a signal. The
-    exception is a bare carrier, which means only "no modulation found": any measured signal type beats it. A comb is
-    proved by many candidates together, while the signal evidence on one of its lines comes from that line alone. A
-    `decoded` signal still beats `measured` interference, so a real transmission that sits on a comb line keeps its
-    name.
+3.  **Interference usually wins a tie.** A measured or decoded signal beats a bare carrier and keeps its own
+    name and row on a comb line. The comb keeps a separate row listing its teeth. Only steady lines establish
+    a steady comb, including idle Ethernet. A broken line can join it if it is less than 3 dB above the
+    strongest steady tooth.
 4.  Among signals at equal certainty, a type beats its own parent ("DMR" beats "4,800 baud digital voice"). Then the
     detector's score decides. A score is the margin of the deciding measurement above its threshold: 0 at the threshold
     and 1 at 10 dB or more above it, or for counted checks such as repeated sync words, 0 at the required count and 1 at

@@ -68,7 +68,13 @@ def carrier(rng: np.random.Generator, seconds: float) -> IQ:
 ETHERNET_RATE = 4_800_000
 
 
-def ethernet(rng: np.random.Generator, seconds: float, *, shuffled: bool = False) -> IQ:
+def ethernet(
+    rng: np.random.Generator,
+    seconds: float,
+    *,
+    shuffled: bool = False,
+    centre_line: int | None = None,
+) -> IQ:
     """A slice of the idle MLT-3 spectrum, with optional wrong line strengths."""
     stream = [1] * 11
     for _ in range(2047):
@@ -80,7 +86,7 @@ def ethernet(rng: np.random.Generator, seconds: float, *, shuffled: bool = False
             stage = (stage + 1) % 4
         wave.append((0, 1, 0, -1)[stage])
     spacing = 125e6 / len(wave)
-    centre = rng.uniform(140e6, 170e6)
+    centre = rng.uniform(140e6, 170e6) if centre_line is None else centre_line * spacing
     lines = np.arange(round((centre - 2.25e6) / spacing), round((centre + 2.25e6) / spacing))
     coefficients = np.fft.fft(wave)[lines % len(wave)] * np.sinc(lines / len(wave))
     if shuffled:
@@ -88,8 +94,10 @@ def ethernet(rng: np.random.Generator, seconds: float, *, shuffled: bool = False
         for parity in (0, 1):
             rng.shuffle(coefficients[parity::2])
     spectrum = np.zeros(round(seconds * ETHERNET_RATE), np.complex64)
+    if not spectrum.size:
+        return spectrum
     indices = np.rint((lines * spacing - centre) * seconds).astype(int)
-    spectrum[indices] = coefficients
+    np.add.at(spectrum, indices, coefficients)
     return unit(fft.ifft(spectrum))
 
 

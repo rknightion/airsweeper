@@ -87,8 +87,8 @@ class Candidate:
         return max((span.seconds for span in self.spans), default=0.0)
 
 
-def shared_time(first: Sequence[Span], second: Sequence[Span]) -> float:
-    """Time when both are on air, as a share of the time when either is."""
+def overlap_s(first: Sequence[Span], second: Sequence[Span]) -> float:
+    """Seconds shared by two time-ordered sets of non-overlapping spans."""
     both, i, j = 0.0, 0, 0
     while i < len(first) and j < len(second):
         both += max(0.0, min(first[i].stop, second[j].stop) - max(first[i].start, second[j].start))
@@ -96,6 +96,12 @@ def shared_time(first: Sequence[Span], second: Sequence[Span]) -> float:
             i += 1
         else:
             j += 1
+    return both
+
+
+def shared_time(first: Sequence[Span], second: Sequence[Span]) -> float:
+    """Time when both are on air, as a share of the time when either is."""
+    both = overlap_s(first, second)
     either = sum(s.seconds for s in first) + sum(s.seconds for s in second) - both
     return both / either if either > 0 else 0.0
 

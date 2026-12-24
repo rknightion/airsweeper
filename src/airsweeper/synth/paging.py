@@ -236,3 +236,23 @@ GENERATORS = (
         markers=("TEST1", "5550142"),
     ),
 )
+
+
+def partial_batch(rng: np.random.Generator, *, scattered: bool) -> IQ:
+    """A 2400 bit/s batch without a preamble. Eight of the 16 words pass their checks."""
+    bits = _pocsag_call(rng, 1)[576:]
+    words = bits[32:].reshape(16, 32)
+    damaged = words[1::2] if scattered else words[8:]
+    damaged[:, :2] ^= 1
+    return fm(_hold(4500.0 * (1 - 2.0 * np.pad(bits, 4)), 2400), RATE)
+
+
+def partial_flex(rng: np.random.Generator, *, scattered: bool) -> IQ:
+    """One FLEX header and interleaved block, with four words damaged beyond repair."""
+    wave = _flex_frame(rng, 0x78F3, 1, 2)
+    start = (32 + 112 + 40) * 30
+    end = start + 256 * 30
+    symbols = wave[start:end].reshape(32, 8, 30)
+    damaged = symbols[:, 1::2] if scattered else symbols[:, 4:]
+    damaged[:2] *= -1
+    return fm(wave[: end + 4 * 30], RATE)

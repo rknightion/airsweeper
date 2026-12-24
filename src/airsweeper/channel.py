@@ -74,6 +74,8 @@ class Channel:
     @cached_property
     def active(self) -> NDArray[np.bool_]:
         """Which samples are on air, judged over about a millisecond."""
+        if not self.iq.size:
+            return np.empty(0, bool)
         size = max(4, round(self.rate_hz * 0.0008))
         kernel = np.full(size, 1.0 / size, np.float32)
         power = signal.oaconvolve(self.envelope**2, kernel, mode="same")

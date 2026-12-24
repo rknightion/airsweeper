@@ -159,6 +159,16 @@ def from_findings(
     taxonomy: Taxonomy,
 ) -> Named:
     evidence = [finding.evidence for finding in findings if finding.evidence]
+    # A comb is measured across the slice. Its aggregate keeps that name,
+    # but it cannot disprove modulation measured on an individual tooth.
+    if not candidate.teeth and any(
+        e.certainty >= Certainty.MEASURED and taxonomy[e.type].kind == "signal" for e in evidence
+    ):
+        evidence = [
+            e
+            for e in evidence
+            if not (taxonomy[e.type].kind == "interference" and "teeth" in e.facts)
+        ]
     expected, hint = bandplan_evidence(candidate, measurements, plan, taxonomy)
     if expected and not evidence:  # what was heard counts for more than what is allowed there
         return replace(name([expected], taxonomy, hint), basis="band-plan")

@@ -250,8 +250,8 @@ def dmr_beacon(rng: np.random.Generator, seconds: float, *, errors: int = 0) -> 
     slot[120:168] = BS_DATA
     slot[120 : 120 + 2 * errors : 2] ^= 1
     out = np.zeros(round(seconds * RATE), np.complex64)
-    start = out.size // 2 - 720
-    out[start : start + 1440] = dmr_iq(slot)
+    start = max(0, out.size // 2 - 720)
+    out[start : start + 1440] = dmr_iq(slot)[: out.size]
     return out
 
 
