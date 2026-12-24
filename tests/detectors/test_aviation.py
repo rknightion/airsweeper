@@ -214,3 +214,12 @@ def test_pretuned_vor_identification() -> None:
     assert vor.channel_ident_length(wave, 50000) == 3
     assert vor.channel_ident_length(wave[:500000], 50000) is None
     assert vor.channel_ident_length(aviation.ils(rng, 20), aviation.NAV_RATE) is None
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"), [("ET", 2), ("TE", 2), ("T", None), ("S", None)]
+)
+def test_two_single_mark_letters(identifier: str, expected: int | None) -> None:
+    rng = np.random.default_rng(20)
+    wave = aviation.ils_tones(rng, 24, 0.2, 0.03, 0.1, identifier=identifier)
+    assert ident_length(abs(wave), aviation.NAV_RATE) == expected

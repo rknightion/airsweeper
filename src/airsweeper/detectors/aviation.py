@@ -522,7 +522,7 @@ def _groups(level: NDArray[np.floating]) -> Iterator[tuple[float, tuple[str, ...
     mask = ndimage.binary_closing(ndimage.binary_opening(mask, iterations=3), iterations=3)
     runs = np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
     for group in np.split(runs, np.flatnonzero(runs[1:, 0] - runs[:-1, 1] > 95) + 1):
-        if len(group) < 3 or group[0, 0] < 6 or group[-1, 1] > len(mask) - 6:
+        if len(group) < 2 or group[0, 0] < 6 or group[-1, 1] > len(mask) - 6:
             continue
         starts, ends = group.T
         marks, gaps = ends - starts, starts[1:] - ends[:-1]
