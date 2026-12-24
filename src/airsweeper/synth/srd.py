@@ -315,9 +315,21 @@ def ook_wave(rng: np.random.Generator, seconds: float) -> IQ:
 # Packet formats. Only the modulation and frame structure matter here.
 
 
-def ramses(rng: np.random.Generator, *, variant: bool = False, bad: bool = False) -> IQ:
+def ramses(
+    rng: np.random.Generator,
+    *,
+    header: int = 0x18,
+    variant: bool = False,
+    bad: bool = False,
+    bad_length: bool = False,
+) -> IQ:
     """Serial bytes, one Manchester-coded nibble in each."""
-    body = [0x98 if variant else 0x18, *rng.bytes(8), 8, *rng.bytes(8)]
+    # Bytes before the length, excluding the header. Each parameter adds one.
+    fields = (11, 5, 8, 8)[header >> 2 & 3] + (header & 3).bit_count()
+    body = [header | (0x80 if variant else 0), *rng.bytes(fields), 8, *rng.bytes(8)]
+    if bad_length:
+        # Wrong length, but the last opcode byte looks like a valid length.
+        body[fields : fields + 2] = [9, 7]
     body.append((int(variant) - sum(body) + int(bad)) % 256)
     data = _bits(body)
     encoded = np.packbits(np.column_stack((1 - data, data)).ravel())

@@ -8,7 +8,7 @@ nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, 
 AN5070, clause 5.2. Smart meter Zigbee: Zigbee specification 05-3474-23, annex D.12 (channels, rate, start of a frame).
 Its contents are encrypted and are not looked at. The last two types, and "data", have no standard: they are told by
 symbol rate, levels, and packets that come again unchanged.
-RAMSES II uses the Evohome protocol wiki and the framing notes for Honeywell CM921. Toyota-type TPMS uses
+RAMSES II uses the Evohome protocol wiki and the header flags in evofw3 message.c. Toyota-type TPMS uses
 the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
 RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
 """
@@ -379,7 +379,11 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
         if (pairs[:, 0] == pairs[:, 1]).any():
             continue
         data = _pack(pairs[:, 1])
-        if not any(data[k] == len(data) - k - 2 for k in (6, 9, 10, 12) if k < len(data) - 1):
+        # evofw3 get_hdr_flags: header, three bytes per address, optional
+        # one-byte parameters, then the two-byte opcode and payload length.
+        addresses = (3, 1, 2, 2)[data[0] >> 2 & 3]
+        length_at = 1 + 3 * addresses + (data[0] & 3).bit_count() + 2
+        if length_at >= len(data) - 1 or data[length_at] != len(data) - length_at - 2:
             continue
         total = sum(data) % 256
         # The high-bit variant has no published specification. Keep it distinct.

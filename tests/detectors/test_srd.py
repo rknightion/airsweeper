@@ -334,3 +334,18 @@ def test_repeated_fsk_with_apparent_pulses_or_split_tones(seed: int) -> None:
     seen = harness.assert_named("fsk-device", Certainty.MEASURED, seed=seed, detectors=MINE)
     hit = harness.evidence(seen, "fsk-device")
     assert hit and hit.facts["rate"] == pytest.approx(19_200, rel=0.005)
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.srd import ramses, repeat
+
+    generator = generators()["ramses2"]
+    burst = partial(ramses, header=0x16, bad_length=malformed)
+    make = partial(repeat, rate_hz=generator.rate_hz, burst=burst, pause_s=(1, 1))
+    seen = _found(replace(generator, make=make), 1.0)
+    matches = {(level, facts.get("bytes")) for kind, level, facts in seen if kind == "ramses2"}
+    assert matches == (set() if malformed else {(Certainty.DECODED, 17)})
