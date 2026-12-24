@@ -128,6 +128,67 @@ rate and window and takes pages from just one clock with BCH evidence. This
 check does not guarantee every character. The reader keeps the modulation,
 routing and service fields separately from FLEX text.
 
+## Read amateur transmissions
+
+Choose one mode for an authorised recording. For example, run
+`airsweeper listen 145.500 --mode cw-fm --database calls/listen.db --out calls --save-data`.
+Use the USB dial frequency for weak signals. Their slots need the recording's UTC start.
+For fldigi, tune to the centre of the signal. The reader moves it to 1500 Hz in audio.
+
+Width below is the complex channel rate that `listen` requests, in kHz. It includes
+space for filtering. A transmitter can occupy much less. Keep the whole signal within
+the usable recording. The automatic voice check does not try these modes.
+
+| Mode | Width (kHz) | Program | Check | Stored result |
+| --- | ---: | --- | --- | --- |
+| `cw`, `cw-fm` | 48 | Built in | Timing only | Morse text, speed and score. FM adds tone and possible calls heard |
+| `rtty`, `psk31` | 48 | Built in | Framing or phase only | Text, baud, score and RTTY shift |
+| `ft8`, `ft4`, `fst4`, `fst4w`, `msk144` | 48 | WSJT-X `jt9` | Error correction and CRC | Slot, text, signal level, time and frequency offsets, available calls, locator and reports |
+| `jt4`, `jt9`, `jt65`, `q65`, `wspr` | 48 | WSJT-X `jt9` or `wsprd` for WSPR | Observation only | Same slot fields, plus Q65 quality or WSPR power and drift when available |
+| `js8`, `js8-slow`, `js8-fast`, `js8-turbo`, `js8-ultra` | 48 | Standalone `js8` and Python 3 with JS8Py | Error correction and CRC-12 | Slot, text, nine payload bytes, thread, variant and available parties |
+| `packet-300`, `packet-2400`, `packet-2400-j`, `packet-4800` | 48 | Dire Wolf `atest` | AX.25 frame check and addresses | Frame bytes without the check, addresses, path, control, information and rate |
+| `packet-19200`, `packet-38400` | 96, 192 respectively | Dire Wolf `atest` | Same packet checks | Same packet fields |
+| `ardop` | 48 | `ardopcf` | Reed-Solomon and data CRC | Session, frame type, quality, correction counts, data bytes and printable text |
+| `sstv` | 48 | Built in | Mode parity and line sync only | Martin, Scottie, Robot, PD or Wraase mode, start and picture |
+| `feldhell` | 48 | Built in | Raster timing only | Strip and column rate |
+| `atv-625-am`, `atv-625-fm` | 8000 | Built in | Line and field sync only | Monochrome field preview and line rate |
+| `datv-dvbs-125`, `datv-dvbs-250`, `datv-dvbs-333`, `datv-dvbs-500`, `datv-dvbs-1000`, `datv-dvbs-2000` | 250, 500, 666, 1000, 2000, 4000 respectively | `leandvb` and FFmpeg | CRC on both programme tables only | Checked table bytes, programme, streams, packet identifiers and an optional unchecked preview. QPSK rate 1/2 only |
+
+Pictures are private PPM files in the output directory. Keep them with the database.
+Each row records the file name, SHA-256 and dimensions. A digest lets you check the
+saved file. It cannot tell you whether the picture arrived intact.
+
+### Text without a checksum
+
+All the modes below use a 48 kHz channel and a separate `fldigi-benchmark` executable.
+Use a benchmark build of fldigi 4.2.10 with access to an X display. The modem numbers
+depend on that release. An ordinary desktop build can lack the file interface.
+The reader stores text, profile, printable fraction and signal contrast as observations.
+Noise can produce plausible words. Select a mode only when you have evidence for it.
+
+| Family | Mode names |
+| --- | --- |
+| PSK | `psk125r`, `psk250r`, `psk500r`, `psk1000r`, `psk63`, `psk63f`, `psk125`, `psk250`, `psk500`, `psk1000` |
+| QPSK | `qpsk31`, `qpsk63`, `qpsk125`, `qpsk250`, `qpsk500` |
+| 8PSK | `8psk125`, `8psk125fl`, `8psk125f`, `8psk250`, `8psk250fl`, `8psk250f`, `8psk500`, `8psk500f`, `8psk1000`, `8psk1000f`, `8psk1200f` |
+| CONTESTIA | `contestia-4-125`, `contestia-4-250`, `contestia-4-500`, `contestia-4-1000`, `contestia-4-2000`, `contestia-8-125`, `contestia-8-250`, `contestia-8-500`, `contestia-8-1000`, `contestia-8-2000`, `contestia-16-250`, `contestia-16-500`, `contestia-16-1000`, `contestia-16-2000`, `contestia-32-1000`, `contestia-32-2000`, `contestia-64-500`, `contestia-64-1000`, `contestia-64-2000` |
+| OLIVIA | `olivia-4-125`, `olivia-4-250`, `olivia-4-500`, `olivia-4-1000`, `olivia-4-2000`, `olivia-8-125`, `olivia-8-250`, `olivia-8-500`, `olivia-8-1000`, `olivia-8-2000`, `olivia-16-500`, `olivia-16-1000`, `olivia-16-2000`, `olivia-32-1000`, `olivia-32-2000`, `olivia-64-500`, `olivia-64-1000`, `olivia-64-2000` |
+| DOMINOEX | `dominoex4`, `dominoex5`, `dominoex8`, `dominoex11`, `dominoex16`, `dominoex22`, `dominoex44`, `dominoex88` |
+| MFSK | `mfsk8`, `mfsk16`, `mfsk32`, `mfsk4`, `mfsk11`, `mfsk22`, `mfsk31`, `mfsk64`, `mfsk128`, `mfsk64l`, `mfsk128l` |
+| MT63 | `mt63-500s`, `mt63-500l`, `mt63-1000s`, `mt63-1000l`, `mt63-2000s`, `mt63-2000l` |
+| THOR | `thor4`, `thor5`, `thor8`, `thor11`, `thor16`, `thor22`, `thor25`, `thor32`, `thor44`, `thor56`, `thor25x4`, `thor50x1`, `thor50x2`, `thor100` |
+| THROB | `throb1`, `throb2`, `throb4`, `throbx1`, `throbx2`, `throbx4` |
+
+### What has worked
+
+FM Morse matched earlier text on real recordings. Direct Morse also read recorded
+audio. Positive tests for RTTY, PSK31, PSK63, FT8, FST4, Q65, ARDOP, Feld Hell,
+625-line AM and 1000 kBd DVB-S used generated signals only. The same applies to
+the five packet speeds above, excluding the alternate `packet-2400-j` mapping,
+and to SSTV Martin M1, Scottie S1, Robot 36 and PD90. The other profiles lack
+a confirmed positive signal test. Starting a modem or parsing a sample output
+line alone does not establish reception.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.
