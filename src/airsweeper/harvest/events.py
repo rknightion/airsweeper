@@ -1,0 +1,428 @@
+"""Private event output. Only checked, clear content can enter the message table."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import tempfile
+from collections.abc import Iterator
+from compression import zstd
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+
+from airsweeper.channel import Channel
+from airsweeper.model import Certainty, Evidence
+from airsweeper.sigmf import Meta
+
+type Event = tuple[str, dict]
+METADATA = frozenset({"wfm", "rds", "dab", "gsm", "umts", "wcdma", "lte", "nr"})
+ANALOGUE = {
+    "am",
+    "airband-am",
+    "military-am",
+    "nfm",
+    "marine-fm",
+    "amateur-fm",
+    "repeater-fm",
+    "business-fm",
+    "short-fm",
+    "usb",
+    "lsb",
+}
+
+
+def annotate(
+    rows: list[Event], channel: Channel, decoder: str, build: str, first: int, stop: int, rate: int
+) -> None:
+    """Keep window estimates distinct from any reader's frame measurements."""
+    if not rows:
+        return
+    level = 10 * math.log10(max(float(np.mean(channel.envelope**2)), 1e-20))
+    for _, row in rows:
+        row.update(
+            decoder=decoder,
+            decoder_version=build,
+            window_first=first,
+            window_samples=stop - first,
+            window_width_hz=channel.candidate.width_hz,
+        )
+        duration = row.get("duration_s", row.get("seconds"))
+        if duration is not None:
+            row["length_samples"] = round(duration * rate)
+        row.setdefault("width_hz", channel.candidate.width_hz)
+        row.setdefault("level_db", row.get("dbfs", level))
+        row.setdefault("snr_db", channel.candidate.snr_db)
+        row["measurement_window_s"] = channel.seconds
+        if "seconds" in row:
+            row.setdefault("duration_s", row["seconds"])
+        data = row.get("decoded", row.get("facts", {}))
+        for key in ("measurements", "parties"):
+            if key in data:
+                row[key] = data[key]
+
+
+def stamp(meta: Meta, channel: Channel, mode: str, decoder: str, delay: float = 0) -> dict:
+    at = round((channel.times[0].start + delay) * meta.rate_hz)
+    origin = datetime.fromisoformat(meta.start)
+    if origin.tzinfo is None:
+        raise ValueError("an offset or Z is required")
+    return {
+        "utc": (origin.astimezone(UTC) + timedelta(seconds=at / meta.rate_hz)).isoformat(),
+        "frequency_hz": channel.candidate.centre_hz,
+        "sample_offset": at,
+        "mode": mode,
+        "decoder": decoder,
+    }
+
+
+def messages(
+    meta: Meta, channel: Channel, decoder: str, evidence: Evidence, retain: bool
+) -> Iterator[Event]:
+    if evidence.certainty != Certainty.DECODED:
+        return
+    if evidence.facts.get("encrypted") or evidence.facts.get("protected"):
+        return
+    item = stamp(meta, channel, evidence.type, decoder)
+    item.update(
+        passed=True,
+        check=evidence.facts.get("check")
+        or ("BCH and parity" if evidence.type == "pocsag" else "detector"),
+        timing="window",
+        duration_s=channel.seconds,
+    )
+    for index, text in enumerate((evidence.content if retain else ()) or (None,)):
+        decoded = dict(evidence.facts)
+        if text:
+            decoded["text"] = text
+        yield "messages", {**item, "decoded": decoded, "event_index": index}
+
+
+def read_checks(channel: Channel, mode: str):
+    """Load the optional checked packet reader only for an explicit request."""
+    from importlib import import_module
+
+    from .decode import MODULES
+
+    return import_module("airsweeper." + MODULES[mode]).read(channel.iq, channel.rate_hz, mode)
+
+
+# A single strong neighbour can otherwise set the burst threshold for
+# several seconds. Keep the demodulator's rate independent of the bank.
+SHORT_PACKET_RATES = {"e9ca": 100_000, "fhss-23000": 100_000, "telemetry-crc8": 150_000}
+
+
+def short_packets(channel: Channel, mode: str, reader):
+    from scipy.signal import resample_poly
+
+    target = SHORT_PACKET_RATES[mode]
+    common = math.gcd(target, channel.rate_hz)
+    iq = (
+        channel.iq
+        if target == channel.rate_hz
+        else resample_poly(channel.iq, target // common, channel.rate_hz // common)
+    )
+    margin = target // 10 if mode == "e9ca" else target // 5
+    # Try both windows near a boundary. A burst can be too weak to see
+    # beside an earlier neighbour. Suppress only repeated checks of the
+    # same bytes at the same onset, keeping later repeats.
+    seen = {}
+    for start in range(0, len(iq), target):
+        for delay, check, fields in reader(iq[start : start + target + margin], target, mode):
+            onset = start / target + delay
+            frame = fields.get("frame_hex")
+            if frame and abs(seen.get(frame, -1) - onset) < 0.001:
+                continue
+            if frame:
+                seen[frame] = onset
+            yield onset, check, fields
+
+
+def packets(
+    meta: Meta, channel: Channel, decoder: str, retain: bool
+) -> tuple[list[Event], tuple[int, int] | None]:
+    from importlib import import_module
+
+    from airsweeper import listen_fields
+
+    from .decode import MODULES
+
+    mode = decoder.removeprefix("packet-")
+    counts = None
+    if (
+        mode in getattr(listen_fields, "MEASUREMENT_READERS", {})
+        or mode == "eurochron"
+        or MODULES.get(mode) == "listen_pulses"
+    ):
+        from scipy.signal import resample_poly
+
+        target = 48000 if mode == "nav-ident" else channel.rate_hz
+        if mode == "dme" and target < 2_000_000:
+            raise ValueError("insufficient bandwidth for DME")
+        common = math.gcd(target, channel.rate_hz)
+        samples = (
+            channel.iq
+            if target == channel.rate_hz
+            else resample_poly(channel.iq, target // common, channel.rate_hz // common)
+        )
+        raw = import_module("airsweeper." + MODULES[mode]).read(samples, target, mode)
+    elif mode in ("pocsag", "flex", "dmr", "dcs"):
+        raw, counts = read_checks(channel, mode)
+    else:
+        if not decoder.startswith("packet-"):
+            reader = listen_fields.narrow
+        elif mode in getattr(listen_fields, "PACKET_READERS", {}):
+            reader = vars(listen_fields)["packets"]
+        else:
+            reader = import_module("airsweeper." + MODULES[mode]).read
+        raw = (
+            short_packets(channel, mode, reader)
+            if mode in SHORT_PACKET_RATES
+            else reader(channel.iq, channel.rate_hz, mode)
+        )
+    output: list[Event] = []
+    for index, (delay, check, decoded) in enumerate(raw):
+        item = stamp(meta, channel, mode, decoder, delay)
+        if decoded.get("encrypted") or decoded.get("protected"):
+            if mode != "dmr" or not check:
+                continue
+            decoded = {
+                k: decoded[k]
+                for k in (
+                    "protected",
+                    "type",
+                    "slot_type",
+                    "slot",
+                    "colour",
+                    "level_db",
+                    "width_hz",
+                    "crc",
+                )
+                if k in decoded
+            }
+        if decoded.get("certainty") == "measured" and not check:
+            item.update(
+                timing="measurement",
+                width_hz=decoded.get("width_hz", channel.candidate.width_hz),
+                duration_s=decoded.get("duration_s", max(0.0, channel.seconds - delay)),
+                facts=decoded if retain else {},
+                modulation=decoded.get("modulation"),
+                group_id=f"{mode}:{channel.candidate.centre_hz}",
+            )
+            for key in ("snr_db", "level_db"):
+                if isinstance(decoded.get(key), (int, float)):
+                    item[key] = decoded[key]
+            output.append(("observations", item))
+            continue
+        if not check:
+            continue
+        if "time_window_s" in decoded:
+            # Multimon reports pages within a time window, with no per-page clock.
+            item.update(timing="window", duration_s=decoded["time_window_s"], event_index=index)
+        item.update(passed=True, check=check, decoded=decoded if retain else {})
+        for field in ("width_hz", "duration_s", "snr_db", "level_db"):
+            if isinstance(decoded.get(field), (int, float)):
+                item[field] = decoded[field]
+        if (
+            retain
+            and check
+            and decoded.get("position_format")
+            and all(decoded.get(k) is not None for k in ("latitude", "longitude"))
+        ):
+            item.update(
+                format=decoded["position_format"],
+                mode=decoded["position_format"],
+                latitude=decoded["latitude"],
+                longitude=decoded["longitude"],
+            )
+            output.append(("positions", item))
+        else:
+            output.append(("messages", item))
+    return output, counts
+
+
+def metadata(meta: Meta, channel: Channel, decoder: str, evidence: Evidence) -> Event:
+    row = stamp(meta, channel, evidence.type, decoder)
+    row.update(timing="window", duration_s=channel.seconds, metadata_only=True)
+    if evidence.type == "rds" and evidence.content:
+        row["station"] = evidence.content[0]
+    for field in ("station", "network"):
+        if isinstance(evidence.facts.get(field), str):
+            row[field] = evidence.facts[field]
+    return "observations", row
+
+
+def observations(
+    meta: Meta, channel: Channel, decoder: str, evidence: Evidence | None
+) -> Iterator[Event]:
+    """Separate bursts by a 20 ms quiet interval. Keep the whole cut for replay."""
+    c = channel.candidate
+    m = channel.measurements
+    facts = evidence.facts if evidence else {}
+    mode = evidence.type if evidence else "unknown"
+    power = channel.envelope**2
+    step = max(1, channel.rate_hz // 200)
+    starts = np.arange(0, power.size, step)
+    level = np.add.reduceat(power, starts) / np.minimum(step, power.size - starts)
+    active = np.flatnonzero(level > channel.noise_power * 2.5)
+    groups = np.split(active, np.flatnonzero(np.diff(active) > 4) + 1)
+    for group in groups:
+        first = int(group[0] * step) if group.size else 0
+        stop = min(int((group[-1] + 1) * step), power.size) if group.size else power.size
+        item = stamp(meta, channel, mode, decoder, first / channel.rate_hz)
+        item.update(
+            timing="energy" if group.size else "window",
+            width_hz=c.width_hz,
+            duration_s=(stop - first) / channel.rate_hz,
+            level_db=10 * math.log10(max(float(np.mean(power[first:stop])), 1e-20)),
+            modulation=",".join(sorted(m.waveform)) or None,
+            symbol_rate=facts.get("symbol_rate") or facts.get("baud"),
+            deviation_hz=m.deviation_hz,
+            occupied_hz=m.occupied_hz,
+            line_hz=m.line_hz,
+            sync=facts.get("sync"),
+            layout=facts.get("layout"),
+            group_id=f"{c.centre_hz}:{c.width_hz}:{m.levels}",
+            facts=facts,
+        )
+        yield "observations", item
+
+
+def restore(folder: Path, packed: dict) -> Channel:
+    from airsweeper.model import Candidate, Span
+
+    name = packed["name"]
+    if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
+        raise ValueError("invalid interval")
+    if "source_path" in packed:
+        from . import slices
+
+        return slices.recut(Path(packed["source_path"]), packed)
+    if packed.get("sigmf"):
+        from . import slices
+
+        iq = slices.load(folder, packed)
+    else:
+        # Older private indexes contained one compressed complex64 window.
+        data = (folder / "intervals" / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != name:
+            raise ValueError("damaged interval")
+        iq = np.frombuffer(zstd.decompress(data), np.complex64)
+    spans = (Span(packed["start"], packed["start"] + iq.size / packed["rate"]),)
+    hz, width = packed["hz"], packed["width"]
+    c = Candidate(
+        0, hz - width // 2, hz - width // 2 + width, hz, packed["mean"], packed["peak"], 1, spans
+    )
+    return Channel(c, packed["rate"], iq, spans, packed["noise"])
+
+
+def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -> dict:
+    from . import slices
+
+    c = channel.candidate
+    ref = slices.save(root, meta, channel, encoded, limit) if limit else None
+    if not ref:
+        # Keep a stable digest for the replay ledger without publishing IQ.
+        ref = {
+            "index_only": True,
+            "name": hashlib.sha256(memoryview(encoded[0]).cast("B")).hexdigest(),
+        }
+    return {
+        **ref,
+        "start": channel.times[0].start,
+        "stop": channel.times[-1].stop,
+        "rate": channel.rate_hz,
+        "noise": channel.noise_power,
+        "hz": c.centre_hz,
+        "width": c.width_hz,
+        "mean": c.snr_db,
+        "peak": c.peak_db,
+    }
+
+
+def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> Iterator[Event]:
+    """Share the standalone reader. Only publish clear calls after a complete batch."""
+    from scipy.signal import resample_poly
+
+    from airsweeper import listen, listen_store
+    from airsweeper.listen.bank import RATE
+    from airsweeper.listen.recordings import Cut
+
+    rate = RATE
+    if mode == "broadcast-fm":
+        raise ValueError("broadcast FM is metadata only")
+    root = folder / "audio"
+    root.mkdir(mode=0o700, exist_ok=True)
+    origin = datetime.fromisoformat(meta.start)
+    start = origin + timedelta(seconds=channel.times[0].start)
+    hz = channel.candidate.centre_hz
+    cut = Cut(
+        path.parent / meta.file,
+        start,
+        meta.rate_hz,
+        meta.centre_hz,
+        meta.usable_hz or meta.rate_hz,
+        meta.format,
+        meta.scale,
+        round(channel.times[0].start * meta.rate_hz),
+        round(channel.times[-1].stop * meta.rate_hz),
+        meta.frames,
+        meta.radio,
+        source_start=meta.start,
+        source_samples=meta.samples or None,
+    )
+    factor = math.gcd(channel.rate_hz, rate)
+    iq = resample_poly(channel.iq, rate // factor, channel.rate_hz // factor).astype(
+        np.complex64, copy=False
+    )
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        batch = listen.decode_channel(cut, hz, iq, mode, work=Path(staging))
+        channel_id = (
+            hashlib.sha256(memoryview(channel.iq).cast("B")).digest() if batch.calls else b""
+        )
+        if batch.retry:
+            raise ValueError("incomplete audio batch")
+        for kind, rows in (
+            ("calls", batch.calls),
+            ("messages", batch.messages),
+            ("positions", batch.positions),
+        ):
+            for row in rows:
+                if row.get("encrypted") or row.get("status") == "encrypted-skip":
+                    continue
+                if kind == "positions":
+                    row.update(passed=True, check=listen_store.POSITION_CHECKS[row["format"]])
+                elif kind == "calls":
+                    name = row["file"]
+                    if not name or name != Path(name).name or not name.endswith(".mp3"):
+                        raise ValueError("missing audio")
+                    source = Path(staging) / name
+                    # Codec output is not byte stable. Key retries by the source
+                    # samples and call, so a failed transaction cannot overwrite
+                    # the previous audio or create another copy on every replay.
+                    identity = (meta.start, hz, row["utc"], row["mode"], row.get("slot"))
+                    target = (
+                        hashlib.sha256(channel_id + repr(identity).encode()).hexdigest() + ".mp3"
+                    )
+                    source.chmod(0o600)
+                    if source.stat().st_size == 0:
+                        raise ValueError("empty audio")
+                    try:
+                        os.link(source, root / target)
+                    except FileExistsError:
+                        current = root / target
+                        if (
+                            current.is_symlink()
+                            or not current.is_file()
+                            or current.stat().st_size == 0
+                        ):
+                            raise ValueError("invalid retained audio") from None
+                    row["file"] = target
+                elif not row.get("passed") or not row.get("check"):
+                    continue
+                if "sample_offset" not in row:
+                    n = round((datetime.fromisoformat(row["utc"]) - start).total_seconds() * rate)
+                    row["sample_offset"] = round((channel.times[0].start + n / rate) * meta.rate_hz)
+                yield kind, row

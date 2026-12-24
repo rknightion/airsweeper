@@ -59,6 +59,163 @@ airsweeper import /path/to/folder
 
 Any SigMF recording with one channel and one capture works. Only the frequency, rate, time and format are taken over: an author's name or a position in the file is not copied.
 
+## Check known channels
+
+Use `airsweeper harvest` when you already know which detectors to try at which
+frequencies. Supply SigMF metadata files or folders in priority order. The example
+below uses an invented centre frequency and a channel width in Hz.
+
+```sh
+airsweeper harvest --data results --channel 200031000:15000:pocsag captures
+```
+
+Repeat the channel option to share a recording pass. Use channel detector names,
+not signal types. Only complete passbands inside the recording's usable width run.
+Plain files and zstd streams are read in place. Rates must be whole kS/s up to
+50 MS/s. Each worker accepts up to 64 MS/s of combined channel output.
+The worker opens the input once and shares the FFT across readers. Give each
+frequency and decoder a single width. Use a new private output folder
+(mode 0700) for the shared listen and harvest database.
+
+The `harvest` view in `results/harvest.db` has a row per recording, passband,
+detector and minute from the start of the recording. The strongest reported type
+and its certainty describe the evidence. Narrow detectors read a minute at
+a time. If narrow channels together exceed 1 MS/s the bank uses overlapping
+four-second windows for them too. Faster channels use overlapping four-second windows through 250 kS/s
+and two seconds above that. Their summary
+keeps the largest count from any one window for that type. A zero can mean
+the detector supplies no count. Frames spanning a minute boundary or longer
+than the overlap can be missed. The default keeps summaries only.
+
+### Reader selection
+
+The command requires an explicit channel plan. It runs every requested
+reader on every covered window unless you opt into the gate. It adds no
+readers by default. A frequency alone cannot distinguish a voice call,
+a control channel and a packet burst. Repeat `--channel` to request all
+applicable readers in the same pass. A voice reader alone can miss data.
+
+| Input | Readers to request |
+| --- | --- |
+| Unclassified | `observe` for measurements and interval offsets |
+| Analogue speech | Prefix `listen-` to `am`, `airband-am`, `military-am`, `nfm`, `marine-fm`, `amateur-fm`, `repeater-fm`, `business-fm`, `short-fm`, `usb` or `lsb` |
+| Digital speech | Prefix `listen-` to `auto`, `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17` or `x2-tdma` |
+| Digital signalling | `packet-dmr` for DMR data and counts. For the remaining signalling modes use the list below. |
+| Paging, squelch and packet radio | `packet-pocsag`, `packet-flex`, `packet-pocsag-512-batch`, `packet-dcs`, `packet-ax25`, `packet-il2p`, `packet-fx25`, `listen-aprs` |
+| Narrow data | `mpt`, `telemetry-4fsk`, `packet-v23-kermit` |
+| Short-range and telemetry | Prefix `packet-` to `fhss-23000`, `e9ca`, `si443x`, `paired-fsk`, `paired-2400`, `cc-50000`, `cc-76800`, `telemetry-crc8`, `toyota-tpms`, `sensor-rtl433` or `eurochron` |
+| Metering and home devices | Prefix `packet-` to `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200`, `zigbee-subghz`, `zwave`, `ramses2` or `x3d` |
+| Chirps and mesh | `packet-lora`, `packet-meshtastic`, `packet-meshcore` |
+| Pulse measurements | `packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504` |
+| Navigation measurements | `packet-dme` needs at least 2 MS/s. Use `packet-nav-ident` for identifiers. |
+
+Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
+the listen aliases `fusion`, `p25`, `p25p2` and `x2`. These are the same
+readers. The harvest excludes broadcast FM audio by design. Use
+`broadcast-fm` for metadata and declare known protected services below.
+
+### Private output and replay
+
+Use `--retain` only for recordings you have permission to decode and keep.
+The offline database can contain checked messages, readings, positions
+and references to MP3 files under `audio/`. The default with `--retain`
+keeps an interval index for replay and writes no IQ. Never publish the folder.
+A detector which only supplies a count cannot recover the original fields.
+Its evidence describes a window. The dedicated `mpt` and `telemetry-4fsk`
+readers give checked frames. Use `listen-auto` for digital calls or specify a
+listen mode such as `listen-dmr` or `listen-aprs`. These readers use the same
+tuning and store on every band. Voice needs the external tools described
+under listen. Encrypted calls yield no audio.
+
+With the corresponding listen modules installed, use `listen-fusion-data`,
+`listen-tetra-bsch`, `listen-dstar-data`, `listen-m17-data`, `listen-p25-data`,
+`listen-smartnet`, `listen-edacs`, `listen-dpmr-data` or `listen-nxdn-data`
+to check signalling on the same channel as voice. The signalling reader
+uses the shared 48 kS/s input and can return messages and positions without
+starting the audio encoder. Include the voice reader separately for calls.
+
+For short-range packets choose `packet-` followed by a mode from an installed
+reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
+`packet-repeated-ppm`, `packet-fsk-30000` and `packet-fsk-2504` readers
+supply measurements without a check. Find them under observations. A
+LoRa header check covers the physical header alone.
+
+Use `observe` where the reader is unknown. For offline access without
+the original, request a cache by reader name or detected type. Repeat
+`--cache-type` for more choices. Supply a positive `--cache-mb` limit
+for all published pairs in this data folder, in decimal MB. Each worker
+may also stage one temporary pair. Windows beyond the limit keep their
+index entries and remain eligible for backfill from a recording or slice.
+To cache observer windows and later try a pager reader on them, run
+
+```sh
+airsweeper harvest --data results --retain --gate --cache-type observe --cache-mb 50 --channel 200031000:15000:observe capture.sigmf-meta
+airsweeper harvest --data results --retain --from-cache --channel 200031000:15000:pocsag capture.sigmf-meta
+```
+
+Use `packet-pocsag`, `packet-flex` and `packet-dmr` when the checked packet
+readers are installed. They report separate counts in `packet_checks`.
+For paging these are BCH words, for DMR they are CRC checks on data.
+Read `frames` for recovered messages and filter `from_cache` to zero for
+the original capture or one for replay. Two pages in a single receiver
+window keep the same window time and different event indices. The
+`pocsag` and `flex` detectors have different acceptance rules.
+
+Short E9CA and hopping FSK packets use 100 kS/s, and telemetry with
+CRC-8 uses 150 kS/s. One-second detection intervals keep a loud neighbour
+from setting the threshold for an entire cut. Their overlap is 100 ms for
+E9CA and 200 ms for the others. Repeated checks on the same bytes within
+a millisecond count once in retained output.
+
+The analogue modes use the listen reader at 48 kS/s. A recording of
+analogue audio is a measurement. It does not prove a digital protocol.
+Use the `broadcast-fm` detector for broadcast metadata. When the selected
+detectors identify broadcast FM, DAB or a public mobile signal, the harvest
+keeps metadata alone and skips audio and IQ retention for that passband
+and window. Other tunings in the same recording remain eligible. Unknown
+bursts still need an explicit tuning or an `observe` request.
+
+A prior scan can mark a passband with `metadata-wfm`, `metadata-rds`,
+`metadata-dab`, `metadata-gsm`, `metadata-umts`, `metadata-lte` or
+`metadata-nr`. The resulting observations are labelled as declared.
+A service classification covers overlapping passbands in that recording
+even if a narrow reader finished first. The worker holds files privately
+until the pass finishes, then publishes only eligible results. The
+restriction persists when later runs add readers. Replacing a recording invalidates
+its old interval index and replay checkpoints in the same transaction
+as its first successful replacement. A failed write leaves the previous
+index usable.
+
+The second command accepts the original metadata path even after the source
+is offline. The path, frequency and width must match. Only retained intervals
+are searched. This operation has its own `replays` checkpoint. It cannot
+mark a full pass complete. Keep the original files for new frequencies,
+missed windows and wider readers. The `intervals` table records the parent, tuning, window and
+stored-stream SHA-256. Optional compressed SigMF pairs live under
+`intervals/`. At 50 kS/s a minute of complex 16-bit
+samples takes 12 MB before compression. Each pair carries its scale and
+an index of one-second zstd frames. The reader uses the same quantised
+samples on the first pass and later replays. A checksum failure leaves
+earlier results intact.
+
+Unresolved observations have a recording and original sample offset, tuning,
+width, duration, level and a group based on tuning and measured levels.
+Where possible the reader adds modulation, deviation, symbol rate, sync
+and layout. Missing measurements stay null. Energy onsets have a five
+millisecond resolution. Window times are explicitly marked. A group is a
+search aid and does not identify a transmitter.
+
+Run the same command after an interruption. The `work` table records each
+attempt's state. A changed input or detector version makes its checks due again.
+Adding a channel leaves the previous results in place. Use a separate data folder
+for independent experiments.
+
+By default every window runs. The optional energy gate tests the mean and the
+peak over short steps. It marks a quiet minute as skipped, distinct from a detector
+that ran and found nothing. The audit percentage selects a repeatable sample of
+quiet channel minutes for a full check. The `sampled` column identifies these.
+Silence in a gated run cannot justify discarding a recording.
+
 ## Free the disk
 
 ```sh

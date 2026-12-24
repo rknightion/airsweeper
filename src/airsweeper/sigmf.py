@@ -6,10 +6,12 @@ in .sigmf-data.zst, which is not part of the SigMF standard; export_pair() write
 
 from __future__ import annotations
 
+import io
 import json
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from compression import zstd
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -140,8 +142,8 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def read_meta(path: Path) -> Meta:
-    """Read any SigMF metadata file with one capture. Our own fields are optional."""
+def read_meta(path: Path, *, sequential: bool = False) -> Meta:
+    """Read a single capture. Sequential imports allow unindexed zstd with unknown length."""
     name = path.name.removesuffix(".sigmf-meta")
     try:
         document = json.loads(path.read_text("utf-8"))
@@ -164,11 +166,18 @@ def read_meta(path: Path) -> Meta:
     if "/" in file_name or "\\" in file_name or file_name.startswith("."):
         raise RecordingError(f"{path.name}: the sample file must be in the same folder")
     data = path.parent / file_name
+    if sequential and not data.exists() and not file_name.endswith(".zst"):
+        data = data.with_name(file_name + ".zst")
+        file_name = data.name
     samples = info.get("airsweeper:samples")
     if samples is None:
         if not data.exists():
             raise RecordingError(f"{file_name} is missing")
-        samples = data.stat().st_size // (2 * DTYPES[format_].itemsize)
+        samples = (
+            0
+            if sequential and file_name.endswith(".zst")
+            else data.stat().st_size // (2 * DTYPES[format_].itemsize)
+        )
     return Meta(
         name=name,
         format=format_,
@@ -192,6 +201,48 @@ def read_meta(path: Path) -> Meta:
         full_scale=float(info.get("airsweeper:full_scale", FULL_SCALE[format_])),
         frames=tuple(int(offset) for offset in info.get("airsweeper:frames", ())),
     )
+
+
+def sequential_blocks(
+    folder: Path,
+    meta: Meta,
+    size: int,
+    on_bytes: Callable[[bytes], None] | None = None,
+    on_disk: Callable[[bytes], None] | None = None,
+) -> Iterator[NDArray[np.complex64]]:
+    """Read one plain or concatenated zstd stream and check its declared length at EOF."""
+    path = folder / meta.file
+    total = 0
+
+    class Input(io.BufferedReader):
+        # The slicer identifies the stored stream, while the event store uses
+        # the unpacked samples. Collect both identities during the same read.
+        def read(self, size=-1):
+            data = super().read(size)
+            if on_disk and data:
+                on_disk(data)
+            return data
+
+    with ExitStack() as stack:
+        raw = stack.enter_context(Input(io.FileIO(path, "rb")))
+        stream = stack.enter_context(zstd.open(raw, "rb")) if path.suffix == ".zst" else raw
+        while chunk := stream.read(size * meta.sample_bytes):
+            if on_bytes is not None:
+                on_bytes(chunk)
+            if len(chunk) % meta.sample_bytes:
+                raise RecordingError("incomplete final sample")
+            values = np.frombuffer(chunk, DTYPES[meta.format]).astype(np.float32)
+            total += len(values) // 2
+            yield _normalise(values, meta)
+    if not total or (meta.samples and total != meta.samples):
+        raise RecordingError("sample count does not match metadata")
+
+
+def _normalise(values: NDArray[np.float32], meta: Meta) -> NDArray[np.complex64]:
+    if meta.format == "cu8":
+        values -= 127.5
+    values *= 1.0 / (meta.scale * (meta.full_scale or FULL_SCALE[meta.format]))
+    return values.view(np.complex64)
 
 
 class Reader:
@@ -262,10 +313,7 @@ class Reader:
 
     def read(self, start: int, count: int) -> NDArray[np.complex64]:
         values = self.raw(start, count).astype(np.float32)
-        if self.meta.format == "cu8":
-            values -= 127.5
-        values *= 1.0 / (self.meta.scale * (self.meta.full_scale or FULL_SCALE[self.meta.format]))
-        return values.view(np.complex64)
+        return _normalise(values, self.meta)
 
     def blocks(self, size: int) -> Iterator[NDArray[np.complex64]]:
         for start in range(0, self.meta.samples, size):
