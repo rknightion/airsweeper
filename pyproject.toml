@@ -38,6 +38,8 @@ packages = ["src/airsweeper"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 240
+faulthandler_exit_on_timeout = true
 cache_dir = ".venv/pytest-cache"
 markers = ["slow: takes more than a few seconds"]
 

@@ -138,6 +138,12 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--channel", action="append", required=True, metavar="HZ:WIDTH:DETECTOR")
     command.add_argument("--jobs", type=int, default=1, help="parallel recordings")
     command.add_argument(
+        "--worker-timeout",
+        type=int,
+        metavar="SECONDS",
+        help="time limit per recording (default 3600 seconds)",
+    )
+    command.add_argument(
         "--retain",
         action="store_true",
         help="keep checked content, audio and the replay index privately",
@@ -458,6 +464,7 @@ class App:
                 args.from_cache,
                 tuple(args.cache_type),
                 args.cache_mb * 1_000_000,
+                worker_timeout=args.worker_timeout,
             )
         except BlockingIOError as exc:
             raise Failure("a harvest is already running") from exc

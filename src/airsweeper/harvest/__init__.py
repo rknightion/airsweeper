@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import multiprocessing as mp
+import sys
+import threading
 import time
 from collections.abc import Sequence
 from concurrent import futures
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from pathlib import Path
 
 from airsweeper import telemetry
@@ -45,6 +49,72 @@ class Incomplete(Exception):
     """Ensure the store marks a run with failed work as failed."""
 
 
+WORKER_TIMEOUT = 3600
+EXIT_TIMEOUT = 15
+
+
+class _WorkerTimeout(TimeoutError):
+    """A recording or a worker exit exceeded its deadline."""
+
+
+class _Workers(mp.context.SpawnContext):
+    """Keep handles to just this pool, including during executor shutdown."""
+
+    def __init__(self):
+        self.children = []
+        self.results = None
+
+    def SimpleQueue(self):
+        self.results = super().SimpleQueue()
+        return self.results
+
+    # The executor calls this factory. The stub declares only the default class.
+    def Process(self, *args, **kwargs):  # ty: ignore[incompatible-attribute-override]
+        child = super().Process(*args, **kwargs)
+        self.children.append(child)
+        return child
+
+    def stop(self):
+        for child in self.children:
+            if child.pid is not None and child.is_alive():
+                child.kill()
+        # The manager may be inside recv() on a half-written reply. The parent
+        # holds the last writer after the children die. Leave its reader open
+        # for the manager to drain and detect EOF. CPython exposes only
+        # two-ended close() publicly, which also invalidates that reader.
+        if self.results is not None:
+            self.results._writer.close()  # ty: ignore[missing-attribute]
+
+
+@contextmanager
+def _pool(jobs: int):
+    workers = _Workers()
+    executor = futures.ProcessPoolExecutor(jobs, mp_context=workers, initializer=init_worker)
+    try:
+        yield executor
+    except BaseException:
+        workers.stop()
+        raise
+    finally:
+        # A worker can return its last result then hang in interpreter exit.
+        # Calling kill_workers here would need the same lock as the join.
+        expired = threading.Event()
+
+        def abort():
+            expired.set()
+            workers.stop()
+
+        timer = threading.Timer(EXIT_TIMEOUT, abort)
+        timer.start()
+        try:
+            executor.shutdown(cancel_futures=True)
+        finally:
+            timer.cancel()
+            timer.join(timeout=1)
+    if expired.is_set():
+        raise _WorkerTimeout("harvest worker timed out during exit")
+
+
 def run(
     folder: Path,
     paths: Sequence[Path],
@@ -57,12 +127,16 @@ def run(
     from_cache: bool = False,
     cache_types: tuple[str, ...] = (),
     cache_limit: int = 0,
+    worker_timeout: int | None = None,
 ) -> bool:
     """Process captures in input order. A later run reclaims incomplete channel attempts."""
     if not 1 <= jobs <= 64 or not 0 <= audit <= 100:
         raise ValueError("expected 1 to 64 jobs and an audit percentage between 0 and 100")
     if cache_limit < 0 or bool(cache_types) != bool(cache_limit) or (cache_types and not retain):
         raise ValueError("use --retain, --cache-type and a positive --cache-mb together")
+    limit = WORKER_TIMEOUT if worker_timeout is None else worker_timeout
+    if not 1 <= limit <= threading.TIMEOUT_MAX:
+        raise ValueError("expected a positive worker timeout in seconds")
     requests = parse(channels)
     if not retain and (
         from_cache
@@ -89,18 +163,27 @@ def run(
                 {"gated": gated, "audit": audit, "retain": retain, "from_cache": from_cache},
                 {r.decoder for r in requests},
             ) as (db, run_id),
-            futures.ProcessPoolExecutor(
-                jobs, mp_context=mp.get_context("spawn"), initializer=init_worker
-            ) as pool,
+            _pool(jobs) as pool,
         ):
-            pending: dict[futures.Future, tuple[Work, telemetry.Job]] = {}
+            pending: dict[futures.Future, tuple[Work, telemetry.Job, float]] = {}
             done = errors = skipped = 0
 
             def collect() -> None:
                 nonlocal done, errors
-                ready, _ = futures.wait(pending, return_when=futures.FIRST_COMPLETED)
+                # Finishing other recordings must not extend a stuck worker's deadline.
+                deadline = min(end for _, _, end in pending.values())
+                ready, _ = futures.wait(
+                    pending,
+                    timeout=max(0, deadline - time.monotonic()),
+                    return_when=futures.FIRST_COMPLETED,
+                )
+                now = time.monotonic()
+                if not ready or any(
+                    end <= now and not future.done() for future, (_, _, end) in pending.items()
+                ):
+                    raise _WorkerTimeout(f"harvest worker timed out after {limit} seconds")
                 for future in ready:
-                    work, job = pending.pop(future)
+                    work, job, _ = pending.pop(future)
                     try:
                         rows, failures, duration, checksum = future.result()
                         job.phase("write")
@@ -145,19 +228,30 @@ def run(
                         continue
                     job = telemetry.start()
                     job.phase("queue")
-                    pending[pool.submit(scan, work, job.token)] = (work, job)
+                    pending[pool.submit(scan, work, job.token)] = (
+                        work,
+                        job,
+                        time.monotonic() + limit,
+                    )
                 while pending:
                     collect()
             except BaseException:
-                pool.terminate_workers()
-                for _, pending_job in pending.values():
+                for _, pending_job, _ in pending.values():
                     pending_job.log("skip", reason="Interrupted")
                     pending_job.finish()
                 raise
-            print(f"{done} completed, {errors} failed, {skipped} unchanged or outside coverage")
+            summary = f"{done} completed, {errors} failed, {skipped} unchanged or outside coverage"
             if errors:
+                print(summary)
                 raise Incomplete
-            return True
+        print(summary)
+        return True
+    except (_WorkerTimeout, BrokenProcessPool) as exc:
+        reason = (
+            str(exc) if isinstance(exc, _WorkerTimeout) else "harvest worker exited unexpectedly"
+        )
+        print(f"{reason}. Run harvest again to retry unfinished recordings.", file=sys.stderr)
+        return False
     except Incomplete:
         return False
     finally:

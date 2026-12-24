@@ -77,6 +77,12 @@ The worker opens the input once and shares the FFT across readers. Give each
 frequency and decoder a single width. Use a new private output folder
 (mode 0700) for the shared listen and harvest database.
 
+Each recording has an hour from submission to return its results. Set
+`--worker-timeout SECONDS` for unusually long captures. A missed deadline
+stops the pool and fails the run. Workers also have 15 seconds to exit after
+the last result. Repeat the command with the same output folder to retry
+unfinished recordings. The writer keeps already committed results.
+
 Start each survey with an empty data folder. The harvest checks the
 database format and requested reader builds before recording a run.
 An older database or a different build of the same reader requires
