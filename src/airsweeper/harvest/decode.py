@@ -8,15 +8,16 @@ import json
 import multiprocessing as mp
 import os
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
 from pathlib import Path
 
-from airsweeper import listen_fields, telemetry
+from airsweeper import diagnostics, listen_fields, telemetry
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.model import Certainty, Evidence
@@ -350,11 +351,64 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
             )
 
 
+SENSOR = "packet-sensor-rtl433"
+
+
+def _restricted(tune, protected):
+    return any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected)
+
+
+def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
+    """Run external readers ahead of the writer, preserving bank order."""
+    eligible = {
+        tune
+        for tune, requests in by_tune.items()
+        if pool is not None and len(requests) == 1 and requests[0].decoder == SENSOR
+    }
+
+    def packets(channel, extra):
+        token = diagnostics.reader_job.set(job)
+        try:
+            return events.packets(work.meta, channel, SENSOR, work.retain, extra=extra)
+        finally:
+            diagnostics.reader_job.reset(token)
+
+    pending = deque()
+    for frame, extra in stream:
+        _, tune, channel, _ = frame
+        # A preceding wide classifier may just have restricted this band.
+        if tune not in eligible or by_tune[tune][0] in errors or _restricted(tune, protected):
+            while pending:
+                yield pending.popleft()
+            yield frame, extra, None, None
+            continue
+        # Quantisation replaces IQ. The reader and any retained cut must
+        # both see this version, even on a checkpoint hit.
+        encoded = slices.quantise(channel) if work.retain else None
+        task = checkpoint.submit(pool, packets, channel, extra)
+        pending.append((frame, extra, encoded, task))
+        if len(pending) == width:
+            yield pending.popleft()
+    yield from pending
+
+
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
-    with checkpoint.staging(work) as staging:
-        rows, errors, elapsed, digest = _scan(work, parent, staging)
+    width = int(os.environ.get("AIRSWEEPER_SENSOR_WORKERS", "1"))
+    if not 1 <= width <= 8:
+        raise ValueError("expected 1 to 8 sensor workers per recording")
+    parallel = (
+        width > 1
+        and not work.saved
+        and not work.gated
+        and sum(req.decoder == SENSOR for req in work.requests) > 1
+    )
+    with (
+        checkpoint.staging(work) as staging,
+        ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
+    ):
+        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width)
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
             if row.restrictions:
@@ -461,7 +515,7 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
 
 
 def _scan(
-    work: Work, parent: dict | None, staging: Path
+    work: Work, parent: dict | None, staging: Path, pool, width: int
 ) -> tuple[Results, Errors, float, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -568,8 +622,9 @@ def _scan(
             if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
         }
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
-        for (minute, tune, channel, stop), extra in amateur.extended(
-            frames, future, calls, staging
+        stream = amateur.extended(frames, future, calls, staging)
+        for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
+            stream, work, by_tune, protected, pool, width, errors, job
         ):
             widened = {
                 req: frames_before[req].feed(channel, extra)
@@ -600,22 +655,21 @@ def _scan(
                 if track.link["start"] < stop / meta.rate_hz
                 and track.link["end"] > channel.times[0].start
             ]
-            encoded = (
-                slices.quantise(channel)
-                if work.retain
+            encoded = raw
+            if (
+                task is None
+                and work.retain
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
                 and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
-                else None
-            )
+            ):
+                encoded = slices.quantise(channel)
             reported = set()
             audit = sampled(work, tune, minute)
             context = Context(meta.centre_hz, meta.rate_hz, meta.seconds or elapsed)
             # Identify services with no retention before running any audio or
             # general observation reader on the same passband.
-            restricted = any(
-                2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected
-            )
+            restricted = _restricted(tune, protected)
             metadata_only = False
             for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
                 if request in errors:
@@ -686,13 +740,17 @@ def _scan(
                             )
                             out.append(item)
                         elif name in PACKETS:
-                            out, counts = events.packets(
-                                meta,
-                                channel,
-                                name,
-                                work.retain,
-                                history=histories.get(request),
-                                extra=extra,
+                            out, counts = (
+                                task.result()
+                                if task is not None
+                                else events.packets(
+                                    meta,
+                                    channel,
+                                    name,
+                                    work.retain,
+                                    history=histories.get(request),
+                                    extra=extra,
+                                )
                             )
                             if counts is not None:
                                 row.checked_words += counts[0]
