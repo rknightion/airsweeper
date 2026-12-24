@@ -548,10 +548,14 @@ def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
     shifted = (audio - audio.mean()) * np.exp((-2j * np.pi * 1020 / rate) * np.arange(audio.size))
     ident = signal.resample_poly(shifted, *_ratio(100, rate))
     ident = ndimage.uniform_filter1d(ident, 7)
+    return _repeat(ident, float(audio.mean()))
+
+
+def _repeat(ident: NDArray, reference: float) -> int | None:
     n = 4 * len(ident)
     spectrum = np.fft.fft(ident, n)
     peak = int(abs(spectrum).argmax())
-    if min(peak, n - peak) * 100 / n > 10 or abs(spectrum[peak]) < 0.001 * n * audio.mean():
+    if min(peak, n - peak) * 100 / n > 10 or abs(spectrum[peak]) < 0.001 * n * reference:
         return None
     phase = 2 * np.pi * peak * np.arange(len(ident)) / n + np.angle(spectrum[peak])
     level = (ident * np.exp(-1j * phase)).real
@@ -670,6 +674,40 @@ class Vor:
         return score, facts
 
 
+def _localiser(iq: Complex, rate: int) -> int | None:
+    """Combine the two identification sidebands relative to the stronger carrier.
+
+    A dual-frequency localiser can have poor AM contrast in the full envelope.
+    Require both localiser tones on this carrier and reject the VOR reference.
+    """
+    if rate < 20000 or rate % 100 or len(iq) < 12 * rate:
+        return None
+    x = iq[: min(len(iq) // rate, 60) * rate]
+    psd = (abs(fft.fft(x.reshape(-1, rate))) ** 2).mean(0)
+    centre = (int(psd.argmax()) + rate // 2) % rate - rate // 2
+    carrier = float(psd[centre])
+    if abs(centre) > 7000 or carrier <= 1000 * np.median(psd):
+        return None
+
+    def depth(hz: int) -> float:
+        return min(psd[centre - hz], psd[centre + hz]) / carrier
+
+    weak, strong = sorted((depth(90), depth(150)))
+    if depth(30) > 0.001 or strong <= 0.001 or weak <= 0.00002:
+        return None
+    rows = x.reshape(-1, rate // 100)
+    t = np.arange(rate // 100) / rate
+    elapsed = np.arange(len(rows)) / 100
+
+    def mix(hz: int) -> NDArray:
+        osc = np.exp(-2j * np.pi * hz * t).astype(np.complex64)
+        return (rows @ osc) * np.exp(-2j * np.pi * hz * elapsed)
+
+    ref = ndimage.uniform_filter1d(mix(centre), 9)
+    ident = mix(centre + 1020) * ref.conj() + mix(centre - 1020).conj() * ref
+    return _repeat(ndimage.uniform_filter1d(ident, 9), float(np.mean(abs(ref) ** 2)))
+
+
 class Ils:
     """A carrier with tones of 90 and 150 Hz and none of 30 Hz."""
 
@@ -701,8 +739,24 @@ class Ils:
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         role = self._role(subject.candidate.centre_hz)
         longest = max(subject.pieces, key=lambda p: p.stop - p.start, default=slice(0, 0))
+        if role is None:
+            return
+        evidence = next(self._tones(subject, role, longest), None)
+        if evidence is not None:
+            yield evidence
+        elif role == "localiser":
+            length = _localiser(subject.iq[longest], subject.rate_hz)
+            if length is not None:
+                yield Evidence(
+                    "ils",
+                    Certainty.MEASURED,
+                    0.8,
+                    {"role": role, "ident_letters": length, "carries": "position"},
+                )
+
+    def _tones(self, subject: Channel, role: str, longest: slice) -> Iterator[Evidence]:
         envelope = subject.envelope[longest][: 4 * subject.rate_hz]
-        if role is None or envelope.size < 0.8 * subject.rate_hz:
+        if envelope.size < 0.8 * subject.rate_hz:
             return
         audio = envelope / max(float(envelope.mean()), 1e-12) - 1
         audio = signal.resample_poly(audio, *_ratio(self.RATE, subject.rate_hz))[20:-20]

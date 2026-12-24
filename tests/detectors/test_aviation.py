@@ -167,3 +167,37 @@ def test_identification_controls() -> None:
     assert ident_length(abs(aviation.ils_tones(rng, 16, 0.2, 0.1, 0.1, 1070)), rate) is None
     assert ident_length(rng.permutation(abs(iq)), rate) is None
     assert ident_length(abs(rng.normal(size=len(iq))), rate) is None
+
+
+def test_offset_localiser_identification() -> None:
+    from scipy import signal as dsp
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.aviation import Ils
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+
+    rate = aviation.NAV_RATE
+    rng = np.random.default_rng(83)
+    x = aviation.ils(rng, 20)
+    t = np.arange(len(x)) / rate
+    # Two adjacent carriers with different field strengths hide the AM
+    # in the envelope of the whole cut.
+    other = (1 + 0.12 * np.sin(2 * np.pi * 30 * t)) * np.exp(2j * np.pi * 4300 * t)
+    centre = 109_900_000
+    spans = (Span(0, 20),)
+    candidate = Candidate(0, centre - 6000, centre + 6000, centre, 20, -30, 1, spans)
+
+    def found(signal: IQ, offset: int) -> bool:
+        y = (signal * np.exp(2j * np.pi * offset * t) + 0.92 * other).astype("c8")
+        y = dsp.fftconvolve(y, dsp.firwin(201, 6000, fs=rate).astype("f4"), mode="same")
+        channel = Channel(candidate, rate, y, spans, 0.01)
+        return any(
+            e.facts.get("ident_letters") == 3
+            for e in Ils().examine(channel, Context(centre, rate, 20))
+        )
+
+    assert found(x, -4200)
+    assert not found(x, -11000)
+    assert not found(aviation.ils_tones(rng, 20, 0.2, 0.03, 0), -4200)
+    assert not found(aviation.vor(rng, 20), -4200)
