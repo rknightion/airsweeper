@@ -678,11 +678,12 @@ def save_batch(
         for v in batch["positions"]
     )
     rows.extend(("messages", v) for v in batch["messages"])
+    rows.extend(("observations", v) for v in batch.get("observations", []))
     with db:
         insert(db, ident, folder, rows, recording)
         if clear_fault is not None:
             db.execute("DELETE FROM progress WHERE key=?", (clear_fault,))
         db.execute(
             "INSERT OR REPLACE INTO progress VALUES (?,?)",
-            (key, json.dumps({**batch, "messages": []}, allow_nan=False)),
+            (key, json.dumps({**batch, "messages": [], "observations": []}, allow_nan=False)),
         )

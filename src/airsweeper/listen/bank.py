@@ -74,20 +74,26 @@ def _blocks(cut: Cut, count: int) -> Iterator[IQ]:
                 yield data
 
 
-def channels(cut: Cut, wanted: Sequence[int], workers: int) -> Iterator[IQ]:
+def channels(
+    cut: Cut, wanted: Sequence[int], workers: int, output_rate: int = RATE
+) -> Iterator[IQ]:
     """Like Channeliser._block, with overlap retained across sequential zstd reads."""
     rate = cut.rate
-    quantum = rate // math.gcd(rate, RATE)
+    quantum = rate // math.gcd(rate, output_rate)
     guard = max(1, round(rate / 1000 / quantum)) * quantum
     size = 8 * guard
     hop = size - 2 * guard
     batch = max(1, 2_000_000 // hop)
-    points = size * RATE // rate
+    points = size * output_rate // rate
     trim = points // 8
     bins = np.fft.fftfreq(points, 1 / points).astype(np.int64)
     hz = bins * rate / size
     # Keep a shoulder outside the voice band to distinguish noise from a weak call.
-    taper = np.clip((min(10500, rate / 2) - np.abs(hz)) / 2000, 0, 1)
+    if output_rate == RATE:
+        taper = np.clip((min(10500, rate / 2) - np.abs(hz)) / 2000, 0, 1)
+    else:
+        edge = np.minimum(output_rate / 2, rate / 2 - abs(np.asarray(wanted) - cut.centre))
+        taper = np.clip((edge[:, None] - np.abs(hz)) / (0.05 * output_rate), 0, 1)
     taps = ((0.5 - 0.5 * np.cos(np.pi * taper)) * points / size).astype(np.float32)
     centres = np.rint((np.array(wanted) - cut.centre) * size / rate).astype(np.int64)
     indices = (centres[:, None] + bins) % size
@@ -107,7 +113,7 @@ def channels(cut: Cut, wanted: Sequence[int], workers: int) -> Iterator[IQ]:
             yield part.transpose(1, 0, 2).reshape(len(wanted), -1)
             first += blocks * hop
         carry = buf[blocks * hop :].copy()
-    remaining = round((carry.size - guard) * RATE / rate)
+    remaining = round((carry.size - guard) * output_rate / rate)
     if remaining > 0:
         spectrum = fft.fft(np.pad(carry, (0, size - carry.size)))
         part = fft.ifft(spectrum[indices] * taps, axis=-1, workers=workers)
@@ -117,11 +123,13 @@ def channels(cut: Cut, wanted: Sequence[int], workers: int) -> Iterator[IQ]:
         yield part[:, trim : trim + remaining]
 
 
-def extract(cut: Cut, wanted: Sequence[int], folder: Path, workers: int) -> list[Path]:
+def extract(
+    cut: Cut, wanted: Sequence[int], folder: Path, workers: int, output_rate: int = RATE
+) -> list[Path]:
     paths = [folder / f"{hz}.iq" for hz in wanted]
     with ExitStack() as stack:
         files = [stack.enter_context(path.open("wb")) for path in paths]
-        for block in channels(cut, wanted, workers):
+        for block in channels(cut, wanted, workers, output_rate):
             for file, iq in zip(files, block, strict=True):
                 file.write(iq.tobytes())
     return paths

@@ -28,6 +28,7 @@ from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
+from airsweeper.listen_devices import DEVICES, packets
 from airsweeper.storage import Folder
 
 FIELDS = (
@@ -122,6 +123,7 @@ class Batch:
     positions: list[dict] = field(default_factory=list)
     retry: list[int] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
+    observations: list[dict] = field(default_factory=list)
     data_saved: bool = False
 
 
@@ -240,9 +242,11 @@ def decode_channel(
     previous: Batch | None = None,
     upgrade: bool = False,
     database: bool = True,
+    channel_rate: int | None = None,
 ) -> Batch:
-    """Opt in to private content for one contiguous 48 kHz channel.
+    """Opt in to private content for one contiguous channel. Voice requires 48 kHz.
 
+    Device modes use their bank rate unless channel_rate is supplied.
     Sample zero is cut.start. The source file is never reopened. Give each job a
     private staging directory. Publish the audio basenames in calls before saving
     the batch. Passing a previous batch returns only its retried stretches.
@@ -250,9 +254,15 @@ def decode_channel(
     Database output uses stable names, loose reports use descriptive names.
     """
     if iq.ndim != 1 or iq.dtype != np.complex64:
-        raise ValueError("expected one complex64 channel at 48000 samples a second")
+        raise ValueError(
+            "expected one complex64 channel at 48000 samples a second for voice or the device channel rate"
+        )
     mode = _canonical(mode)
-    if mode not in FLAGS and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk"):
+    if (
+        mode not in DEVICES
+        and mode not in FLAGS
+        and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk")
+    ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
         raise ValueError("use mp3 or aac, positive Hz and a recording time with a UTC offset")
@@ -263,6 +273,31 @@ def decode_channel(
     batch = Batch()
     calls, positions = batch.calls, batch.positions
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
+        return batch
+
+    if mode in DEVICES:
+        rate = DEVICES[mode][1] if channel_rate is None else channel_rate
+        if rate <= 0 or not database:
+            raise ValueError("device modes need a positive rate and database output")
+        for delay, check, fields, name, version in packets(iq, rate, mode):
+            row = {
+                "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                "frequency_hz": hz,
+                "mode": mode,
+                "sample_offset": cut.first + round(delay * cut.rate),
+                "decoder": name,
+                "decoder_version": str(version),
+                "passed": bool(check),
+                "check": check,
+                "decoded": fields,
+            }
+            if check:
+                batch.messages.append(row)
+            else:
+                for key in ("modulation", "sync", "symbol_rate", "layout"):
+                    if key in fields:
+                        row[key] = fields[key]
+                batch.observations.append(row)
         return batch
 
     if mode in ("mpt", "telemetry-4fsk"):
@@ -494,7 +529,7 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if mode in ("mpt", "telemetry-4fsk") and not save_data:
+    if (mode in DEVICES or mode in ("mpt", "telemetry-4fsk")) and not save_data:
         raise ValueError("packet mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
@@ -510,7 +545,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in ("aprs", "mpt", "telemetry-4fsk"):
+        if mode not in DEVICES and mode not in ("aprs", "mpt", "telemetry-4fsk"):
             for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
                 if not shutil.which(program):
                     raise ValueError(f"{program} is required for digital voice export")
@@ -567,6 +602,8 @@ def listen(
                 ),
             )
 
+        # A narrow voice slice must never hide a wider packet recording.
+        selection = {"minimum_width": DEVICES[mode][1] // 2} if mode in DEVICES else {}
         for cut, wanted in find(
             folder,
             paths,
@@ -575,6 +612,7 @@ def listen(
             before,
             report=header,
             unreadable=unreadable,
+            **selection,
         ):
             pending = wanted
             # Keep a read failure separate from a partially decoded channel.
@@ -600,7 +638,8 @@ def listen(
                     for key in faults.values():
                         fault(key)
                     continue
-                files = extract(cut, pending, work, max(1, workers - 1))
+                rate = DEVICES[mode][1] if mode in DEVICES else RATE
+                files = extract(cut, pending, work, max(1, workers - 1), rate)
             except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
                 # An output or scratch failure is fatal for the whole export.
                 if isinstance(error, OSError) and (
