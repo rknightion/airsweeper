@@ -491,6 +491,7 @@ def test_dashboard_separates_processes_with_the_same_role():
 
 
 def test_reader_results(receiver):
+
     ot.init("example", decoders=["packet-ax25"])
     job = ot.start(kind="worker")
     for version, results in [(1, 2), (1, 3), (2, 0)]:
@@ -521,6 +522,7 @@ def test_reader_results(receiver):
 
 
 def test_reader_metadata_without_results(receiver):
+
     ot.init("example", decoders=["packet-ax25"])
     job = ot.start(kind="worker")
     job.stage("decode", 1, "packet-ax25", version=0)
@@ -545,3 +547,78 @@ def test_reader_metadata_without_results(receiver):
         for e in events
     } == {(0, None), (None, "a" * 64), (1, "b" * 64)}
     assert all(m.name != "radio.job.results" for m in metrics)
+
+
+def test_live_reader_and_program_outcomes(receiver):
+    import subprocess
+    import sys
+    import time
+
+    from airsweeper import diagnostics
+
+    ot.init("example", decoders=["packet-ax25"])
+    job = ot.start()
+    with job.reader("packet-ax25"):
+        # The periodic reader must identify a blocked call before it ends.
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            if any(b"radio.job.reader.elapsed" in body for _, body in receiver):
+                break
+            time.sleep(0.02)
+        result = diagnostics.run_program(
+            [sys.executable, "-c", "print('secret-argument')"], check=True, capture_output=True
+        )
+        assert result.stdout.strip() == b"secret-argument"
+        diagnostics.pooled(0.1, 0, True)
+    job.outcome("packet-ax25", 0)
+    with pytest.raises(subprocess.CalledProcessError), job.reader("secret-argument"):
+        diagnostics.run_program([sys.executable, "-c", "raise SystemExit(9)"], check=True)
+    job.finish()
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    assert all(b"secret-argument" not in body for _, body in receiver)
+    assert all(record.trace_id == spans[0].trace_id for record in logs)
+    commands = [
+        {a.key: a.value for a in r.attributes} for r in logs if r.body.string_value == "child"
+    ]
+    assert [c["radio.exit_code"].int_value for c in commands] == [0, 0, 9]
+
+    def points(name, kind="sum"):
+        return [
+            p
+            for m in metrics
+            if m.name == "radio.job." + name
+            for p in getattr(m, kind).data_points
+        ]
+
+    live = [p.as_double for p in points("reader.elapsed", "gauge")]
+    assert max(live) > 0 and live[-1] == 0
+    assert sum(p.as_int for p in points("child.calls")) == 3
+    assert sum(p.as_int for p in points("child.restarts")) == 1
+    assert {
+        tuple(
+            a.value.string_value
+            for a in p.attributes
+            if a.key in ("radio.decoder", "radio.outcome")
+        )
+        for p in points("reader.calls")
+    } == {("packet-ax25", "empty"), ("other", "error")}
+
+
+def test_conversation_counts_only(tmp_path, receiver):
+    from airsweeper import cli
+    from tests.test_listen_conversations import _calls
+
+    args = _calls(tmp_path, (0, {"source": "private-caller", "destination": "private-target"}))
+    assert cli.main(args) == 0
+    logs, spans, metrics = signals(receiver)
+    assert all(
+        b"private-caller" not in body and b"private-target" not in body for _, body in receiver
+    )
+    (root,) = [s for s in spans if s.name == "command"]
+    assert any(s.name == "worker" and s.parent_span_id == root.span_id for s in spans)
+    assert any(r.body.string_value == "reader" and r.trace_id == root.trace_id for r in logs)
+    assert (
+        sum(p.as_int for m in metrics if m.name == "radio.job.results" for p in m.sum.data_points)
+        == 1
+    )

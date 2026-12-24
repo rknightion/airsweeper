@@ -31,7 +31,8 @@ def activity(command, delay=0):
     job.phase("load")
     start = time.monotonic()
     try:
-        yield totals
+        with job.reader(command):
+            yield totals
     except BaseException:
         job.finish(error=RuntimeError("search batch failed"))
         raise
@@ -39,7 +40,8 @@ def activity(command, delay=0):
         read, written = totals
         job.stage("load", time.monotonic() - start, decoder=command, passed=read)
         job.stage("gate", 0, decoder=command, passed=read - written)
-        job.stage("write", 0, decoder=command, passed=written)
+        job.stage("write", 0, decoder=command, passed=written, results=written)
+        job.outcome(command, written)
         job.rows(written)
         job.finish()
 
@@ -110,7 +112,11 @@ def _source(path: Path):
 def sync(pg, path: Path, *, invalidated: set[str] | None = None):
     source = _source(path)
     counts = [0, 0, 0]
-    with closing(listen_store._open(path, read_only=True)) as db, pg.transaction():
+    with (
+        telemetry.queued(),
+        closing(listen_store._open(path, read_only=True)) as db,
+        pg.transaction(),
+    ):
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
         db.execute("BEGIN")
         if db.execute("pragma user_version").fetchone()[0] != 2:
@@ -120,6 +126,13 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
             CREATE TEMP TABLE incoming(uid uuid PRIMARY KEY,digest text,rid int,protocol text,reader text,version text,
                kind event_kind,event_key text,t timestamptz,hz bigint,v jsonb,f jsonb) ON COMMIT DROP;""")
         runs = {r["id"]: dict(r) for r in db.execute("select * from runs")}
+        # A changed row remains pending until the replica transaction commits.
+        produced = (
+            dict(db.execute("SELECT id,unixepoch(coalesce(ended,started)) FROM runs"))
+            if telemetry.enabled()
+            else {}
+        )
+        oldest = time.time()
         pg.execute("DELETE FROM import_run WHERE source=%s", (source,))
         with pg.cursor().copy("COPY import_run FROM STDIN") as copy:
             for i, run in runs.items():
@@ -167,6 +180,11 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
                             copy.write_row((key,))
                     changed = [item for item in chunk if past.get(item[0]) != item[1]]
                     if changed:
+                        if produced:
+                            oldest = min(
+                                oldest, min(produced.get(item[-1]) or oldest for item in changed)
+                            )
+                            telemetry.oldest(oldest)
                         with cur.copy("COPY incoming FROM STDIN") as copy:
                             for v in changed:
                                 copy.write_row(
@@ -231,6 +249,9 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
             not in (None, (VERSION,))
         ):
             rebuild(pg, replica=True)
+    if not counts[0]:
+        with activity("sync"):
+            pass
     return counts
 
 

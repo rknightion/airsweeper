@@ -10,6 +10,7 @@ from decimal import Decimal
 from itertools import batched
 from urllib.parse import urlsplit
 
+from airsweeper import telemetry
 from airsweeper.listen_search import activity
 
 
@@ -116,7 +117,7 @@ def embed(pg, settings, execute):
                     (model, dims),
                 ).fetchone()
             model_id = row[0]
-        with pg.cursor("prose", withhold=True) as cur:
+        with pg.cursor("prose", withhold=True) as cur, telemetry.queued():
             with pg.transaction():
                 cur.execute(
                     """SELECT DISTINCT d.text FROM radio.document d JOIN radio.event ev ON d.event_id=ev.id
@@ -126,7 +127,9 @@ def embed(pg, settings, execute):
                   WHERE m.name=%s AND m.dimensions=%s AND e.text_hash=d.text_hash) ORDER BY 1""",
                     (model, dims),
                 )
+            idle = True
             for group in batched(cur, 64, strict=False):
+                idle = False
                 with activity("embed") as totals:
                     totals[0] = len(group)
                     selected = []
@@ -165,6 +168,9 @@ def embed(pg, settings, execute):
                     totals[1] = saved
     finally:
         pg.execute("SELECT pg_advisory_unlock(119323302)")
+    if idle:
+        with activity("embed"):
+            pass
     cost = price * tokens / 1000000
     print(
         "distinct",
