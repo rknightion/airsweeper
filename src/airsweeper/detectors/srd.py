@@ -273,6 +273,7 @@ class _Frame:
     sequence: int | None = None
     blocks: int | None = None
     good_blocks: int | None = None
+    layout: str = ""
     wire: bytes = field(default=b"", repr=False, compare=False)
     plain: bool = False  # its start is so long that one frame is enough to be measured
 
@@ -381,7 +382,7 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     for control, at in ((0x7A, 4), (0x72, 12)):
         if good and len(body) > at and body[0] == control:
             encrypted = body[at] & 0x1F != 0
-    return _Frame("wmbus", mode, good, encrypted)
+    return _Frame("wmbus", mode, good, encrypted, layout=layout, wire=data if good else b"")
 
 
 def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
@@ -769,7 +770,15 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
         size = 1 + int(np.packbits(bits[at : at + 8])[0])
         if at + size * 8 <= bits.size and _format_b_good(_pack(bits[at : at + size * 8])):
             blocks = 1 if size <= 128 else 2
-            yield _Frame("mbus-n-b", "B", True, size=size, blocks=blocks, good_blocks=blocks)
+            yield _Frame(
+                "mbus-n-b",
+                "B",
+                True,
+                wire=_pack(bits[at : at + size * 8]),
+                size=size,
+                blocks=blocks,
+                good_blocks=blocks,
+            )
 
 
 def _reflected(data: bytes, polynomial: int) -> int:
@@ -878,7 +887,9 @@ def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
         # checked blocks. This adds 16 CRC bits for eight fewer lead bits.
         if not long_lead and good < 2:
             continue
-        yield _Frame("mbus-2400", "A", True, size=data[0], blocks=total, good_blocks=good)
+        yield _Frame(
+            "mbus-2400", "A", True, wire=data, size=data[0], blocks=total, good_blocks=good
+        )
 
 
 def _v23_track(track: Floats, rate_hz: float) -> Floats:

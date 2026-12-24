@@ -19,8 +19,8 @@ MODES = {
 }
 
 
-def frames(iq, rate, mode):
-    """Keep one result per distinct burst and checked frame across clock hypotheses."""
+def bursts(iq, rate, mode):
+    """Enumerate on-air spans without the survey sampling cap."""
     if len(iq) < rate * 0.002:
         return
     spans = (Span(0, len(iq) / rate),)
@@ -28,7 +28,7 @@ def frames(iq, rate, mode):
     x = np.asarray(iq, np.complex64)
     noise = float(np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 10))
     channel = Channel(candidate, rate, x, spans, noise)
-    narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit"}
+    narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
     pad = {"paired-fsk": 0.001, "paired-2400": 0.001, "mbus-n-b": 0.003}.get(mode)
     bursts = srd._bursts(
         channel, slow=narrow, background=bool(pad), pad_s=pad or 0.00015, maximum=None
@@ -36,6 +36,11 @@ def frames(iq, rate, mode):
     for burst in sorted(bursts, key=lambda b: b.start_s):
         if np.median(abs(burst.track)) > 0.25 * rate:
             continue
+        yield burst
+
+
+def frames(iq, rate, mode):
+    for burst in bursts(iq, rate, mode):
         seen = set()
         for spec in srd.MODES:
             if spec.type != mode or burst.track.size < 70 * rate / spec.baud:
