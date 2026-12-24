@@ -14,7 +14,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 from airsweeper.diagnostics import run_program
-from airsweeper.listen_bursts import spans
+from airsweeper.listen_bursts import bounds, spans
 from airsweeper.listen_fields import page
 from airsweeper.listen_readers import ReaderError
 
@@ -523,11 +523,28 @@ def read(iq, rate, mode):
     """Locate addresses and frame markers independently of decoder output buffering."""
     if mode not in MODES or rate <= 0:
         raise ValueError("expected paging mode and positive sample rate")
+    if len(iq) < rate // 10:
+        return [], (0, 0)
+    cuts = list(spans(iq, rate, paging=True))
+    rows, stats = _read_cuts(iq, rate, mode, cuts)
+    if mode == "flex":
+        # Restarting multimon-ng can lose sync even with the entire phase
+        # inside a cut. Retain phases from the continuous stream too. Do not
+        # duplicate a phase, split its pages or count its BCH words twice.
+        whole = bounds(iq, rate)
+        if cuts != [whole] and whole[1] - whole[0] >= rate:
+            stream, totals = _read_cuts(iq, rate, mode, [whole])
+            routes = {item["routing"] for _, _, item in rows}
+            rows.extend(row for row in stream if row[2]["routing"] not in routes)
+            rows.sort(key=lambda row: row[0])
+            stats = max(stats, totals, key=lambda pair: pair[0])
+    return rows, stats
+
+
+def _read_cuts(iq, rate, mode, cuts):
     rows = []
     good = bad = 0
-    if len(iq) < rate // 10:
-        return rows, (good, bad)
-    for a, b in spans(iq, rate, paging=True):
+    for a, b in cuts:
         if mode == "flex" and b - a < rate:
             # One FLEX phase interleaves 88 words across 1.76 seconds.
             continue

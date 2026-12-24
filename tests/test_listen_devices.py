@@ -334,6 +334,8 @@ def window_probe(mode):
         return pulses.ppm(rng, 36, 3)
     if mode == "fsk-30000":
         return pulses.fsk(rng, 25)
+    if mode == "tyre-rtl433":
+        return generated("toyota-tpms")
     if mode == "sensor-rtl433":
         return np.pad(sensors.weather(rng), 10000), sensors.RATE
     if mode == "eurochron":
@@ -344,7 +346,10 @@ def window_probe(mode):
     return generated("lora" if mode == "meshtastic" else mode)
 
 
-@pytest.mark.parametrize("mode", sorted(DEVICES))
+# The amateur modems bypass the device window loop in listen_devices.packets.
+@pytest.mark.parametrize(
+    "mode", sorted(m for m, (family, _) in DEVICES.items() if family != "amateur")
+)
 def test_packet_windows(mode):
     """Same checked identities, including repeats, after moving the file boundary."""
     import shutil
@@ -352,7 +357,13 @@ def test_packet_windows(mode):
 
     from scipy.signal import resample_poly
 
-    if mode in {"eurochron", "sensor-rtl433", "toyota-tpms", "x3d"} and not shutil.which("rtl_433"):
+    if mode in {
+        "eurochron",
+        "sensor-rtl433",
+        "toyota-tpms",
+        "tyre-rtl433",
+        "x3d",
+    } and not shutil.which("rtl_433"):
         pytest.skip("requires rtl_433")
     samples, rate = window_probe(mode)
     target = DEVICES[mode][1]

@@ -313,3 +313,37 @@ def adjacent_pages(address_errors=0, text_errors=0):
         [np.tile([1, 0], 288), bits_of(POCSAG_SYNC, 32), *slots, *[idle] * (16 - len(slots))]
     )
     return fm(_hold(4500.0 * (1 - 2.0 * bits), 1200), RATE)
+
+
+def continuous_pages(mode: str, seconds: int) -> tuple[IQ, list[float]]:
+    """One uninterrupted transmission between two seconds of receiver noise."""
+    rng = np.random.default_rng(11)
+    iq = rng.standard_normal((seconds + 2) * RATE * 2, dtype="f4").view("c8")
+    iq *= 0.025
+    carrier = iq[RATE:-RATE]
+    if mode == "pocsag":
+        frame, words = _pocsag_message(np.random.default_rng(11), 1)
+        idle = bits_of(POCSAG_IDLE, 32)
+        batch = [idle] * 16
+        batch[2 * frame : 2 * frame + len(words)] = words
+        bits = np.concatenate([bits_of(POCSAG_SYNC, 32), *batch])
+        wave = fm(_hold(4500 * (1 - 2.0 * bits), 1200), RATE)
+        preamble = fm(_hold(4500 * np.tile([1.0, -1.0], 288), 1200), RATE)
+        carrier[: preamble.size] += preamble
+        start = preamble.size
+        offset = (32 + 64 * frame) / 1200
+    else:
+        start = 0
+        offset = 48 / 1600
+    times = []
+    while start < carrier.size:
+        if mode == "flex":
+            wave = fm(_flex_frame(rng, 0x78F3, 1, len(times)), RATE)
+        end = min(start + wave.size, carrier.size)
+        carrier[start:end] += wave[: end - start]
+        if end - start == wave.size:
+            times.append(1 + start / RATE + offset)
+        start = end
+    if seconds == 60:
+        carrier *= np.linspace(1, 0.3, carrier.size, dtype="f4")
+    return iq, times

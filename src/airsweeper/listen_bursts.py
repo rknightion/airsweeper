@@ -6,10 +6,15 @@ from scipy import ndimage
 
 def spans(iq, rate, *, paging=False):
     """Return non-overlapping cuts with a fixed lead and tail in input samples."""
-    if not len(iq):
-        return
+    left, end = bounds(iq, rate)
+    if end > left:
+        for a, b in _active(iq[left:end], rate, paging):
+            yield left + a, left + b
 
-    # The caller may pad either end of a capture with digital silence.
+
+def bounds(iq, rate):
+    """Trim digital padding without removing any receiver noise."""
+
     def lead(samples):
         for i in range(0, len(samples), rate):
             mask = samples[i : i + rate] != 0
@@ -19,10 +24,8 @@ def spans(iq, rate, *, paging=False):
 
     left = lead(iq)
     if left == len(iq):
-        return
-    end = len(iq) - lead(iq[::-1])
-    for a, b in _active(iq[left:end], rate, paging):
-        yield left + a, left + b
+        return 0, 0
+    return left, len(iq) - lead(iq[::-1])
 
 
 def _active(iq, rate, paging):
@@ -41,11 +44,12 @@ def _active(iq, rate, paging):
     live = power > 0
     if not live.any():
         return
-    floor = ndimage.median_filter(np.where(live, power, np.inf), 13)
-    floor = ndimage.minimum_filter1d(floor, 16001 if paging else 2001)
+    level = ndimage.median_filter(np.where(live, power, np.inf), 13)
+    floor = ndimage.minimum_filter1d(level, 16001 if paging else 2001)
     if paging:
         power = ndimage.uniform_filter1d(power, 5)
-    active = live & ((power > (2.4 if paging else 1.65) * floor) | ~np.isfinite(floor))
+    threshold = (2.4 if paging else 1.65) * floor
+    active = live & ((power > threshold) | ~np.isfinite(floor))
     # A capture can begin and end on a carrier with no background.
     if not active.any() or (paging and active.sum() < 90):
         yield 0, len(iq)
@@ -60,11 +64,37 @@ def _active(iq, rate, paging):
         p = ndimage.uniform_filter1d(abs(iq[a:b]) ** 2, ms)
         return a + int(np.argmax(sign * (p[ms:] - p[:-ms]))) + ms // 2
 
-    indexes = np.flatnonzero(active)
     margin = 20 if paging else 2
-    for span in np.split(indexes, np.flatnonzero(np.diff(indexes) > 2 * margin + 6) + 1):
-        if len(span) < (90 if paging else 2):
-            continue
-        start = max(0, edge(span[0], 1) - margin * ms)
-        stop = min(len(iq), edge(span[-1], -1) + margin * ms)
+
+    def groups():
+        indexes = np.flatnonzero(active)
+        runs = np.split(indexes, np.flatnonzero(np.diff(indexes) > 2 * margin + 6) + 1)
+        return [run for run in runs if len(run) >= (90 if paging else 2)]
+
+    def until_quiet(gap, low):
+        quiet = (level[gap] <= low) | ~live[gap]
+        return int(quiet.argmax()) if quiet.any() else quiet.size
+
+    # Once the background leaves the minimum filter, the carrier itself
+    # becomes the floor. Hold the acquired threshold until the median level
+    # falls back to it. Look both ways in case the recording starts on air.
+    # Bound the work to two visits per gap, even on a busy channel.
+    runs = groups()
+    if not runs:
+        yield 0, len(iq)
+        return
+    for i, run in enumerate(runs):
+        low = threshold[run].min()
+        left = runs[i - 1][-1] if i else None
+        right = runs[i + 1][0] if i + 1 < len(runs) else count
+        a, b = run[0], run[-1] + 1
+        if a:
+            active[a - until_quiet(slice(a - 1, left, -1), low) : a] = True
+        active[b : b + until_quiet(slice(b, right), low)] = True
+
+    for span in groups():
+        start = max(0, edge(span[0], 1) - margin * ms) if span[0] else 0
+        stop = len(iq)
+        if span[-1] < count - 1:
+            stop = min(stop, edge(span[-1], -1) + margin * ms)
         yield start, stop

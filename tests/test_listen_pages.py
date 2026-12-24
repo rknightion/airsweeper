@@ -374,3 +374,77 @@ def test_competing_clocks_cannot_vote_by_page_count():
     assert merged[0]["certainty"] == "uncertain" and merged[0]["text"] is None
     assert merged[1:] == [repeat, later]
     assert not list(listen_paging._combine([[earlier], [dict(other, address=2)]], "pocsag"))
+
+
+@pytest.mark.parametrize("mode", ["pocsag", "flex"])
+@pytest.mark.parametrize("seconds", [20, 60, 180])
+def test_continuous_pages(mode, seconds):
+    import shutil
+
+    from airsweeper.channel import Channel
+    from airsweeper.harvest.events import PageJoin
+    from airsweeper.listen_bursts import spans
+    from airsweeper.model import Candidate, Span
+
+    rate = paging.RATE
+    iq, expected = paging.continuous_pages(mode, seconds)
+    cuts = list(spans(iq, rate, paging=True))
+    assert len(cuts) == 1
+    start, end = cuts[0]
+    assert start <= rate and end >= (seconds + 1) * rate
+    if mode == "flex" and not shutil.which("multimon-ng"):
+        pytest.skip("full FLEX read requires multimon-ng with FLEX_NEXT")
+
+    def times(rows):
+        return [at for at, check, row in rows if check and row["text"].startswith(paging.TEXT)]
+
+    assert times(listen_paging.read(iq, rate, mode)[0]) == pytest.approx(expected, abs=0.005)
+
+    # The same pages must survive the harvest's window boundaries exactly once.
+    history = PageJoin()
+    recovered = []
+    for first in range(0, seconds + 2, 10):
+        part = iq[first * rate : (first + 10) * rate]
+        intervals = (Span(first, first + len(part) / rate),)
+        candidate = Candidate(0, -9000, 9000, 0, 20, 24, 1, intervals)
+        cut = Channel(candidate, rate, part, intervals, 1e-6)
+        rows, _ = listen_paging.read(part, rate, mode)
+        recovered.extend(first + at for at in times(history.join(cut, mode, rows)))
+    assert recovered == pytest.approx(expected, abs=0.005)
+
+
+@pytest.mark.parametrize("paging_gate,seconds", [(False, 4), (True, 22)])
+def test_only_real_gap_splits_two_carriers(paging_gate, seconds):
+    from airsweeper.listen_bursts import spans
+
+    rate = 48000
+    iq = np.ones((seconds * 2 + 1) * rate, np.complex64)
+    iq[seconds * rate : (seconds + 1) * rate] *= 0.02
+    first, last = spans(iq, rate, paging=paging_gate)
+    assert first[0] == 0 and last[1] == len(iq)
+    assert seconds <= first[1] / rate < seconds + 0.05
+    assert seconds + 0.95 < last[0] / rate <= seconds + 1
+
+
+def test_flex_restart_keeps_whole_and_burst_phases(monkeypatch):
+    rate = paging.RATE
+    iq = np.full(10 * rate, 0.02, np.complex64)
+    iq[rate : 3 * rate] = 1
+
+    def external(command, **kwargs):
+        # A restart loses phase B. Only the local gain recovers C.
+        full = len(kwargs["input"]) > 8 * listen_paging.AUDIO_RATE * 2
+        phases = "AB" if full else "AC"
+        lines = []
+        for phase in phases:
+            lines.append(f"FLEX_NEXT|time|3200/4|01.001.{phase}|0001|S|ALN|flags|example")
+            lines.append(f"FLEX_NEXT|3200/4|01.001.{phase}|BCH|POS|0:88|1:0|2:0|U:0")
+        return subprocess.CompletedProcess(command, 0, "\n".join(lines).encode())
+
+    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+    rows, _ = listen_paging.read(iq, rate, "flex")
+    assert sorted(item["routing"] for _, check, item in rows if check) == [
+        "01.001.A",
+        "01.001.B",
+        "01.001.C",
+    ]
