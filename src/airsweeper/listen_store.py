@@ -657,6 +657,7 @@ POSITION_CHECKS = {
     "ysf": "YSF GPS sum",
     "m17": "LSF CRC16",
     "dstar-dprs": "DPRS CRC16",
+    "dstar-nmea": "NMEA XOR",
     "dmr-gps": "embedded link control sum",
 }
 

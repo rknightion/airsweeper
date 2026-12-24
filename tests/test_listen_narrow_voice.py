@@ -1,0 +1,61 @@
+"""Status messages and dPMR addressing through the command and private store."""
+
+import json
+import sqlite3
+from contextlib import closing
+from functools import partial
+
+import numpy as np
+import pytest
+
+from airsweeper import cli
+from airsweeper.listen import dpmr, nxdn
+from airsweeper.listen.sync import receive
+from airsweeper.synth import narrow_voice as tx
+from airsweeper.synth.scene import write_scene
+
+
+@pytest.mark.parametrize(
+    ("mode", "gen", "reader", "count"),
+    [
+        ("nxdn-data", partial(tx.nxdn, 2400), nxdn.frames, 12),
+        ("nxdn-data", partial(tx.nxdn, 4800, large=True), nxdn.frames, 6),
+        ("dpmr-data", tx.dpmr, dpmr.frames, 12),
+    ],
+)
+def test_narrow(tmp_path, mode, gen, reader, count):
+    iq = gen()
+    assert not list(reader(receive(gen(damage=True))))
+    assert not list(reader(receive(np.random.default_rng(9).permutation(iq))))
+    assert not list(reader(receive((iq * np.exp(0.5j * np.pi * np.arange(len(iq)))).astype("c8"))))
+    write_scene(tmp_path / "recordings", "demo", iq, 440000000, 48000)
+    path = tmp_path / "out" / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(path.parent),
+        "--database",
+        str(path),
+    ]
+    assert cli.main(args) == 1
+    for _ in range(2):
+        assert cli.main([*args, "--save-data"]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            rows = db.execute(
+                "select fields from messages where protocol=? and passed=1 order by utc", (mode,)
+            ).fetchall()
+            fields = [json.loads(row[0])["decoded"] for row in rows]
+            assert len(fields) == count
+            if mode == "dpmr-data":
+                assert fields[0]["destination"] == 40971 and fields[2]["source"] == 49165
+                assert all(f["slow_data"] == 7 for f in fields)
+            else:
+                assert all(
+                    f["status"] == 42 and f["source"] == 21 and f["destination"] == 23
+                    for f in fields
+                )

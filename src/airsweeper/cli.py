@@ -112,6 +112,15 @@ def _parser() -> argparse.ArgumentParser:
             "mpt",
             "telemetry-4fsk",
             *DEVICES,
+            "p25-data",
+            "smartnet",
+            "edacs",
+            "dpmr-data",
+            "fusion-data",
+            "tetra-bsch",
+            "dstar-data",
+            "m17-data",
+            "nxdn-data",
         ),
     )
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")

@@ -63,6 +63,23 @@ FIELDS = (
 MODES = {"ysf": "fusion", "p25-1": "p25", "p25-2": "p25p2", "x2-tdma": "x2"}
 
 
+DATA_MODES = (
+    *DEVICES,
+    "mpt",
+    "telemetry-4fsk",
+    "dcs",
+    "p25-data",
+    "smartnet",
+    "edacs",
+    "dpmr-data",
+    "fusion-data",
+    "tetra-bsch",
+    "dstar-data",
+    "m17-data",
+    "nxdn-data",
+)
+
+
 def _csv_text(text: str) -> str:
     return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
@@ -299,7 +316,7 @@ def decode_channel(
         mode not in analogue.PROFILES
         and mode not in DEVICES
         and mode not in FLAGS
-        and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk", "dcs")
+        and mode not in ("auto", "aprs", *DATA_MODES)
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
@@ -337,6 +354,31 @@ def decode_channel(
                         row[key] = fields[key]
                 batch.observations.append(row)
         return batch
+
+    if mode == "fusion-data":
+        from airsweeper.listen.fusion import read
+
+        return read(iq, cut, hz)
+
+    if mode == "tetra-bsch":
+        from airsweeper.listen.tetra import read
+
+        return read(iq, cut, hz)
+
+    if mode == "dstar-data":
+        from airsweeper.listen.dstar import read
+
+        return read(iq, cut, hz)
+
+    if mode == "m17-data":
+        from airsweeper.listen.m17 import read
+
+        return read(iq, cut, hz)
+
+    if mode in ("p25-data", "smartnet", "edacs", "dpmr-data", "nxdn-data"):
+        from airsweeper.listen.control import read
+
+        return read(iq, cut, hz, mode)
 
     if mode in ("mpt", "telemetry-4fsk", "dcs"):
         from airsweeper.listen_fields import narrow
@@ -597,7 +639,7 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if (mode in DEVICES or mode in ("mpt", "telemetry-4fsk", "dcs")) and not save_data:
+    if mode in DATA_MODES and not save_data:
         raise ValueError("packet mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
@@ -613,7 +655,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in DEVICES and mode not in ("aprs", "mpt", "telemetry-4fsk", "dcs"):
+        if mode not in DATA_MODES and mode != "aprs":
             for program in (
                 ("dsd-fme", "ffmpeg")
                 if decoder is None and mode not in analogue.PROFILES
