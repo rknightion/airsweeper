@@ -113,7 +113,7 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
         symbols = bank.symbols(wave)
         for hit in symbols.hits(radio.levels_of("55F7"), 0.95):
             sample = base + round(hit.at * RATE / wave.rate)
-            if not start <= sample < start + 3 * RATE or abs(bank.centre + hit.centre) > 2500:
+            if not start <= sample < start + 3 * RATE or not bank.on_channel(hit, 2500):
                 continue
             levels = symbols.read(hit, 8, 184)
             if levels is None:

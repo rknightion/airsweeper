@@ -16,7 +16,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     found = []
     for hit in hits:
         levels = symbols.read(hit, 8, 76)
-        if levels is None or abs(hit.centre + bank.centre) > 2000:
+        if levels is None or not bank.on_channel(hit, 2000):
             continue
         bits = (levels > 0).astype(np.int64)
         if not trunk._smartnet_passes(bits):

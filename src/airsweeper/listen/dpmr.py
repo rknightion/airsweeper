@@ -38,7 +38,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     symbols = bank.symbols(wave)
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
-        if abs(hit.centre + bank.centre) > 1500:
+        if not bank.on_channel(hit, 1500):
             continue
         a = symbols.read(hit, 12, 36)
         b = symbols.read(hit, 204, 36)
