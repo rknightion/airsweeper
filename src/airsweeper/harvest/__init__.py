@@ -83,6 +83,7 @@ def run(
         "radio-harvest", instance="main", source=__file__, decoders=set(registry()) | EXTRA
     )
     try:
+        telemetry.update(files_waiting=len(files))
         with (
             store.connect(
                 folder,
@@ -139,9 +140,11 @@ def run(
                     except (OSError, RecordingError, ValueError) as exc:
                         telemetry.start().finish(error=exc)
                         errors += 1
+                        telemetry.update(files_waiting=len(files) - done - errors - skipped)
                         continue
                     if not work:
                         skipped += 1
+                        telemetry.update(files_waiting=len(files) - done - errors - skipped)
                         continue
                     job = telemetry.start()
                     job.phase("queue")
