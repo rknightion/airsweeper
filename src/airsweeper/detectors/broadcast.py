@@ -30,6 +30,7 @@ RDS_SPS = 16
 CYCLES_A_BIT = 48  # the bit clock is the subcarrier divided by 48
 BLOCK = 26
 NEEDED_BLOCKS = 5
+MIN_RDS_S = NEEDED_BLOCKS * BLOCK * CYCLES_A_BIT / (3 * PILOT_HZ)
 CHECK_POLYNOMIAL = 0x5B9
 OFFSETS = (0x0FC, 0x198, 0x168, 0x1B4)  # A, B, C, D
 OFFSET_C2 = 0x350
@@ -65,7 +66,7 @@ def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
     data).
     """
     count = bits.size - BLOCK + 1
-    if count < BLOCK * NEEDED_BLOCKS:
+    if bits.size < BLOCK * NEEDED_BLOCKS:
         return 0, 0, []
     remainder = np.zeros(count, np.int64)
     data = np.zeros(count, np.int64)
@@ -75,16 +76,28 @@ def _blocks(bits: NDArray[np.uint8]) -> tuple[int, int, list[tuple[int, int]]]:
         if i < 16:
             data = data << 1 | column
     best: tuple[int, int, list[tuple[int, int]]] = (0, 0, [])
-    for phase in range(4 * BLOCK):
-        at = np.arange(phase, count, BLOCK)
-        place = np.arange(at.size) % 4
+    # A valid offset word fixes the bit phase of A modulo a whole group.
+    # Test only phases that have at least one matching word.
+    phases = set()
+    for index, offset in enumerate((*OFFSETS, OFFSET_C2)):
+        place_in_group = 2 if offset == OFFSET_C2 else index
+        hits = np.flatnonzero(remainder == offset)
+        phases.update(((hits - place_in_group * BLOCK) % (4 * BLOCK)).tolist())
+    for phase in sorted(phases):
+        # Phase is the first A block. A short cut may begin with B, C or D
+        # of the preceding group. Keep those complete blocks in the run.
+        prior, start = divmod(phase, BLOCK)
+        at = np.arange(start, count, BLOCK)
+        place = (np.arange(at.size) - prior) % 4
         good = remainder[at] == np.array(OFFSETS)[place]
         good |= (place == 2) & (remainder[at] == OFFSET_C2)
-        if good.sum() <= best[1]:
+        if good.sum() <= best[0]:
             continue
         edges = np.flatnonzero(np.diff(np.concatenate([[0], good.view(np.int8), [0]])))
         longest = int((edges[1::2] - edges[::2]).max())
-        found = [(int(k), int(data[at[k]])) for k in np.flatnonzero(good)]
+        if (longest, int(good.sum())) <= best[:2]:
+            continue
+        found = [(int(k) - prior, int(data[at[k]])) for k in np.flatnonzero(good)]
         best = (longest, int(good.sum()), found)
     return best
 
@@ -140,7 +153,7 @@ def _rds_bits(
 
 class BroadcastFm:
     name = "broadcast-fm"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("wfm", "rds")
     needs: tuple[str, ...] = ()
@@ -151,12 +164,12 @@ class BroadcastFm:
     }
 
     def wants(self, candidate: Candidate) -> bool:
-        return 55_000 <= candidate.width_hz <= 400_000 and candidate.longest_s >= 0.2
+        return 55_000 <= candidate.width_hz <= 400_000 and candidate.longest_s >= MIN_RDS_S
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         rate = subject.rate_hz
         iq = _start(subject, QUICK_S)
-        if rate < 120_000 or iq.size < 0.2 * rate:
+        if rate < 120_000 or iq.size < MIN_RDS_S * rate:
             return
         multiplex = _frequency(iq, rate)
         multiplex -= np.median(multiplex)
@@ -169,6 +182,11 @@ class BroadcastFm:
         pilot = float(np.sqrt(2 * height))
         deviation = float(np.percentile(np.abs(multiplex), 99)) / 1000
         stereo = margin >= PILOT_DB and PILOT_DEVIATION_HZ[0] <= pilot <= PILOT_DEVIATION_HZ[1]
+        if iq.size < 0.2 * rate:
+            # A short pilot alone can leak in from a neighbouring programme.
+            if stereo:
+                yield from self._rds(subject, stereo)
+            return
         if stereo:
             yield Evidence(
                 "wfm",
