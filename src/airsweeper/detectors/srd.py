@@ -284,6 +284,7 @@ MODES = (
     _Mode("V.23", "v23-kermit", 1200, 0.01, (3_000, 20_000)),
     _Mode("RAMSES", "ramses2", 38_400, 0.01, (65_000, 270_000)),
     _Mode("Toyota", "toyota-tpms", 19_230, 0.01, (45_000, 180_000)),
+    _Mode("Toyota", "toyota-tpms", 20_000, 0.01, (45_000, 180_000)),
     _Mode("Si443x", "si443x", 9600, 0.01, (55_000, 170_000)),
     _Mode("Si443x", "si443x", 4800, 0.01, (55_000, 170_000)),
     _Mode("Telemetry", "telemetry-crc8", 2420.25, 0.01, (45_000, 140_000)),
@@ -457,8 +458,12 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
             )
 
 
-def _toyota(bits: Bits) -> Iterator[_Frame]:
+def _toyota(bits: Bits, baud: float) -> Iterator[_Frame]:
     for at in _find(bits, _bits("101010011110"), 0):
+        # The 20 kchip/s layout shares the last chip of sync with the
+        # first Manchester pair. Check all 72 bit boundaries in either case.
+        if baud == 20_000:
+            at -= 1
         if at + 144 > bits.size:
             continue
         first, second = bits[at : at + 144 : 2], bits[at + 1 : at + 144 : 2]
@@ -621,8 +626,9 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
 
 def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, _bits(f"{0xF68D:016b}"), 1):
-        if at < 40 or (np.diff(bits[at - 40 : at - 16]) == 0).any():
+        if at < 32 or (np.diff(bits[at - 32 : at - 16]) == 0).any():
             continue
+        long_lead = at >= 40 and (np.diff(bits[at - 40 : at - 16]) != 0).all()
         data = _pack(bits[at : at + 8 * 300])
         if len(data) < 12 or data[0] < 9 or not _mbus_good(data[:12]):
             continue
@@ -633,6 +639,10 @@ def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
             total += 1
             if len(block) == size and _mbus_good(block):
                 good += 1
+        # With only 16 alternating symbols require two independently
+        # checked blocks. This adds 16 CRC bits for eight fewer lead bits.
+        if not long_lead and good < 2:
+            continue
         yield _Frame("mbus-2400", "A", True, size=data[0], blocks=total, good_blocks=good)
 
 
@@ -675,7 +685,7 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
         elif mode.name == "RAMSES":
             yield from _ramses(bits)
         elif mode.name == "Toyota":
-            yield from _toyota(bits)
+            yield from _toyota(bits, mode.baud)
         elif mode.name == "Si443x":
             yield from _si443x(bits, mode.baud)
         elif mode.name == "Telemetry":
@@ -967,7 +977,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 6
+    version = 7
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1116,7 +1126,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 6
+    version = 7
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()
