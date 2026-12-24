@@ -132,6 +132,9 @@ def plates(
                     ("snr", " dB"),
                     ("burst_ms", " ms"),
                     ("source", ""),
+                    ("rate", " samples/s"),
+                    ("seconds", " s"),
+                    ("demod", ""),
                 )
                 if info.get(k) is not None
             )
@@ -159,6 +162,8 @@ def plates(
                 label = {"long": "Whole channel", "burst": "Burst detail", "eye": "Eye diagram"}[
                     role
                 ]
+                if info.get("rate") and role != "eye":
+                    label += f" · time runs left to right, frequency rises upwards over {float(info['rate']) / 1000:g} kHz"
                 parts.append(
                     f'<figure><a href="../{path}"><img loading="lazy" src="../{path}" alt="{label}"></a><figcaption>{label}</figcaption></figure>'
                 )
@@ -208,10 +213,13 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             "SELECT * FROM sightings WHERE slug=? ORDER BY certainty DESC,quality DESC LIMIT 1",
             (slug,),
         ).fetchone()
+        if best is None:
+            put(site / path, page("Outside this collection", "This format is excluded.", "../"))
+            continue
         certainty = LEVELS[best["certainty"]]
         band = row["band"]
         bands.add(band)
-        where = f"{low / 1e6:g}" if low == high else f"{low / 1e6:.6f} to {high / 1e6:.6f}"
+        where = f"{low / 1e6:.6f}" if low == high else f"{low / 1e6:.6f} to {high / 1e6:.6f}"
         summary = f"{esc(band)} · {where} MHz · {certainty} · heard {count:,} times"
         methods = [
             f"{source} · {LEVELS[level]} · {method}"
@@ -221,6 +229,29 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             )
         ]
         facts = json.loads(best["measurements"])
+        if best["source"] != "Imported":
+            facts["Frequencies (MHz)"] = ", ".join(
+                f"{hz / 1e6:.6f} ({n})"
+                for hz, n in db.execute(
+                    "SELECT hz,sum(count) AS n FROM sightings WHERE slug=? GROUP BY hz ORDER BY n DESC LIMIT 30",
+                    (slug,),
+                )
+            )
+        hours = list(
+            db.execute(
+                """SELECT substr(first,12,2),sum(count) FROM sightings
+            WHERE slug=? AND source!='Imported' GROUP BY substr(first,12,2) ORDER BY 1""",
+                (slug,),
+            )
+        )
+        activity = ""
+        if hours:
+            peak = max(n for _, n in hours)
+            bars = "".join(
+                f'<div>{esc(hour)}:00 <meter value="{n}" max="{peak}"></meter> {n:,}</div>'
+                for hour, n in hours
+            )
+            activity = f"<details><summary>Times heard by hour (UTC, individual sightings)</summary>{bars}</details>"
         details = "".join(
             f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>"
             for k, v in facts.items()
@@ -229,7 +260,7 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
         pictures, examples = plates(db, site, slug, used)
         body = f"""<p>{summary}</p><p>{esc(first)} to {esc(last)}</p><p>Entry <code>{slug}</code></p>
 <blockquote>{esc(row["note"])}</blockquote><h2>Identification</h2><p>{"<br>".join(map(esc, methods))}</p>
-<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
+{activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
         put(site / path, page(name, body, "../"))
         thumb = next((x["thumb"] for x in examples if x.get("thumb")), None)
         image = f'<img loading="lazy" alt="" src="{thumb}">' if thumb else ""

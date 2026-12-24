@@ -1,0 +1,344 @@
+"""Read observations, sensitive scan exports and private listen events without message contents."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from airsweeper import taxonomy
+from airsweeper.model import FOUND_BY, NAMED_BY
+from airsweeper.sigmf import RecordingError, meta_path
+from airsweeper.web.collection import LEVELS, LIMIT, example, identifier, policy, resolve
+from airsweeper.web.plates import render
+
+
+@dataclass
+class Find:
+    key: str
+    kind: str
+    hz: int
+    start: str
+    width: int
+    level: int
+    quality: float
+    source: str
+    method: str
+    facts: dict[str, Any]
+    recording: Path | None
+    offset: float = 0
+    count: int = 1
+    encrypted: bool = False
+    audio: Path | None = None
+    call: bool = False
+
+
+def timestamp(value: str, offset: float = 0) -> str:
+    when = datetime.fromisoformat(value)
+    if not when.tzinfo:
+        when = when.replace(tzinfo=UTC)
+    return (when.astimezone(UTC) + timedelta(seconds=offset)).isoformat(timespec="microseconds")
+
+
+def survey(path: Path) -> Iterator[Find]:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        for r in db.execute("""SELECT o.*,r.start,r.name FROM observation o JOIN recording r ON r.id=o.recording
+            ORDER BY o.snr_db DESC"""):
+            spans = json.loads(r["spans"])
+            offset = spans[0][0] if spans else 0
+            facts = json.loads(r["measurements"] or "{}")
+            facts.update(duty=r["duty"], bursts=r["bursts"], snr_db=r["snr_db"])
+            method = NAMED_BY.get(r["basis"]) or FOUND_BY.get(r["found"], "Energy above noise")
+            yield Find(
+                identifier(
+                    "observation", r["name"], r["centre_hz"], offset, r["low_hz"], r["high_hz"]
+                ),
+                r["type"] or "unidentified",
+                r["centre_hz"],
+                timestamp(r["start"], offset),
+                r["high_hz"] - r["low_hz"],
+                r["certainty"],
+                r["snr_db"],
+                "Sensitive scan" if r["found"] in ("scan", "fold") else "Survey",
+                method,
+                facts,
+                meta_path(path.parent / "recordings", r["name"]),
+                offset,
+            )
+
+
+def metadata(root: Path, name: str | None) -> Path | None:
+    if not name:
+        return None
+    return root / (
+        name.removesuffix(".zst").removesuffix(".sigmf-data").removesuffix(".sigmf-meta")
+        + ".sigmf-meta"
+    )
+
+
+def sensitive(folder: Path) -> Iterator[Find]:
+    for path in sorted(folder.glob("*.json")):
+        scan = json.loads(path.read_text())
+        if scan.get("stage") in ("term", "amp"):
+            continue
+        for item in scan.get("finds", []):
+            if "f" not in item:
+                continue
+            shape = item.get("shape") or {}
+            clip = metadata(folder, item.get("clip"))
+            use_clip = bool(clip and clip.is_file())
+            hz = round(item["f"] * 1e6)
+            width = round((shape.get("obw_khz") or item.get("width_khz") or 0) * 1000)
+            level = item.get("certainty")
+            offset = item.get("offset_s") or 0
+            yield Find(
+                identifier(
+                    "weak", scan["start"], scan.get("recording"), hz, offset, item.get("radio")
+                ),
+                item.get("type") or "unidentified",
+                hz,
+                timestamp(scan["start"], offset),
+                width,
+                LEVELS.index(level) if level in LEVELS else 0,
+                item.get("best_db") or item.get("level_db") or 0,
+                "Sensitive scan",
+                item.get("method") or "Measured shape",
+                {
+                    "burst_s": (item.get("burst_ms") or 0) / 1000,
+                    "repeat_s": item.get("period_s"),
+                    "symbol_rate": item.get("baud"),
+                },
+                clip if use_clip else metadata(folder, scan.get("recording")),
+                0 if use_clip else offset,
+                item.get("count") or 1,
+                bool(item.get("encrypted")),
+            )
+
+
+def listen(path: Path, audio: Path | None) -> Iterator[Find]:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        location = "r.path"
+        join = ""
+        if "recording_identity" in tables:
+            location = "coalesce(i.location,r.path)"
+            join = "LEFT JOIN recording_identity i ON i.recording=r.id"
+        for table, columns in (
+            ("calls", "encrypted,mp3,status,t.seconds"),
+            ("messages", "encrypted,passed,check_kind,snr"),
+            ("observations", "width_hz,level_db,duration_s,symbol_rate,modulation,deviation_hz"),
+        ):
+            if table not in tables:
+                continue
+            offset = (
+                "t.sample_offset"
+                if db.execute("SELECT user_version FROM pragma_user_version").fetchone()[0] >= 2
+                else "NULL"
+            )
+            for row in db.execute(f"""SELECT t.event_key,t.utc,t.frequency_hz,t.protocol,{columns},
+              {offset} AS sample,r.rate,r.start,{location} AS file FROM {table} t
+              JOIN recordings r ON t.recording=r.id {join}"""):
+                r = dict(row)
+                if r.get("status") == "failed":
+                    continue
+                encrypted = bool(r.get("encrypted"))
+                call = table == "calls"
+                checked = r.get("passed") == 1 and bool(r.get("check_kind"))
+                sound = None
+                if r.get("mp3") and not encrypted:
+                    file = Path(r["mp3"])
+                    sound = audio / file.name if audio else path.parent / file
+                facts = {
+                    k: r[k]
+                    for k in (
+                        "seconds",
+                        "duration_s",
+                        "symbol_rate",
+                        "modulation",
+                        "deviation_hz",
+                        "snr",
+                        "level_db",
+                    )
+                    if r.get(k) is not None
+                }
+                facts["encrypted"] = encrypted
+                seconds = (
+                    r["sample"] / r["rate"]
+                    if r["sample"] is not None and r["rate"]
+                    else (
+                        datetime.fromisoformat(timestamp(r["utc"]))
+                        - datetime.fromisoformat(timestamp(r["start"]))
+                    ).total_seconds()
+                    if r["start"]
+                    else 0
+                )
+                yield Find(
+                    identifier(table, r["event_key"]),
+                    r["protocol"],
+                    r["frequency_hz"],
+                    timestamp(r["utc"]),
+                    round(r.get("width_hz") or 0),
+                    3 if checked else 2,
+                    r.get("snr") or r.get("level_db") or r.get("seconds") or 0,
+                    "Listen " + table,
+                    r["check_kind"] if checked else "Call" if call else "Signal measurement",
+                    facts,
+                    metadata(path.parent, r["file"]),
+                    max(0, seconds),
+                    encrypted=encrypted,
+                    audio=sound,
+                    call=call,
+                )
+
+
+def add(db: sqlite3.Connection, f: Find) -> None:
+    kind = f.kind.casefold().strip().replace("_", "-")
+    types = taxonomy.load()
+    known = types.get(kind)
+    name = known.label if known else f.kind
+    rule = policy(kind + " " + name)
+    if rule == "omit":
+        # Reanalysis may identify a previously unknown event as excluded.
+        old = db.execute("SELECT slug FROM sightings WHERE id=?", (f.key,)).fetchone()
+        if old:
+            db.execute("DELETE FROM examples WHERE id=?", (f.key,))
+            db.execute("DELETE FROM sightings WHERE id=?", (f.key,))
+        return
+    if known and types.is_a(kind, "mobile-network"):
+        rule = "metadata"
+    band = next(
+        (
+            label
+            for edge, label in ((3e6, "LF / MF"), (30e6, "HF"), (300e6, "VHF"), (3e9, "UHF"))
+            if f.hz < edge
+        ),
+        "Microwave",
+    )
+    shape = None
+    if kind in ("unknown", "unidentified", ""):
+        shape = (
+            round(math.log2(max(1, f.width))),
+            round(math.log2(max(0.001, f.facts.get("burst_s") or 0))),
+        )
+        name = f"Unidentified · {2 ** shape[0]} Hz · {2 ** shape[1] * 1000:g} ms"
+        f.level = 0
+    slug = identifier(kind, band, shape)
+    # A reanalysis can give an old observation a new label. Keep the identity
+    # and the link, and let a stronger identification improve its description.
+    f.facts["width_hz"] = f.width or None
+    previous = db.execute("SELECT slug,certainty FROM sightings WHERE id=?", (f.key,)).fetchone()
+    if previous:
+        slug = previous["slug"]
+        if previous["certainty"] <= f.level:
+            db.execute(
+                "UPDATE sightings SET certainty=?,method=?,measurements=?,count=max(count,?) WHERE id=?",
+                (f.level, f.method, json.dumps(f.facts), f.count, f.key),
+            )
+    db.execute(
+        "INSERT OR IGNORE INTO entries(slug,name,category,band) VALUES(?,?,?,?)",
+        (slug, name, known.kind if known else "signal", band),
+    )
+    slug = resolve(db, slug)
+    db.execute(
+        "INSERT OR IGNORE INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            f.key,
+            slug,
+            f.start,
+            f.start,
+            f.count,
+            f.hz,
+            f.level,
+            f.quality,
+            f.source,
+            f.method,
+            json.dumps(f.facts),
+        ),
+    )
+    if f.encrypted:
+        db.execute("DELETE FROM media WHERE example=? AND role='audio'", (f.key,))
+    if rule == "metadata":
+        db.execute("DELETE FROM examples WHERE id=?", (f.key,))
+        return
+    available = f.audio and not f.encrypted and f.audio.suffix == ".mp3" and f.audio.is_file()
+    if db.execute("SELECT 1 FROM examples WHERE id=?", (f.key,)).fetchone():
+        # Harvest can finish writing audio after the first observation.
+        if (
+            available
+            and f.audio
+            and not db.execute(
+                "SELECT 1 FROM media WHERE example=? AND role='audio'", (f.key,)
+            ).fetchone()
+        ):
+            data = f.audio.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            db.execute(
+                "INSERT INTO media VALUES(?, 'audio', '.mp3', ?, ?)",
+                (f.key, digest, data),
+            )
+        return
+    threshold = db.execute(
+        "SELECT quality FROM examples WHERE slug=? AND pinned=0 ORDER BY quality DESC LIMIT 1 OFFSET ?",
+        (slug, LIMIT - 1),
+    ).fetchone()
+    if threshold and threshold[0] >= f.quality:
+        return
+    details = {
+        "f": f.hz / 1e6,
+        "start": f.start,
+        "source": f.source,
+        "snr": f.facts.get("snr_db", f.facts.get("snr")),
+    }
+    media = {}
+    if f.recording and f.recording.is_file():
+        try:
+            media = render(
+                f.recording,
+                f.hz,
+                f.width or 12500,
+                f.offset,
+                details,
+                sound=not f.encrypted
+                and (not f.call or kind in ("am", "fm", "nfm", "nfm-voice", "am-voice")),
+                am=kind.startswith("am-") or kind == "am",
+                baud=f.facts.get("symbol_rate") or 0,
+            )
+        except RecordingError, FileNotFoundError:
+            # A retained metadata file can outlive the original samples.
+            if any(
+                f.recording.with_suffix(ext).exists() for ext in (".sigmf-data", ".sigmf-data.zst")
+            ):
+                raise
+    if available and f.audio:
+        media["audio"] = (".mp3", f.audio.read_bytes())
+    if media:
+        example(db, slug, f.key, f.quality, details, media)
+
+
+def collect(
+    db: sqlite3.Connection,
+    survey_db: Path | None,
+    weak: Path | None,
+    store: Path | None,
+    audio: Path | None,
+) -> None:
+    if survey_db:
+        for item in survey(survey_db):
+            add(db, item)
+    if weak:
+        if not weak.is_dir():
+            raise NotADirectoryError(weak)
+        for item in sensitive(weak):
+            add(db, item)
+    if store:
+        for item in listen(store, audio):
+            add(db, item)

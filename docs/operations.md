@@ -423,3 +423,31 @@ Imported examples start pinned. Excluded formats leave an explanation at the old
 Use `restore BACKUP_FOLDER` with a configuration pointing at a new, absent collection folder.
 Restore checks the SHA-256 digest before copying. Use only your own trusted backups.
 Keep the database even if you discard the generated site. Run `build` to recreate the pages.
+
+### Add new finds
+
+After each sweep or harvest, run the build again with any combination of trusted local inputs.
+
+```sh
+python -m airsweeper.web.collection build --survey catalogue.db --sensitive weak --listen calls/listen.db
+```
+
+The survey includes weak burst and periodic searches. The optional sensitive scan directory holds JSON files with
+a UTC `start`, an optional SigMF `recording` and a `finds` array. Each find gives `f` in MHz and can give
+`type`, `certainty`, `method`, `count`, `best_db`, `width_khz`, `burst_ms`, `offset_s` and a SigMF `clip`.
+Only use inputs you trust. They can point to local files. Use `--audio DIRECTORY` for relocated call MP3s.
+
+An entry groups a type in a broad frequency band. Unidentified signals use width and burst length.
+A sighting counts once per source event, even after another build. A survey observation and a decoded
+packet can describe the same transmission. The total counts observations across sources.
+Legacy snapshots have their own identifiers. Merge matching entries by hand when the old names differ.
+
+Three automatic examples compete by signal strength, or duration for calls without a level.
+Pins are extra. New channel cuts cover up to two seconds and 192,000 complex samples.
+A full cut takes at most 768 kB before plots, burst detail and sound. Imported files and call MP3s retain
+their original size. Allow space for both the collection and the offline site.
+
+The plots show time from left to right. Download both SigMF files with matching names to open a cut.
+AM and FM previews show what demodulation sounds like. Digital calls use available decoded audio.
+The collection skips ACARS, VDL2, ADS-B, Mode S and AIS. Broadcast FM, DAB and mobile networks
+keep metadata only. Encrypted calls have no sound. The rules depend on the identification supplied by the source.

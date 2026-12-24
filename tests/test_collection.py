@@ -87,3 +87,19 @@ def test_static_import_and_edit(tmp_path: Path):
     assert items["old"]["count"] == 5
     (sample,) = items["old"]["examples"]
     assert sample["pinned"] and (site / sample["iqmeta"]).read_bytes() == b"fixture"
+
+
+@pytest.mark.parametrize("name", ["ACARS", "VDL2", "VDL Mode 2", "ADS-B", "adsb", "Mode S", "AIS"])
+def test_exclusions(name: str):
+    from airsweeper.web.collection import policy
+
+    assert policy(name) == "omit"
+
+
+@pytest.mark.parametrize(
+    "name", ["FM broadcast", "Broadcast FM", "DAB+", "GSM", "5G", "LTE", "mobile-network", "NR"]
+)
+def test_metadata(name: str):
+    from airsweeper.web.collection import policy
+
+    assert policy(name) == "metadata"

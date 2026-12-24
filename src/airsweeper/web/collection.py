@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS sightings(
 CREATE INDEX IF NOT EXISTS by_type ON sightings(slug,quality DESC);
 CREATE TABLE IF NOT EXISTS examples(
  id TEXT PRIMARY KEY, slug TEXT, quality REAL, pinned INTEGER, details TEXT);
+CREATE INDEX IF NOT EXISTS ranked ON examples(slug,pinned,quality DESC);
 CREATE TABLE IF NOT EXISTS media(
  example TEXT REFERENCES examples(id) ON DELETE CASCADE, role TEXT, extension TEXT,
  digest TEXT, data BLOB, PRIMARY KEY(example,role));
@@ -160,7 +161,9 @@ def main(argv: list[str] | None = None) -> None:
         sub.add_argument("value")
     for action in ("export", "restore", "legacy"):
         commands.add_parser(action).add_argument("folder", type=Path)
-    commands.add_parser("build")
+    build = commands.add_parser("build")
+    for key in ("survey", "sensitive", "listen", "audio"):
+        build.add_argument("--" + key, type=Path)
     args = parser.parse_args(argv)
     setting = load(args.config).storage.collection
     if not setting:
@@ -178,7 +181,12 @@ def main(argv: list[str] | None = None) -> None:
                 from airsweeper.web.gallery import migrate
 
                 migrate(db, args.folder)
-            elif args.action not in ("build", "restore"):
+            elif args.action == "build":
+                if args.survey or args.sensitive or args.listen:
+                    from airsweeper.web.finds import collect
+
+                    collect(db, args.survey, args.sensitive, args.listen, args.audio)
+            elif args.action != "restore":
                 edit(db, args.action, args.entry, args.value)
         from airsweeper.web.gallery import publish
 
