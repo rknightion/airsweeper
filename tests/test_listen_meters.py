@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from airsweeper import listen_meters
-from airsweeper.synth import srd, telemetry
+from airsweeper import listen_devices, listen_fields, listen_meters
+from airsweeper.synth import scene, srd, telemetry
 
 
 @pytest.mark.parametrize("mode", listen_meters.MODES)
@@ -27,6 +27,28 @@ def test_meters(mode):
     assert run(x + noise)
     assert not run(noise)
     assert not run(x * np.exp(2j * np.pi * 0.45 * np.arange(len(x))) + noise)
+
+
+@pytest.mark.parametrize("rate", [48000, 50000])
+def test_wize_adjacent_carrier(rate):
+    rng = np.random.default_rng(41)
+    iq = scene.mix([], 0, rate, 4, rng)
+    good = scene.resample(telemetry.wize(rng), 48000, rate)
+    bad = scene.resample(telemetry.wize(rng, fault="crc"), 48000, rate)
+    # Repeat the first packet across a window boundary. A preceding 50 ms
+    # carrier on a neighbouring channel makes the wide envelope too long.
+    for start, frame in [(0.2, good), (1.8, good), (3.1, bad)]:
+        i = round(start * rate)
+        iq[i : i + len(frame)] += frame
+        if start > 1:
+            n = rate // 20
+            iq[i - n : i] += np.exp(2j * np.pi * 9000 * np.arange(n) / rate)
+
+    for reader in (listen_fields, listen_devices):
+        rows = list(reader.packets(iq, rate, "wize-ld1200"))
+        assert [row[0] for row in rows] == pytest.approx([0.2, 1.8], abs=0.002)
+        assert all(row[1] == "LDPC and CRC-8" for row in rows)
+        assert rows[0][2]["frame_hex"] == rows[1][2]["frame_hex"]
 
 
 @pytest.mark.parametrize("layout", ["A", "B"])

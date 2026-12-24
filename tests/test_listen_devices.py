@@ -268,3 +268,35 @@ def test_external_retry(tmp_path, monkeypatch, mode, timeout):
     before = len(attempts)
     assert before >= 3
     assert cli.main(args) == 0 and len(attempts) == before
+
+
+@pytest.mark.parametrize("shift", [0, 1, 7])
+def test_wmbus_clock_after_channel_bank(tmp_path, shift):
+    from airsweeper.listen import bank, recordings
+    from airsweeper.listen_devices import packets
+    from airsweeper.storage import Folder
+
+    iq, rate = generated("wmbus")
+    folder = Folder(tmp_path)
+    hz = 440000000
+    write_scene(folder.recordings, "test", np.pad(iq, (shift, 0)), hz, rate)
+    [(cut, channels)] = recordings.find(folder, [], [hz], None, None)
+    x = np.concatenate([part[0] for part in bank.channels(cut, channels, 1, 500000)])
+    rows = list(packets(x, 500000, "wmbus"))
+    assert [r[0] for r in rows] == pytest.approx([0.05, 0.3957, 0.7178], abs=0.001)
+    assert all(check == "EN 13757 CRC-16" and data["complete"] for _, check, data, *_ in rows)
+
+
+@pytest.mark.parametrize("variant", ["T", "C", "S"])
+@pytest.mark.parametrize("clock", [495000, 500000, 505000])
+def test_wmbus_repeats_with_clock_error(variant, clock):
+    from airsweeper.listen_devices import packets
+    from airsweeper.synth.scene import resample
+
+    baud, sps = (32768, 24) if variant == "S" else (100000, 8)
+    frame = srd.mbus_burst(np.random.default_rng(7), (variant,), sps, baud)
+    iq = resample(frame, baud * sps, clock)
+    rows = list(packets(np.pad(np.tile(iq, 2), 3000), 500000, "wmbus"))
+    first, second = rows
+    assert second[0] - first[0] == pytest.approx(len(iq) / 500000, abs=2 / baud)
+    assert all(row[2]["variant"] == variant and row[2]["complete"] for row in rows)
