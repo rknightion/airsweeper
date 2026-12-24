@@ -7,6 +7,7 @@ _PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504")
 _FAMILIES = {
     "listen_pulses": _PULSES,
     "listen_paging": ("pocsag", "flex"),
+    "listen_lj1200": ("lj1200",),
     "listen_paging_batch": ("pocsag-512-batch",),
     "listen_packet": ("ax25",),
     "listen_packet_fec": ("il2p", "fx25"),
@@ -44,6 +45,7 @@ NARROW_MODES = tuple(
     if mode
     in {
         "pocsag",
+        "lj1200",
         "flex",
         "pocsag-512-batch",
         "ax25",
