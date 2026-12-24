@@ -8,6 +8,7 @@ acarsdec and dumpvdl2.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -18,6 +19,7 @@ from numpy.typing import NDArray
 from scipy import fft, ndimage, signal
 
 from airsweeper.channel import Channel
+from airsweeper.detectors.amateur import MORSE
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.detectors.reed_solomon import ReedSolomon
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, Span, score_count, score_db
@@ -429,6 +431,82 @@ def _around(
     return float(np.sqrt(np.mean(chosen**2))) if chosen.size else 0.0
 
 
+_LETTERS = {key for key, letter in MORSE.items() if letter.isalpha()}
+
+
+def _groups(level: NDArray[np.floating]) -> Iterator[tuple[float, tuple[str, ...]]]:
+    # 100 samples/s. Bridge brief dropouts, preserving the gaps between dots.
+    mask = level > 0.45 * np.percentile(level, 98)
+    mask = ndimage.binary_closing(ndimage.binary_opening(mask, iterations=3), iterations=3)
+    runs = np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+    for group in np.split(runs, np.flatnonzero(runs[1:, 0] - runs[:-1, 1] > 95) + 1):
+        if len(group) < 2 or group[0, 0] < 6 or group[-1, 1] > len(mask) - 6:
+            continue
+        starts, ends = group.T
+        marks, gaps = ends - starts, starts[1:] - ends[:-1]
+        if max(marks) > 51 or max(gaps) > 67:
+            continue
+        letters = np.split(marks, np.flatnonzero(gaps > 23) + 1)
+        if len(letters) not in (2, 3, 4):
+            continue
+        code = tuple("".join("-" if m > 22 else "." for m in c) for c in letters)
+        if all(c in _LETTERS for c in code):
+            yield starts[0] / 100, code
+
+
+def ident_length(envelope: NDArray[np.floating], rate: int) -> int | None:
+    """Compare complete keyed groups in memory. Return only the number of letters.
+
+    AM detection combines the sidebands. Downconvert the identification tone, then
+    estimate its residual frequency before measuring dots and dashes at 100 Hz.
+    """
+    if len(envelope) < 12 * rate:
+        return None
+    audio = envelope[: 60 * rate]
+    if rate % 100 == 0:
+        # Project each 10 ms row onto one oscillator. The phase at the
+        # next row advances by a fifth of a cycle at 1,020 Hz.
+        size = rate // 100
+        rows = audio[: audio.size // size * size].reshape(-1, size)
+        weights = np.hanning(size)
+        osc = np.exp((-2j * np.pi * 1020 / rate) * np.arange(size))
+        kernel = (osc * weights / weights.sum()).astype(np.complex64)
+        ident = (rows @ kernel.real + 1j * (rows @ kernel.imag)) * np.exp(
+            -2j * np.pi * 0.2 * np.arange(len(rows))
+        )
+    else:
+        shifted = (audio - audio.mean()) * np.exp(
+            (-2j * np.pi * 1020 / rate) * np.arange(audio.size)
+        )
+        ident = signal.resample_poly(shifted, *_ratio(100, rate))
+    ident = ndimage.uniform_filter1d(ident, 7)
+    return _repeat(ident, float(audio.mean()))
+
+
+def _repeat(ident: NDArray, reference: float) -> int | None:
+    n = 4 * len(ident)
+    spectrum = np.fft.fft(ident, n)
+    peak = int(abs(spectrum).argmax())
+    if min(peak, n - peak) * 100 / n > 10 or abs(spectrum[peak]) < 0.001 * n * reference:
+        return None
+    phase = 2 * np.pi * peak * np.arange(len(ident)) / n + np.angle(spectrum[peak])
+    level = (ident * np.exp(-1j * phase)).real
+    ac = signal.correlate(level - level.mean(), level - level.mean())[len(level) - 1 :]
+    lag = 400 + int(np.argmax(ac[400:2500]))
+    if ac[0] <= 0 or ac[lag] < 0.20 * ac[0]:
+        return None
+    groups = list(_groups(level))
+    if len(groups) < 2:
+        return None
+    code, count = Counter(code for _, code in groups).most_common(1)[0]
+    if 2 * count <= len(groups):
+        return None
+    times = [t for t, other in groups if code == other]
+    if any(abs(dt * 100 - round(dt * 100 / lag) * lag) > 18 for dt in np.diff(times)):
+        return None
+    return len(code)
+
+
 VOR_REACH_HZ = 11_500  # the 9,960 Hz subcarrier and its swing
 
 
@@ -440,11 +518,12 @@ class Vor:
     """
 
     name = "vor"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
     types = ("vor",)
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
+        "ident_letters": Fact(unit="letters", low=2, high=4),
         "depth_30": Fact(unit="%", low=0, high=100),
         "depth_9960": Fact(unit="%", low=0, high=100),
         "swing": Fact(unit="Hz", low=0, high=1000),
@@ -470,10 +549,30 @@ class Vor:
             iq = subject.tune(carrier, 60_000, 0.0, seconds, self.RATE)
             found = self._measure(iq)
             if found is not None:
+                if subject.survey.seconds >= 12:
+                    # Each tune reads wideband samples, so bound its working set.
+                    envelopes = [
+                        np.abs(subject.tune(carrier, 60000, t, 1, self.RATE))
+                        for t in range(min(60, int(subject.survey.seconds)))
+                    ]
+                    letters = ident_length(np.concatenate(envelopes), self.RATE)
+                    if letters is not None:
+                        found[1]["ident_letters"] = letters
                 reach = (round(carrier) - VOR_REACH_HZ, round(carrier) + VOR_REACH_HZ)
                 yield Evidence(
                     "vor", Certainty.MEASURED, found[0], found[1], candidate, covers=reach
                 )
+
+    def channel_ident_length(self, iq: Complex, rate: int) -> int | None:
+        """Check a pre-cut VOR channel without resampling the full identification."""
+        if rate < 24000 or len(iq) < 12 * rate:
+            return None
+        head = iq[: 2 * rate]
+        if rate != self.RATE:
+            head = signal.resample_poly(head, *_ratio(self.RATE, rate))
+        if self._measure(head) is None:
+            return None
+        return ident_length(np.abs(iq[: 60 * rate]), rate)
 
     def _carrier(self, survey: Survey, candidate: Candidate) -> float | None:
         """The carrier of a candidate, if the survey shows something 9,960 Hz to one side of it."""
@@ -518,16 +617,51 @@ class Vor:
         return score, facts
 
 
+def _localiser(iq: Complex, rate: int) -> int | None:
+    """Combine the two identification sidebands relative to the stronger carrier.
+
+    A dual-frequency localiser can have poor AM contrast in the full envelope.
+    Require both localiser tones on this carrier and reject the VOR reference.
+    """
+    if rate < 20000 or rate % 100 or len(iq) < 12 * rate:
+        return None
+    x = iq[: min(len(iq) // rate, 60) * rate]
+    psd = (abs(fft.fft(x.reshape(-1, rate))) ** 2).mean(0)
+    centre = (int(psd.argmax()) + rate // 2) % rate - rate // 2
+    carrier = float(psd[centre])
+    if abs(centre) > 7000 or carrier <= 1000 * np.median(psd):
+        return None
+
+    def depth(hz: int) -> float:
+        return min(psd[centre - hz], psd[centre + hz]) / carrier
+
+    weak, strong = sorted((depth(90), depth(150)))
+    if depth(30) > 0.001 or strong <= 0.001 or weak <= 0.00002:
+        return None
+    rows = x.reshape(-1, rate // 100)
+    t = np.arange(rate // 100) / rate
+    elapsed = np.arange(len(rows)) / 100
+
+    def mix(hz: int) -> NDArray:
+        osc = np.exp(-2j * np.pi * hz * t).astype(np.complex64)
+        return (rows @ osc) * np.exp(-2j * np.pi * hz * elapsed)
+
+    ref = ndimage.uniform_filter1d(mix(centre), 9)
+    ident = mix(centre + 1020) * ref.conj() + mix(centre - 1020).conj() * ref
+    return _repeat(ndimage.uniform_filter1d(ident, 9), float(np.mean(abs(ref) ** 2)))
+
+
 class Ils:
     """A carrier with tones of 90 and 150 Hz and none of 30 Hz."""
 
     name = "ils"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("ils",)
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
         "role": Fact(words=frozenset({"localiser", "glide-path"})),
+        "ident_letters": Fact(unit="letters", low=2, high=4),
         "depth_90": Fact(unit="%", low=0, high=100),
         "depth_150": Fact(unit="%", low=0, high=100),
     }
@@ -548,8 +682,24 @@ class Ils:
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         role = self._role(subject.candidate.centre_hz)
         longest = max(subject.pieces, key=lambda p: p.stop - p.start, default=slice(0, 0))
+        if role is None:
+            return
+        evidence = next(self._tones(subject, role, longest), None)
+        if evidence is not None:
+            yield evidence
+        elif role == "localiser":
+            length = _localiser(subject.iq[longest], subject.rate_hz)
+            if length is not None:
+                yield Evidence(
+                    "ils",
+                    Certainty.MEASURED,
+                    0.8,
+                    {"role": role, "ident_letters": length, "carries": "position"},
+                )
+
+    def _tones(self, subject: Channel, role: str, longest: slice) -> Iterator[Evidence]:
         envelope = subject.envelope[longest][: 4 * subject.rate_hz]
-        if role is None or envelope.size < 0.8 * subject.rate_hz:
+        if envelope.size < 0.8 * subject.rate_hz:
             return
         audio = envelope / max(float(envelope.mean()), 1e-12) - 1
         audio = signal.resample_poly(audio, *_ratio(self.RATE, subject.rate_hz))[20:-20]
@@ -568,6 +718,10 @@ class Ils:
             "depth_150": round(100 * high, 1),
             "carries": "position",
         }
+        if role == "localiser":
+            letters = ident_length(subject.envelope[longest], subject.rate_hz)
+            if letters is not None:
+                facts["ident_letters"] = letters
         yield Evidence("ils", Certainty.MEASURED, score_db(20 * np.log10(weak / noise / 4)), facts)
 
 

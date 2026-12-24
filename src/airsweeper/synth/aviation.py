@@ -20,7 +20,7 @@ TEXT = "TEST1"
 AIRCRAFT = ".TEST1A"
 FLIGHT = "ZZ0001"
 IDENT = "TST"
-MORSE = {"T": "-", "S": "..."}
+MORSE = {"T": "-", "S": "...", "E": "."}
 LETTERS = np.frombuffer(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ./-", np.uint8)
 
 
@@ -189,20 +189,23 @@ def vdl2(rng: np.random.Generator, seconds: float) -> IQ:
 NAV_RATE = 48_000
 
 
-def _ident(rng: np.random.Generator, count: int) -> NDArray[np.float64]:
-    """Morse on 1,020 Hz, dots of 0.12 s, sent again after two seconds, from a random point in the
+def _ident(
+    rng: np.random.Generator, count: int, tone_hz: float = 1020, identifier: str = IDENT
+) -> NDArray[np.float64]:
+    """Morse on 1,020 Hz, dots of 0.12 s, sent again after at least two seconds, from a random point in the
     cycle.
     """
     keyed: list[int] = []
-    for letter in IDENT:
+    for letter in identifier:
         for mark in MORSE[letter]:
             keyed += [1] * (3 if mark == "-" else 1) + [0]
         keyed += [0, 0]
-    keyed += [0] * 17
+    # Give short identifiers the same repeat cycle as the default.
+    keyed += [0] * max(17, 37 - len(keyed))
     gate = np.repeat(np.array(keyed, float), round(0.12 * NAV_RATE))
     gate = np.roll(gate, int(rng.integers(gate.size)))
     gate = np.resize(gate, count)
-    return gate * np.sin(2 * np.pi * 1020 * np.arange(count) / NAV_RATE)
+    return gate * np.sin(2 * np.pi * tone_hz * np.arange(count) / NAV_RATE)
 
 
 def vor(rng: np.random.Generator, seconds: float) -> IQ:
@@ -216,7 +219,13 @@ def vor(rng: np.random.Generator, seconds: float) -> IQ:
 
 
 def ils_tones(
-    rng: np.random.Generator, seconds: float, depth: float, difference: float, ident: float
+    rng: np.random.Generator,
+    seconds: float,
+    depth: float,
+    difference: float,
+    ident: float,
+    tone_hz: float = 1020,
+    identifier: str = IDENT,
 ) -> IQ:
     """A carrier with 90 and 150 Hz. depth is the mean depth of the two, difference what sets them
     apart.
@@ -225,7 +234,7 @@ def ils_tones(
     turn = 2 * np.pi * (np.arange(count) / NAV_RATE + rng.random())
     audio = (depth + difference / 2) * np.sin(90 * turn)
     audio += (depth - difference / 2) * np.sin(150 * turn)
-    return unit(1 + audio + ident * _ident(rng, count) + 0j)
+    return unit(1 + audio + ident * _ident(rng, count, tone_hz, identifier) + 0j)
 
 
 def ils(rng: np.random.Generator, seconds: float) -> IQ:
