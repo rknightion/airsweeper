@@ -78,3 +78,12 @@ def test_a_bare_carrier_is_not_speech() -> None:
     observed, _ = one("carrier", detectors=OWN)
     assert observed is not None
     assert observed.named.type is None
+
+
+@pytest.mark.parametrize(("seed", "centre"), [(0, 127_000_000), (9, 162_000_000)])
+def test_pulsed_comb_edges_are_not_speech(seed: int, centre: int) -> None:
+    from airsweeper.bench import _scene
+
+    found = analyse(_scene("comb-pulsed", seed), centre, 3.0, seed, detectors=[*OWN, "pulsed-comb"])
+    assert any(o.named.type == "comb-pulsed" for o in found)
+    assert not [o.named.type for o in found if o.named.type in OWN]
