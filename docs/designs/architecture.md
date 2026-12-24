@@ -183,7 +183,14 @@ These checks run in process and have synthetic tests. None needs another program
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
 *   For sub-GHz Zigbee the marker and channel give a measurement. The reader checks the uncoded
     SUN-FSK physical header, removes PN9 whitening and verifies CRC-16/KERMIT before reporting a
-    decoded frame. It keeps only the length and frame count alongside the rate and check type.
+    decoded frame. Only the private `listen` reader interprets the checked octets in LSB-first
+    order. It reads IEEE 802.15.4 addressing, auxiliary security and header elements. A Wi-SUN
+    unicast timing element supplies its frame type and schedule index. A shared physical layer
+    alone cannot establish which network sent the frame. Payloads stay out of the result.
+*   `listen --mode lorawan` requires the public sync word, a valid LoRa body CRC and a complete
+    public header. It reads join and rejoin requests and the clear fields of data frames.
+    The frame counter is the low 16 bits only. The reader checks no network authentication
+    code and exports no protected body. Generic `lora` also reports header-only measurements.
 *   The E9CA decoder sets its clock from the separation of the two tones before removing PN9 whitening
     and checking the length and radio CRC. The 76,800 baud format uses the same whitening and
     CRC. It requires a repeated non-trivial sync word and checks that the carrier falls after the

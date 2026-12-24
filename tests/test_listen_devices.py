@@ -13,6 +13,8 @@ from airsweeper.synth.scene import write_scene
 
 
 def generated(mode):
+    if mode == "lorawan":
+        return np.pad(lora.packet([0, *range(22)], 7, 250000, 52), 5000), 500000
     if mode == "lora":
         return np.pad(lora.packet(list(range(20)), 9, 250000, 43), 5000), 500000
     if mode == "wize-ld1200":
@@ -30,6 +32,7 @@ def generated(mode):
     [
         "e9ca",
         "lora",
+        "lorawan",
         "telemetry-crc8",
         "mbus-n-b",
         "ramses2",
@@ -75,6 +78,10 @@ def test_command(tmp_path, mode):
             for protocol, passed, check, sample, fields in rows:
                 assert protocol == mode and passed == 1 and check and 0 <= sample < len(iq)
                 assert json.loads(fields)["decoder"].startswith("listen_")
+                if mode == "lorawan":
+                    data = json.loads(fields)["decoded"]
+                    assert data["message_type"] == "join-request"
+                    assert data["device_eui"] == "0f0e0d0c0b0a0908"
                 if mode == "lora":
                     data = json.loads(fields)["decoded"]
                     assert check == "LoRa PHY CRC-16"

@@ -10,6 +10,7 @@ from binascii import crc_hqx
 import numpy as np
 from scipy import fft
 
+from airsweeper import lorawan
 from airsweeper.detectors import lora
 
 
@@ -107,27 +108,6 @@ def public(data, sync):
                 for r, v in [("sender", source), ("receiver", dest)]
             ],
         }
-    if sync == lora.LORAWAN_SYNC and len(data) >= 12 and not data[0] & 31:
-        kind = data[0] >> 5
-        port = 8 + (data[5] & 15)
-        if kind not in (2, 3, 4, 5) or port > len(data) - 4:
-            return {}
-        address = int.from_bytes(data[1:5], "little")
-        up = kind in (2, 4)
-        item = {
-            "network": "lorawan",
-            "direction": "uplink" if up else "downlink",
-            "device_address": address,
-            "confirmed": kind >= 4,
-            "control": data[5],
-            "counter_low16": int.from_bytes(data[6:8], "little"),
-            "options_bytes": data[5] & 15,
-            "mic_checked": False,
-            "parties": [
-                {"scheme": "lorawan", "value": str(address), "role": "sender" if up else "receiver"}
-            ],
-        }
-        if port < len(data) - 4:
-            item["port"] = data[port]
-        return item
+    if sync == lora.LORAWAN_SYNC:
+        return lorawan.public(data)
     return {}

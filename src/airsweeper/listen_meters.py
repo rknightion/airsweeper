@@ -6,11 +6,12 @@ import struct
 import numpy as np
 from scipy import signal
 
+from airsweeper import listen_sun
 from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 2
+VERSION = 3
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "wize-ld1200", "zigbee-subghz")
 
 
@@ -247,6 +248,7 @@ def read(iq, rate, mode):
                     "PSDU CRC-16/KERMIT",
                     {
                         "type": "SUN-FSK PHY header",
+                        **listen_sun.header(frame.wire),
                         "symbol_rate": baud,
                         "psdu_bytes": frame.size,
                         "fcs_bytes": 2,

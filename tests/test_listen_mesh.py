@@ -66,3 +66,46 @@ def test_bad_payload_check(monkeypatch):
         [(_, check, row)] = listen_mesh.read(a, 500000, "lora")
         assert not row["payload_checked"] and "header" in check
         assert "source" not in row and "body_hex" not in row
+
+
+@pytest.mark.parametrize("subtype", [None, 0, 1, 2])
+def test_lorawan_join(subtype):
+    from airsweeper import listen_devices
+
+    join = subtype is None
+    prefix = b"\x00" if join else bytes([0xC0, subtype])
+    network = bytes(range(8)) if subtype in (None, 1) else bytes(range(3))
+    body = prefix + network + bytes(range(8, 16)) + b"\x12\x34" + bytes(4)
+    x = np.pad(packet(list(body), 7, 125000, 52), 5000)
+    [(_, check, data, _, _)] = listen_devices.packets(x, 250000, "lorawan")
+    assert check == "LoRa PHY CRC-16" and not data["mic_checked"]
+    assert data["device_eui"] == "0f0e0d0c0b0a0908"
+    assert data["parties"][0]["role"] == "sender"
+    assert data["join_eui" if len(network) == 8 else "network_id"] == network[::-1].hex()
+    assert data["device_nonce" if join else "rejoin_counter"] == 0x3412
+    assert "body_hex" not in data
+    for bad in (body[:-1], body + b"X", b"\xc0\x03" + body[2:]):
+        wave = np.pad(packet(list(bad), 7, 125000, 52), 5000)
+        assert not list(listen_devices.packets(wave, 250000, "lorawan"))
+
+
+def test_lorawan_bad_check(monkeypatch):
+    from airsweeper.synth import lora
+
+    monkeypatch.setattr(lora, "_checksum", lambda data: [1, 2])
+    x = np.pad(packet([0] * 23, 7, 125000, 52), 5000)
+    assert not list(listen_mesh.read(x, 250000, "lorawan"))
+
+
+def test_lorawan_data_boundaries():
+    from airsweeper import lorawan
+
+    head = bytes.fromhex("60 01 02 03 04 b0 08 00")
+    fields = lorawan.public(head + bytes(4))
+    assert fields["frame_pending"] and fields["ack"] and fields["adr"]
+    assert "port" not in fields and fields["parties"][0]["role"] == "receiver"
+    assert not lorawan.public(head + bytes(5))
+    options = bytes.fromhex("40 01 02 03 04 02 08 00")
+    assert not lorawan.public(options + bytes(5))
+    assert not lorawan.public(options + bytes(8))
+    assert not lorawan.public(b"\x20" + bytes(16))

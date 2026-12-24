@@ -7,8 +7,8 @@ from airsweeper import lora_body
 from airsweeper.detectors import lora
 
 NAME = "listen_mesh"
-VERSION = 2
-MODES = ("lora", "meshtastic", "meshcore")
+VERSION = 3
+MODES = ("lora", "lorawan", "meshtastic", "meshcore")
 
 
 def read(iq, rate, mode):
@@ -49,6 +49,8 @@ def read(iq, rate, mode):
             profile = "meshtastic"
         elif (bw, sf, best.sync) == lora.MESHCORE[1:]:
             profile = "meshcore"
+        elif best.sync == lora.LORAWAN_SYNC:
+            profile = "lorawan"
         if mode not in ("lora", profile):
             continue
         assert best.header is not None
@@ -58,6 +60,8 @@ def read(iq, rate, mode):
         ).astype(np.complex64)
         body = lora_body.payload(chips.conj() if inverted else chips, best)
         info = lora_body.public(body, best.sync) if body is not None else {}
+        if mode == "lorawan" and info.get("network") != "lorawan":
+            continue
         yield (
             float(a / rate),
             "LoRa PHY CRC-16" if body is not None else "LoRa explicit header parity only",

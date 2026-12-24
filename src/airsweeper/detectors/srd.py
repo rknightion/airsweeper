@@ -521,7 +521,7 @@ def _x3d(bits: Bits) -> Iterator[_Frame]:
         yield _Frame("x3d", "X3D", good, message=message if good else None)
 
 
-def _sun_size(bits: Bits) -> int | None:
+def _sun_psdu(bits: Bits) -> bytes | None:
     """Uncoded SUN-FSK with whitening and a two-byte FCS, up to 127 bytes."""
     if bits.size < 16 or not np.array_equal(bits[:9], SYNC_ZIGBEE[-9:]):
         return None
@@ -531,8 +531,10 @@ def _sun_size(bits: Bits) -> int | None:
         return None
     # SUN-FSK sends PN9 feedback first. In transmission order the
     # reflected KERMIT check has zero remainder including the FCS.
-    frame = _pack(body ^ _whitening(body.size + 9)[9:])
-    return size if _crc(frame, 0x1021, 0) == 0 else None
+    plain = body ^ _whitening(body.size + 9)[9:]
+    if _crc(_pack(plain), 0x1021, 0):
+        return None
+    return np.packbits(plain, bitorder="little").tobytes()
 
 
 def _zigbee(values: Floats, bits: Bits) -> Iterator[_Frame]:
@@ -546,9 +548,11 @@ def _zigbee(values: Floats, bits: Bits) -> Iterator[_Frame]:
             if 0 <= channel < count and away <= ZIGBEE_OFF_HZ:
                 # The marker includes the first nine bits of the PHY header.
                 if np.array_equal(bits[at - 25 : at - 9], SYNC_ZIGBEE[-25:-9]) and (
-                    size := _sun_size(bits[at - 9 :])
+                    psdu := _sun_psdu(bits[at - 9 :])
                 ):
-                    yield _Frame("zigbee-subghz", "KERMIT", True, size=size, onset=start)
+                    yield _Frame(
+                        "zigbee-subghz", "KERMIT", True, size=len(psdu), wire=psdu, onset=start
+                    )
                 else:
                     yield _Frame("zigbee-subghz", "", False, plain=True)
                 break

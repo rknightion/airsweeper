@@ -245,12 +245,17 @@ def zigbee_burst(
     *,
     checked: bool = False,
     bad: bool = False,
+    mac: bytes | None = None,
 ) -> IQ:
     """A frame. Its contents are encrypted and whitened, so random bits stand for them."""
     length = 127 if checked else int(rng.integers(50, 102))
+    if mac is not None:
+        length = len(mac) + 2
     head = [0x55] * 8 + [marker >> 8, marker & 0xFF, 0x18, length]
     payload = random_bits(rng, 8 * length)
     if checked:
+        if mac is not None:
+            payload[:-16] = np.unpackbits(np.frombuffer(mac, dtype=np.uint8), bitorder="little")
         # Transmission order. The FCS runs over the invented body alone.
         payload[-16:] = bits_of(crc(payload[:-16], 0x1021, 16) ^ int(bad), 16)
         state = 0x1FF

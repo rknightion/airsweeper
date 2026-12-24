@@ -23,7 +23,7 @@ _FAMILIES = {
     "listen_meters": ("mbus-2400", "mbus-n-b", "wmbus", "wize-ld1200", "zigbee-subghz"),
     "listen_home": ("zwave", "ramses2", "x3d"),
     "listen_sensors": ("toyota-tpms", "telemetry-crc8", "eurochron", "sensor-rtl433"),
-    "listen_mesh": ("lora", "meshtastic", "meshcore"),
+    "listen_mesh": ("lora", "lorawan", "meshtastic", "meshcore"),
     "listen_dme": ("dme",),
     "listen_nav_ident": ("nav-ident",),
 }
