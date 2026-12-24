@@ -191,6 +191,14 @@ These checks run in process and have synthetic tests. None needs another program
     public header. It reads join and rejoin requests and the clear fields of data frames.
     The frame counter is the low 16 bits only. The reader checks no network authentication
     code and exports no protected body. Generic `lora` also reports header-only measurements.
+*   KNX RF Ready shares the S-mode Manchester clock and block checks with wireless M-Bus.
+    The private meter reader recognises the KNX control and address prefix before trying
+    meter fields. It requires every block to pass, preserves serial or domain scope on
+    addresses and stops at the application control field. Use `knx-rf` to select these alone.
+*   The private `enocean` mode checks the inverted ERP1 envelope and the inserted inverse
+    bits and end marker of every codeword. The status bit chooses CRC-8 or the legacy sum.
+    Only fixed-length RPS, 1BS and 4BS subtelegrams are supported. Their data bytes do
+    not establish a sensor profile or a unit without more information.
 *   The E9CA decoder sets its clock from the separation of the two tones before removing PN9 whitening
     and checking the length and radio CRC. The 76,800 baud format uses the same whitening and
     CRC. It requires a repeated non-trivial sync word and checks that the carrier falls after the

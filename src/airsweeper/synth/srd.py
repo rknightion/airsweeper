@@ -672,3 +672,33 @@ GENERATORS = (
     _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),
     Generator("data", 96_000, 21_000, (450_000_000, 460_000_000), data_wave),
 )
+
+
+def knx(*, bad: bool = False) -> IQ:
+    """Invented KNX RF Ready addressing with S-mode Manchester coding."""
+    block = [0x94, 0x12, 0x34, 0x56, 0x78, 0x60, 0, 0x80, 0]
+    first = [9 + len(block), 0x44, 0xFF, 3, 1, 2, 3, 4, 5, 6]
+    frame = first + _mbus_crc(first) + block + _mbus_crc(block)
+    frame[-1] ^= int(bad)
+    data = _bits(frame)
+    bits = np.concatenate(
+        [
+            _text("01" * 20 + "000111011010010110"),
+            np.stack([1 - data, data], axis=1).ravel(),
+            _text("0101"),
+        ]
+    )
+    return gfsk(bits, 16, 32768 * 16, 50000, 0)
+
+
+def erp1(*, legacy: bool = False, bad: bool = False) -> IQ:
+    """EnOcean ERP1 v1.2 sections 1.7 to 1.9 and 4.3. A four-byte telegram."""
+    packet = [0xA5, 16, 32, 48, 64, 1, 2, 3, 4, 0 if legacy else 128]
+    check = sum(packet) & 255 if legacy else crc(_bits(packet), 7, 8)
+    packet.append(check ^ int(bad))
+    bits = "101010101001"
+    for index, byte in enumerate(packet):
+        word = f"{byte:08b}"
+        bits += word[:3] + str(1 - int(word[2])) + word[3:6] + str(1 - int(word[5])) + word[6:]
+        bits += "10" if index == len(packet) - 1 else "01"
+    return np.repeat(1 - _text(bits), 4).astype(np.complex64)

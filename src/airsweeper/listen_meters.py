@@ -6,13 +6,13 @@ import struct
 import numpy as np
 from scipy import signal
 
-from airsweeper import listen_sun
+from airsweeper import listen_knx, listen_sun
 from airsweeper.detectors import srd, telemetry
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 3
-MODES = ("mbus-2400", "mbus-n-b", "wmbus", "wize-ld1200", "zigbee-subghz")
+VERSION = 4
+MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 
 # M-Bus variable data structure, https://m-bus.com/documentation-wired/08-appendix
@@ -140,6 +140,8 @@ def meter(b, layout):
             data += block[:-2]
         else:
             b = b[: length + 1 + 2 * (1 + (length - 9 + 15) // 16)]
+    if layout == "A" and data[2:4] == b"\xff\x03":
+        return listen_knx.link(data)
     maker = int.from_bytes(data[2:4], "little")
     address = data[4:8][::-1].hex()
     result = {
@@ -257,7 +259,9 @@ def read(iq, rate, mode):
                     },
                 )
         return
-    for delay, item in _links(iq, rate, mode):
+    for delay, item in _links(iq, rate, "wmbus" if mode == "knx-rf" else mode):
+        if mode == "knx-rf" and item.get("network") != "knx-rf":
+            continue
         yield (
             delay,
             "EN 13757 CRC-16" if item["complete"] else "EN 13757 link CRC-16 only",
@@ -276,6 +280,8 @@ def _links(iq, rate, mode):
         layout = frame.layout if mode == "wmbus" else frame.mode
         item = meter(frame.wire, layout)
         if not item:
+            continue
+        if item.get("network") == "knx-rf" and frame.mode != "S":
             continue
         item.update(variant=frame.mode, symbol_rate=baud)
         if mode != "wmbus":

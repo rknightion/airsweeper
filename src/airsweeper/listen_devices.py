@@ -15,10 +15,12 @@ FAMILIES = {
     },
     "pulses": {"repeated-ppm": 250000, "fsk-30000": 250000, "fsk-2504": 500000},
     "mesh": {"lora": 500000, "lorawan": 500000, "meshtastic": 500000, "meshcore": 250000},
+    "enocean": {"enocean": 500000},
     "meters": {
         "mbus-2400": 48000,
         "mbus-n-b": 48000,
         "wmbus": 500000,
+        "knx-rf": 500000,
         "wize-ld1200": 48000,
         "zigbee-subghz": 500000,
     },

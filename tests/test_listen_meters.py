@@ -8,7 +8,10 @@ from airsweeper.synth import scene, srd, telemetry
 @pytest.mark.parametrize("mode", listen_meters.MODES)
 def test_meters(mode):
     rng = np.random.default_rng(41)
-    if mode == "wize-ld1200":
+    if mode == "knx-rf":
+        x = np.pad(srd.knx(), 6000)
+        rate = 16 * 32768
+    elif mode == "wize-ld1200":
         x = np.pad(telemetry.wize(rng), (6000, 6000))
         rate = 48000
     else:
@@ -143,3 +146,37 @@ def test_sun_mac_bounds():
     assert not header(bytes.fromhex("01 04 22 00 00"))
     assert not header(bytes.fromhex("01 22 22 05 15 01 00 00"))
     assert header(bytes.fromhex("02 00 03 00 00"))["mac"]["frame_type"] == "ack"
+
+
+@pytest.mark.parametrize("mode", ["enocean", "knx-rf"])
+def test_short_range_private(mode):
+    rng = np.random.default_rng(22)
+    if mode == "enocean":
+        rate = 500000
+        iq = srd.erp1()
+        broken = srd.erp1(bad=True)
+    else:
+        rate = 32768 * 16
+        iq = srd.knx()
+        broken = srd.knx(bad=True)
+
+    def receive(x):
+        return list(listen_devices.packets(x, rate, mode))
+
+    x = np.pad(iq, 6000)
+    noise = (rng.normal(size=len(x)) + 1j * rng.normal(size=len(x))) * 0.002
+    [(_, check, row, _, _)] = receive(x + noise)
+    assert check and row["parties"][0]["role"] == "sender"
+    if mode == "enocean":
+        assert row["sender"] == "01020304" and row["rorg"] == 0xA5
+        assert row["data_hex"] == "10203040" and row["status"] == 128
+        [(_, check, _, _, _)] = receive(np.pad(srd.erp1(legacy=True), 6000))
+        assert check == "ERP1 sum8"
+    else:
+        assert row["source"] == "1234" and row["destination"] == "5678"
+        assert row["serial_or_domain"] == "010203040506"
+        assert row["apci"] == 0x80 and row["tpci"] == 0
+    assert not receive(np.pad(broken, 6000))
+    assert not receive(noise)
+    assert not receive(x * np.exp(2j * np.pi * 0.4 * np.arange(len(x))) + noise)
+    assert not receive(rng.permutation(x))
