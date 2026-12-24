@@ -61,3 +61,31 @@ parent = "short-range-device"
 description = "A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies."
 widths_hz = [3000, 500000]
 waveform = ["constant_envelope"]
+
+[ramses2]
+label = "RAMSES II"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class."
+
+[toyota-tpms]
+label = "Toyota-type tyre pressure sensor"
+kind = "signal"
+told_by = "marker"
+parent = "sensor-tyre"
+description = "A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded."
+
+[si443x]
+label = "Si443x packet radio"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown."
+
+[telemetry-crc8]
+label = "433.916 MHz telemetry sensor"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown."

@@ -229,3 +229,94 @@ def test_devices_of_other_makers_are_no_mbus_or_zwave() -> None:
 def test_nothing_on_noise() -> None:
     seen = harness.analyse([], 868_000_000, 2.0, detectors=MINE)
     assert not [f for o in seen for f in o.findings]
+
+
+@pytest.mark.parametrize(
+    ("name", "mode", "size"),
+    [
+        ("ramses2", "sum-zero", 19),
+        ("toyota-tpms", "CRC-8", 9),
+        ("si443x", "length", 29),
+        ("telemetry-crc8", "MAXIM-DOW", 11),
+    ],
+)
+def test_checked_packet(name: str, mode: str, size: int) -> None:
+    observed = harness.assert_named(name, Certainty.DECODED, detectors=MINE, rate_hz=RATE)
+    hit = harness.evidence(observed, name)
+    assert hit and not hit.content
+    assert hit.facts["mode"] == mode and hit.facts["bytes"] == size
+    assert int(hit.facts["frames"]) >= 1
+    assert set(hit.facts) <= {"mode", "bytes", "rate", "frames", "message", "carries"}
+
+
+@pytest.mark.parametrize("name", ["ramses2", "toyota-tpms", "si443x", "telemetry-crc8", "x3d"])
+def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
+    from functools import partial
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth import srd as synth
+    from airsweeper.synth.scene import mix
+
+    generator = generators()[name]
+    rate = 500_000
+    seconds = 0.25
+    width = int(generator.width_hz)
+    spans = (Span(0, seconds),)
+    candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
+
+    def read(wave: Generator | None) -> list:
+        places = [Placement(wave, 3250, 20)] if wave else []
+        iq = mix(places, 0, rate, seconds, np.random.default_rng(10))
+        channel = Channel(candidate, rate, iq, spans, 0.0001)
+        return [
+            hit
+            for hit in srd.ShortRange().examine(channel, Context(0, rate, seconds))
+            if hit.type == name
+        ]
+
+    assert not read(None)
+    assert not read(generators()["fsk-device"])
+    (hit,) = read(generator)
+    assert hit.certainty == Certainty.DECODED
+    if name == "x3d":
+        return
+
+    from dataclasses import replace
+
+    def packet(burst: synth.Burst) -> Generator:
+        make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=burst, pause_s=(1, 1))
+        return replace(generator, make=make)
+
+    makers = {
+        "ramses2": synth.ramses,
+        "toyota-tpms": synth.toyota,
+        "si443x": synth.si443x,
+        "telemetry-crc8": synth.telemetry,
+    }
+    assert not read(packet(partial(makers[name], bad=True)))
+    if name == "ramses2":
+        (variant,) = read(packet(partial(synth.ramses, variant=True)))
+        assert variant.facts["mode"] == "sum-one"
+    elif name == "toyota-tpms":
+        assert not read(packet(partial(synth.toyota, inverse=False)))
+    elif name == "si443x":
+        (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
+        assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
+        assert not read(packet(partial(synth.si443x, length=False)))
+
+
+@pytest.mark.parametrize("step", [1, 2])
+def test_telemetry_keeps_only_counter_continuity(step: int) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.srd import telemetry_series
+
+    generator = replace(generators()["telemetry-crc8"], make=partial(telemetry_series, step=step))
+    found = _found(generator, 3.9)
+    packets = [facts for kind, _, facts in found if kind == "telemetry-crc8"]
+    assert packets and packets[0]["frames"] == 2
+    assert packets[0]["sequence_continues"] is (step == 1)
+    assert set(packets[0]) == {"rate", "frames", "bytes", "mode", "carries", "sequence_continues"}

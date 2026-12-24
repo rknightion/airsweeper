@@ -7,6 +7,9 @@ the frame types and replica codes that the renard project published. X3D follows
 deltadore_x3d.c; its maker publishes nothing. Smart meter Zigbee follows annex D.12 of the Zigbee specification
 (05-3474-23). The on-off device uses the timing of the PT2262 and
 EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modules (preamble AA, sync word 2D D4).
+RAMSES II uses the Evohome protocol wiki and the framing notes for Honeywell CM921. Toyota-type TPMS uses
+the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
+RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
 """
 
 from __future__ import annotations
@@ -309,6 +312,73 @@ def ook_wave(rng: np.random.Generator, seconds: float) -> IQ:
     return out
 
 
+# Packet formats. Only the modulation and frame structure matter here.
+
+
+def ramses(rng: np.random.Generator, *, variant: bool = False, bad: bool = False) -> IQ:
+    """Serial bytes, one Manchester-coded nibble in each."""
+    body = [0x98 if variant else 0x18, *rng.bytes(8), 8, *rng.bytes(8)]
+    body.append((int(variant) - sum(body) + int(bad)) % 256)
+    data = _bits(body)
+    encoded = np.packbits(np.column_stack((1 - data, data)).ravel())
+    sent = [0x55] * 4 + [0xFF, 0, 0x33, 0x55, 0x53, *encoded.tolist(), 0x35, 0x55, 0x55]
+    serial = np.pad(_bits(sent).reshape(-1, 8)[:, ::-1], ((0, 0), (1, 1)), constant_values=(0, 1))
+    return gfsk(serial.ravel(), 12, 460_800, 46_000, 0)
+
+
+def toyota(rng: np.random.Generator, *, bad: bool = False, inverse: bool = True) -> IQ:
+    """Differential Manchester with a transition at each bit boundary."""
+    value = int(rng.integers(80, 180))
+    body = [
+        *rng.bytes(4),
+        128 | value >> 1,
+        (value & 1) << 7 | 30,
+        0,
+        value ^ (255 if inverse else 0),
+    ]
+    check = crc(_bits(body), 7, 8, 128) ^ int(bad)
+    chips = _text("010101101010011110").tolist()
+    for bit in _bits([*body, check]):
+        first = 1 - chips[-1]
+        chips.extend((first, first if bit else 1 - first))
+    chips.extend([1 - chips[-1]] * 2 + [0, 1, 0, 1])
+    return gfsk(np.array(chips, np.uint8), 24, 461_520, 30_000, 0)
+
+
+def si443x(
+    rng: np.random.Generator, *, baud: int = 9600, length: bool = True, bad: bool = False
+) -> IQ:
+    """Si443x with RadioHead headers, or a fixed length known to the receiver."""
+    body = [*rng.bytes(4), 24 if length else 255, *rng.bytes(24)]
+    check = crc(_bits(body), 0x8005, 16) ^ int(bad)
+    bits = _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
+    return gfsk(bits, 480_000 // baud, 480_000, 40_000, 0)
+
+
+def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | None = None) -> IQ:
+    """Lower tone, Manchester data and a reflected CRC-8/MAXIM-DOW."""
+    body = list(rng.bytes(7))
+    if sequence is not None:
+        body[2] = (body[2] & 0xC7) | (sequence % 8) << 3
+    reflected = _bits(body).reshape(-1, 8)[:, ::-1].ravel()
+    check = bits_of(crc(reflected, 0x31, 8) ^ int(bad), 8)[::-1]
+    bits = np.concatenate([_bits([255, 255, 170, *body]), check, np.ones(7, np.uint8)])
+    chips = np.pad(np.column_stack((bits, 1 - bits)).ravel(), (107, 2))
+    return gfsk(chips, 160, 387_240, 30_000, 0)
+
+
+def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1) -> IQ:
+    """One burst per period with a rolling three-bit sequence count."""
+    rate = 387_240
+    out = np.zeros(round(seconds * rate), np.complex64)
+    sequence = int(rng.integers(8))
+    for start in range(round(0.05 * rate), out.size, round(3.538 * rate)):
+        wave = telemetry(rng, sequence=sequence)[: out.size - start]
+        out[start : start + wave.size] = wave
+        sequence += step
+    return out
+
+
 def fsk_burst(rng: np.random.Generator) -> IQ:
     """One packet, three times over."""
     payload = rng.integers(0, 256, int(rng.integers(12, 25))).tolist()
@@ -360,6 +430,10 @@ GENERATORS = (
     zwave("R3"),
     wmbus(("T", "C")),
     x3d(),
+    _generator("ramses2", 460_800, 150_000, (868_300_000, 868_300_000), ramses, (0.2, 0.4)),
+    _generator("toyota-tpms", 461_520, 100_000, (433_920_000, 433_920_000), toyota, (0.2, 0.4)),
+    _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
+    Generator("telemetry-crc8", 387_240, 75_000, (433_916_000, 433_916_000), telemetry_series),
     zigbee(),
     Generator("ook-device", 100_000, 11_000, (433_100_000, 434_700_000), ook_wave),
     _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),

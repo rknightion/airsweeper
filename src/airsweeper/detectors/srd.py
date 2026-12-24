@@ -8,6 +8,9 @@ nothing, so the frame is as the notes in rtl_433 (deltadore_x3d.c) describe it, 
 AN5070, clause 5.2. Smart meter Zigbee: Zigbee specification 05-3474-23, annex D.12 (channels, rate, start of a frame).
 Its contents are encrypted and are not looked at. The last two types, and "data", have no standard: they are told by
 symbol rate, levels, and packets that come again unchanged.
+RAMSES II uses the Evohome protocol wiki and the framing notes for Honeywell CM921. Toyota-type TPMS uses
+the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
+RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
 """
 
 from __future__ import annotations
@@ -120,29 +123,30 @@ class _Burst:
 
     track: Floats  # frequency in Hz, without the wild values
     seconds: float
+    start_s: float
 
 
 def _bursts(subject: Channel) -> list[_Burst]:
     """The longest stretches on air whose envelope is steady enough for frequency modulation."""
     rate = subject.rate_hz
     out = []
-    runs: list[tuple[int, int]] = []
+    runs: list[tuple[int, int, float]] = []
     # Channel.active goes by the 98th percentile, which a meter that sends for 10 ms in a second never reaches.
     power = ndimage.uniform_filter1d(subject.envelope**2, max(4, round(0.0005 * rate)))
     top = float(np.partition(power, -max(1, round(0.002 * rate)))[-max(1, round(0.002 * rate))])
     if top < 2.5 * subject.noise_power:
         return []
     active = power > subject.noise_power + 0.35 * (top - subject.noise_power)
-    for piece in subject.pieces:
+    for piece, time in zip(subject.pieces, subject.times, strict=True):
         on = active[piece].view(np.int8)
         edges = np.flatnonzero(np.diff(np.concatenate([[0], on, [0]]))).reshape(-1, 2)
         for a, b in (edges + piece.start).tolist():
-            if runs and a - runs[-1][1] < 0.0003 * rate:
-                runs[-1] = (runs[-1][0], b)
+            if runs and runs[-1][1] > piece.start and a - runs[-1][1] < 0.0003 * rate:
+                runs[-1] = (runs[-1][0], b, runs[-1][2])
             else:
-                runs.append((a, b))
+                runs.append((a, b, time.start + (a - piece.start) / rate))
     runs.sort(key=lambda r: r[0] - r[1])
-    for a, b in runs[:BURSTS]:
+    for a, b, start in runs[:BURSTS]:
         whole = (b - a) / rate
         if whole < 0.001:
             break
@@ -152,7 +156,9 @@ def _bursts(subject: Channel) -> list[_Burst]:
             continue
         track = subject.phase_step_hz[a : b - 1].astype(np.float64)
         low, high = np.percentile(track, [5, 95])
-        out.append(_Burst(np.clip(track, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low), whole))
+        out.append(
+            _Burst(np.clip(track, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low), whole, start)
+        )
     return out
 
 
@@ -200,6 +206,8 @@ class _Frame:
     checked: bool  # the checksum is right
     encrypted: bool | None = None
     message: str | None = None
+    size: int | None = None
+    sequence: int | None = None
     plain: bool = False  # its start is so long that one frame is enough to be measured
 
 
@@ -212,7 +220,13 @@ class _Mode:
     widths_hz: tuple[float, float]
 
 
+PACKETS = ("ramses2", "toyota-tpms", "si443x", "telemetry-crc8")
 MODES = (
+    _Mode("RAMSES", "ramses2", 38_400, 0.01, (65_000, 270_000)),
+    _Mode("Toyota", "toyota-tpms", 19_230, 0.01, (45_000, 180_000)),
+    _Mode("Si443x", "si443x", 9600, 0.01, (55_000, 170_000)),
+    _Mode("Si443x", "si443x", 4800, 0.01, (55_000, 170_000)),
+    _Mode("Telemetry", "telemetry-crc8", 2420.25, 0.01, (45_000, 140_000)),
     _Mode("T/C", "wmbus", 100_000, 0.12, (60_000, 400_000)),
     _Mode("S", "wmbus", 32_768, 0.03, (60_000, 300_000)),
     _Mode("R3", "zwave", 100_000, 0.01, (70_000, 260_000)),
@@ -345,11 +359,112 @@ def _zigbee(values: Floats, bits: Bits) -> Iterator[_Frame]:
                 yield _Frame("zigbee-subghz", "", False, plain=True)
 
 
+# The UART sends each Manchester-coded nibble least significant bit first.
+RAMSES_SYNC = _bits("011001100101010101010110010101")
+RAMSES_MESSAGES = ("request", "information", "write", "response")
+
+
+def _ramses(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, RAMSES_SYNC, 0):
+        rest = bits[at:]
+        rows = rest[: rest.size // 10 * 10].reshape(-1, 10)
+        serial = np.packbits(rows[:, 1:9][:, ::-1], axis=1).ravel()
+        ends = np.flatnonzero(serial == 0x35)
+        if not ends.size:
+            continue
+        end = int(ends[0])
+        if end < 16 or end % 2 or rows[: end + 1, 0].any() or not rows[: end + 1, 9].all():
+            continue
+        pairs = np.unpackbits(serial[:end]).reshape(-1, 2)
+        if (pairs[:, 0] == pairs[:, 1]).any():
+            continue
+        data = _pack(pairs[:, 1])
+        if not any(data[k] == len(data) - k - 2 for k in (6, 9, 10, 12) if k < len(data) - 1):
+            continue
+        total = sum(data) % 256
+        # The high-bit variant has no published specification. Keep it distinct.
+        if total == 0 or (total == 1 and data[0] & 0x80):
+            yield _Frame(
+                "ramses2",
+                "sum-one" if total else "sum-zero",
+                True,
+                message=RAMSES_MESSAGES[data[0] >> 4 & 3],
+                size=len(data),
+            )
+
+
+def _toyota(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, _bits("101010011110"), 0):
+        if at + 144 > bits.size:
+            continue
+        first, second = bits[at : at + 144 : 2], bits[at + 1 : at + 144 : 2]
+        if (bits[at - 1 : at + 143 : 2] == first).any():
+            continue
+        data = _pack((first == second).astype(np.uint8))
+        pressure = ((data[4] << 1) & 255) | (data[5] >> 7)
+        if pressure ^ data[7] != 255:
+            continue
+        check = 0x80
+        for byte in data[:8]:
+            check ^= byte
+            for _ in range(8):
+                check = ((check << 1) ^ (7 if check & 128 else 0)) & 255
+        if check == data[8]:
+            yield _Frame("toyota-tpms", "CRC-8", True, size=9)
+
+
+def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
+    for at in _find(bits, _bits("0010110111010100"), 0):
+        # Include the alternating preamble in the test. A short sync and
+        # a 16-bit check alone are too easy to find in a long recording.
+        if at < 32 or (np.diff(bits[at - 32 : at - 16]) == 0).any():
+            continue
+        data = _pack(bits[at:])
+        if len(data) < 7:
+            continue
+        ends = [5 + data[4]]
+        if baud == 4800:
+            ends.extend(n for n in (len(data) - 2, len(data) - 3) if n >= 8)
+        for end in ends:
+            if end + 2 > len(data):
+                continue
+            check = int.from_bytes(data[end : end + 2], "big")
+            if check not in (0, 65535) and _crc(data[:end], 0x8005, 0) == check:
+                yield _Frame("si443x", "length" if end == ends[0] else "fixed", True, size=end)
+                break
+
+
+def _telemetry(bits: Bits) -> Iterator[_Frame]:
+    # A sustained low tone ends at the first Manchester pair.
+    for at in _find(bits, _bits("0" * 40 + "10" * 16), 0):
+        chips = bits[at : at + 144]
+        if chips.size != 144 or (chips[::2] == chips[1::2]).any():
+            continue
+        data = _pack(chips[::2])
+        if data[0] not in (0xAA, 0x55):
+            continue
+        check = 0
+        for byte in data[1:8]:
+            check ^= byte
+            for _ in range(8):
+                check = (check >> 1) ^ (0x8C if check & 1 else 0)
+        if check == data[8]:
+            yield _Frame("telemetry-crc8", "MAXIM-DOW", True, size=11, sequence=data[3] >> 3 & 7)
+
+
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
     """Frames in symbols given as frequencies in Hz."""
     upper = (values > _middle(values)).astype(np.uint8)
     for bits in (upper, 1 - upper):
-        if mode.name == "T/C":
+        if mode.name == "RAMSES":
+            yield from _ramses(bits)
+        elif mode.name == "Toyota":
+            yield from _toyota(bits)
+        elif mode.name == "Si443x":
+            yield from _si443x(bits, mode.baud)
+        elif mode.name == "Telemetry":
+            yield from _telemetry(bits)
+        elif mode.name == "T/C":
             yield from _mbus_tc(bits)
         elif mode.name == "S":
             yield from _mbus_s(bits)
@@ -565,9 +680,28 @@ def _phase_keyed(subject: Channel) -> tuple[float, float] | None:
 FACTS: Mapping[str, Fact] = {
     "rate": Fact("Bd", 50, 300_000),
     "deviation": Fact("Hz", 100, 200_000),
-    "mode": Fact(words=frozenset({"S", "T", "C", "R1", "R2", "R3"})),
+    "sequence_continues": Fact(flag=True),
+    "bytes": Fact("", 1, 512),
+    "mode": Fact(
+        words=frozenset(
+            {
+                "S",
+                "T",
+                "C",
+                "R1",
+                "R2",
+                "R3",
+                "length",
+                "fixed",
+                "CRC-8",
+                "MAXIM-DOW",
+                "sum-zero",
+                "sum-one",
+            }
+        )
+    ),
     "modulation": Fact(words=frozenset({"2-FSK", "4-FSK", "PSK"})),
-    "message": Fact(words=frozenset({*X3D_MESSAGES, "other"})),
+    "message": Fact(words=frozenset({*X3D_MESSAGES, *RAMSES_MESSAGES, "other"})),
     "frames": Fact("", 1, 100_000),
     "pulse": Fact("µs", 20, 10_000),
 }
@@ -577,9 +711,9 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
-    types = ("wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
+    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -598,12 +732,30 @@ class ShortRange:
     @staticmethod
     def named(subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
         frames: list[tuple[_Mode, _Frame, float]] = []
+        counters: list[tuple[float, int]] = []
         for mode in MODES:
             if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
                 continue
             for burst in bursts:
                 rate_hz = subject.rate_hz
                 if burst.track.size < 80 * rate_hz / mode.baud:
+                    continue
+                if mode.type in PACKETS:
+                    if burst.seconds > BURST_S:
+                        continue
+                    # A fixed clock keeps its phase across the long carrier
+                    # and the last few chips, where clock recovery can slip.
+                    period = rate_hz / mode.baud
+                    track = _box(burst.track, 0.7 * period)
+                    for phase in (0.5, 0.25, 0.75, 0.0):
+                        at = np.arange(phase * period, track.size, period).astype(int)
+                        found = list(_frames(track[at], mode))
+                        if found:
+                            for frame in found:
+                                frames.append((mode, frame, mode.baud))
+                                if frame.sequence is not None:
+                                    counters.append((burst.start_s, frame.sequence))
+                            break
                     continue
                 track = _box(burst.track, 0.6 * rate_hz / mode.baud)
                 low, high = (mode.baud * (1 + side * mode.tolerance) for side in (-1, 1))
@@ -629,7 +781,15 @@ class ShortRange:
             "frames": len(kept),
             "carries": "data",
         }
-        if first.type in ("wmbus", "zwave"):  # the others have only one
+        if first.sequence is not None and len(counters) > 1:
+            # Only the agreement with elapsed time leaves the detector.
+            facts["sequence_continues"] = all(
+                (second - first_count) % 8 == round((end - start) / 3.538) % 8
+                for (start, first_count), (end, second) in itertools.pairwise(sorted(counters))
+            )
+        if first.size is not None:
+            facts["bytes"] = first.size
+        if first.type in ("wmbus", "zwave", *PACKETS):
             facts["mode"] = first.mode
         if messages := Counter(item[1].message for item in kept if item[1].message):
             facts["message"] = messages.most_common(1)[0][0]
@@ -685,15 +845,15 @@ class ShortRange:
 
 
 class SplitShortRange:
-    """Finds wireless M-Bus, Z-Wave, X3D and Zigbee again when the candidate search cut them in two.
+    """Find short-range packets again when the candidate search cut them in two.
 
     The two tones of these signals stand so far apart that a strong one shows two humps with a deep dip between them.
     """
 
     name = "srd-split"
-    version = 1
+    version = 2
     scope: Literal["slice"] = "slice"
-    types = ("wmbus", "zwave", "x3d", "zigbee-subghz")
+    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz")
     needs: tuple[str, ...] = ()
     facts = FACTS
 

@@ -120,7 +120,7 @@ def test_one_packet_without_a_known_checksum_is_nothing(stand_in: Any) -> None:
     assert stand_in([_event("Made-Up-TEST1", "01")]) == []
 
 
-@pytest.mark.parametrize("model", ["Wireless-MBus", "DeltaDore-X3D"])
+@pytest.mark.parametrize("model", ["Wireless-MBus", "DeltaDore-X3D", "Toyota", "Honeywell-CM921"])
 def test_leaves_what_has_its_own_detector_to_that(stand_in: Any, model: str) -> None:
     assert stand_in([_event(model, "01"), _event(model, "02")]) == []
 
