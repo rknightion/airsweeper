@@ -38,6 +38,10 @@ Detectors were written from published standards and descriptions. Where a value 
 
 These run separately on the operator's machine. The image includes none of their binaries or libraries.
 
+The optional Linux launcher source in `tools/dsd-pool.cpp` is ISC. The local build links it
+with the operator's own DSD-FME objects. Some revisions include both GPL-2.0-only D-STAR files
+and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is distributed.
+
 | Program | Purpose | Upstream terms |
 | --- | --- | --- |
 | [dsd-fme](https://github.com/lwvmobile/dsd-fme/blob/audio_work/COPYRIGHT) | Digital voice, call WAVs and frame dumps | ISC and GPL-2.0 for the named D-STAR files. See upstream for the other components of a particular build. |

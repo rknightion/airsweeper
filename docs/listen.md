@@ -20,6 +20,24 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
 
+## Reuse the decoder on Linux
+
+For many short transmissions you can avoid loading the same shared libraries for every stretch.
+Build the same DSD-FME revision and options you use for the standalone command. Use CMake with
+Unix Makefiles and build the `dsd-fme` target first. From an airsweeper checkout, with a C++17
+compiler and GNU objcopy installed, give the trusted build directory and a fresh output path.
+
+```sh
+just decoder-pool ../dsd-fme/build ../dsd-pool
+airsweeper listen 440 --decoder-pool ../dsd-pool --out pooled
+```
+
+The build uses the upstream linker command and a copy of its main object. Keep this executable
+local. Check the [component terms](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md)
+before building. Each of up to four busy channel threads keeps one parent alive. A fresh child
+handles each stretch. A failed request appears in the normal retry list. Omit `--decoder-pool`
+to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
+
 ## What it reads
 
 Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel in the largest recording, plus the decoder's temporary files.
