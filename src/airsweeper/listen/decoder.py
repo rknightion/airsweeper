@@ -8,7 +8,7 @@ import subprocess
 import time
 import wave
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -45,6 +45,7 @@ class Call:
     code: str = ""
     encrypted: bool = False
     headers: int | None = None
+    basis: str = "onset"
 
 
 class Decoder(Protocol):
@@ -106,7 +107,59 @@ def decode(
             out.writeframes(bytes(decoder.rate))
     execute = getattr(decoder, "execute", run)
     execute(decoder.command(tx.mode, name), folder, data.size / decoder.rate)
-    return decoder.read(folder, tx)
+    calls, fixes = decoder.read(folder, tx)
+    if isinstance(decoder, Dsd) and (
+        fixes or (calls and tx.mode == "dmr" and tx.stop - tx.first > RATE)
+    ):
+        return _locate(tx, iq, calls, fixes)
+    return calls, fixes
+
+
+def _locate(
+    tx: Transmission, iq: IQ, calls: list[Call], fixes: list[Fix]
+) -> tuple[list[Call], list[Fix]]:
+    """Use checked frames on the recording clock. DSD logs carry no sample offsets."""
+    from airsweeper import listen_dmr
+    from airsweeper.listen import dstar, fusion, m17
+
+    samples: dict[tuple[float, float], list[int]] = defaultdict(list)
+    previous: dict[tuple[str, str], int] = {}
+    headers: dict[tuple[str, str], list[int]] = defaultdict(list)
+    part = iq[tx.first : tx.stop]
+    if tx.mode == "dmr":
+        frames = ((round(delay * RATE), data) for delay, _, data in listen_dmr.read(part, RATE)[0])
+    elif fixes and tx.mode in ("dstar", "ysf", "m17"):
+        frames = {"dstar": dstar.frames, "ysf": fusion.frames, "m17": m17.frames}[tx.mode](part)
+    else:
+        return calls, fixes
+    for offset, fields in frames:
+        at = tx.first + offset
+        if "latitude" in fields and fields.get("type") != "nmea":
+            samples[fields["latitude"], fields["longitude"]].append(at)
+        if fields.get("type") == "voice link header" and not fields.get("protected"):
+            pair = str(fields["source"]), str(fields["destination"])
+            if at - previous.get(pair, -RATE) > RATE // 2:
+                headers[pair].append(at)
+            previous[pair] = at
+    timed = []
+    for call in calls:
+        pair = call.source, call.talkgroup
+        starts = headers.get(pair, [])
+        if (
+            len(starts) == 1
+            and not call.encrypted
+            and sum((c.source, c.talkgroup) == pair for c in calls) == 1
+        ):
+            call = replace(call, sample=starts[0], basis="link")
+        timed.append(call)
+    placed = []
+    for fix in fixes:
+        offsets = samples.get((fix.latitude, fix.longitude), [])
+        if offsets:
+            placed.extend(replace(fix, sample=s - tx.onset) for s in offsets)
+        else:
+            placed.append(replace(fix, window=(tx.stop - tx.onset) / RATE))
+    return timed, placed
 
 
 def _id(value: str) -> str:
@@ -202,6 +255,7 @@ class Dsd:
                     codes.get(pair, ""),
                     blocked,
                     headers.get(pair),
+                    "elapsed" if sample != tx.onset else "onset",
                 )
             )
             used.add(pair)

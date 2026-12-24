@@ -58,6 +58,7 @@ class _Preamble:
     share: float
     sync: int | None
     header: tuple[int, int, bool] | None
+    clock: tuple[int, int, float, bool] | None = None
 
 
 def _lines(
@@ -161,6 +162,7 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     extra = 2 if factor < 7 else 0
     end = begin + (8 + extra) * size
     header = None
+    clock = None
     if end <= chips.size:
         # Phase advance across repeated up-chirps gives the fraction of a
         # bin that remains after aligning the two directions.
@@ -193,13 +195,15 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
             ):
                 header = _header(offsets[extra:], factor)
                 if header is not None:
+                    pilot_bin = int(np.argmax(abs(fft.fft(reference * ref, 2 * size))))
+                    clock = (begin + shift + extra * size, pilot_bin, frac, delta == 0.5)
                     break
     if header is None:
         run = share[first : last + 1] > SHARE
         strong_start, strong_end = _longest_run(run[:-1] & run[1:])
         if strong_end - strong_start < CHIRPS - 1 or np.min(down_share[turn : turn + 2]) < SHARE:
             return None
-    return _Preamble(bandwidth_hz, factor, strength, word, header)
+    return _Preamble(bandwidth_hz, factor, strength, word, header, clock)
 
 
 def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | None:

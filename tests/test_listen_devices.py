@@ -75,6 +75,12 @@ def test_command(tmp_path, mode):
             for protocol, passed, check, sample, fields in rows:
                 assert protocol == mode and passed == 1 and check and 0 <= sample < len(iq)
                 assert json.loads(fields)["decoder"].startswith("listen_")
+                if mode == "lora":
+                    data = json.loads(fields)["decoded"]
+                    assert check == "LoRa PHY CRC-16"
+                    assert data["network"] == "meshtastic"
+                    assert data["packet_id"] == 0x0B0A0908
+                    assert "body_hex" not in data
             counts.append(len(rows))
     assert counts[0] == counts[1]
 

@@ -24,6 +24,7 @@ class Fix:
     latitude: float
     longitude: float
     sample: int = 0
+    window: float | None = None
 
 
 def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:

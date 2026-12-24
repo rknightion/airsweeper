@@ -170,6 +170,9 @@ def transmissions(iq: IQ, mode: str) -> Iterator[Transmission]:
                 power = (np.abs(rows) ** 2).mean(axis=1)
                 high = float(np.percentile(power, 90))
                 onset = first + int(np.argmax(power > high * 0.45)) * size
+                # A steady unmodulated carrier may precede the first sync by minutes.
+                if run.first - onset > RATE:
+                    onset = run.first
             else:
                 onset = run.first
                 left = max(first, run.first - pad)

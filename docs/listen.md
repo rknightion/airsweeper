@@ -102,8 +102,11 @@ with the POCSAG and FLEX_NEXT demodulators. Tests used version 1.6.2.
 The reader sends it raw demodulated samples on standard input. It saves private
 pages and recipient addresses in SQLite, with no decoder output on the console.
 
-Page times mark the start of the contiguous input channel. The tool supplies no
-sample offsets. Every clock gets one continuous stream, even across 30-second
+The reader times a POCSAG address word by its exact BCH and parity and a
+FLEX frame by its sync and checked cycle and frame number. It pairs repeats
+in order. If the match is ambiguous, `time_basis=range` marks the start of
+the input and `time_window_s` gives its length. Every clock gets one
+continuous stream, even across 30-second
 filter blocks. Long inputs need temporary space for two PCM streams (about
 320 MB per hour per channel). The reader keeps the
 fixed clock and a clock fitted to the signal. It counts checked words once per
@@ -234,8 +237,20 @@ Use `--mode` with one of the following names.
 * Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x` and `v23-kermit`.
 * Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
 * Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
-* Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload.
+* Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload. With a passing PHY CRC-16, the reader returns clear LoRa APRS text or public Meshtastic and LoRaWAN data headers. The Meshtastic application port is inside the protected body. LoRaWAN exposes the low 16 bits of the counter and an optional port. Its MIC is unchecked. Other bodies stay private.
 
 For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
 
 Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000` and `fsk-2504` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
+
+
+### Times from external readers
+
+rtl_433 gives a relative packet time. The reader subtracts its leading pad and
+adds the channel offset. M17 data uses the sample of the checked setup frame.
+For dsd-fme the first call follows RF onset or the first sync after a long
+carrier. A unique checked DMR link header takes precedence (`time_basis=link`).
+Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
+is an estimate within the transmission from `onset_utc` for `time_window_s`,
+since audio can omit pauses. Checked DSD positions use matching native frames
+or a transmission range. FreeDV has a Codec2 loopback test only in this tree.
