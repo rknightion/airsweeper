@@ -86,3 +86,48 @@ def test_other_signals_are_not_broadcast() -> None:
     seen = analyse(places, CENTRE, 1.0, detectors=NAMES)
     assert len(seen) >= len(places)
     assert _surest(seen) < Certainty.MEASURED
+
+
+def test_five_blocks_can_begin_at_any_offset_word() -> None:
+    from airsweeper.detectors.broadcast import _blocks
+    from airsweeper.synth.broadcast import _rds_bits
+
+    bits = _rds_bits(8 * 26)
+    for start in range(0, 4 * 26, 26):
+        window = bits[start : start + 5 * 26].copy()
+        assert _blocks(window)[:2] == (5, 5)
+        window[47] ^= 1
+        assert _blocks(window)[0] < 5
+
+
+def test_short_cut_requires_a_checked_run() -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.broadcast import BroadcastFm
+    from airsweeper.model import Candidate, Span
+
+    reader = BroadcastFm()
+    rng = np.random.default_rng(59)
+    for kind in ("rds", "wfm"):
+        g = generators()[kind]
+        rate = int(g.rate_hz)
+        wave = g.make(rng, 0.32)
+        x = wave[rate // 20 : rate // 5]
+        spans = (Span(0, len(x) / rate),)
+        c = Candidate(0, CENTRE - 90000, CENTRE + 90000, CENTRE, 20, -30, 1, spans)
+        assert reader.wants(c)
+        for y, expected in [
+            (x, kind == "rds"),
+            (rng.permutation(x), False),
+            (x[: rate // 10], False),
+            (
+                (x * np.exp(2j * np.pi * 30000 * np.arange(x.size) / rate)).astype(np.complex64),
+                False,
+            ),
+        ]:
+            ch = Channel(c, rate, y, (Span(0, len(y) / rate),), 0.001)
+            hits = list(reader.examine(ch, Context(CENTRE, rate, len(y) / rate)))
+            assert [h.type for h in hits] == (["rds"] if expected else [])
+            if hits:
+                assert hits[0].certainty == Certainty.DECODED
+                assert int(hits[0].facts["rds_blocks"]) >= 5
