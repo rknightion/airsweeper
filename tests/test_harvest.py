@@ -305,7 +305,7 @@ def test_packet_window(tmp_path: Path) -> None:
             task.rows.assert_called_with(2)
             stats = task.stage.call_args.kwargs
             assert (stats["passed"], stats["failed"], stats["results"]) == (14, 2, 2)
-            assert len(stats["build"]) == 64 and stats["version"] == 1
+            assert len(stats["build"]) == 64 and stats["version"] == plan[0].version
             assert [
                 tuple(v)
                 for v in db.execute(
@@ -715,8 +715,12 @@ def test_local_burst_thresholds(tmp_path: Path) -> None:
         for t in {1: [1.05], 2: [0.05001, 0.5], 3: []}[len(sizes)]:
             yield t, "CRC", {"frame_hex": "0102"}
 
-    assert [t for t, _, _ in events.short_packets(channel, "e9ca", checked)] == [1.05, 1.5]
-    assert sizes == [(100_000, 110_000), (100_000, 110_000), (100_000, 25_000)]
+    assert [t for t, _, _ in events.short_packets(channel, "fhss-23000", checked)] == [1.05, 1.5]
+    assert sizes == [(100_000, 120_000), (100_000, 120_000), (100_000, 25_000)]
+    # The E9CA reader now chooses the cuts at the envelope edges.
+    sizes.clear()
+    assert [t for t, _, _ in events.short_packets(channel, "e9ca", checked)] == [1.05]
+    assert sizes == [(100_000, 225_000)]
 
 
 def test_checked_frame_in_two_cuts() -> None:

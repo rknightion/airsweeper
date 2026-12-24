@@ -5,10 +5,11 @@ from scipy import ndimage
 
 from airsweeper.channel import Channel
 from airsweeper.detectors import srd
+from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 2
+VERSION = 3
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -99,6 +100,15 @@ def frames(iq, rate, mode):
                 for frame in cc50._packets(iq[a:b], rate):
                     yield float(a / rate + frame.onset / cc50.RATE), frame, float(cc50.RATE)
         return
+    if mode == "e9ca":
+        for a, b in transmissions(iq, rate):
+            for t, frame, baud in _fixed_frames(iq[a:b], rate, mode):
+                yield a / rate + t, frame, baud
+        return
+    yield from _fixed_frames(iq, rate, mode)
+
+
+def _fixed_frames(iq, rate, mode):
     for burst in bursts(iq, rate, mode):
         seen = set()
         for spec in srd.MODES:

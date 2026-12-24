@@ -298,3 +298,18 @@ def crossing_pages(speed: int) -> IQ:
         at = round((second - middle) * RATE)
         iq[at : at + len(burst)] = burst
     return iq
+
+
+def adjacent_pages(address_errors=0, text_errors=0):
+    """Two identical address-only calls before a message, then checked idle."""
+    frame, words = _pocsag_message(np.random.default_rng(11), 1)
+    idle = bits_of(POCSAG_IDLE, 32)
+    message = [word.copy() for word in words]
+    message[0][:address_errors] ^= 1
+    message[1][:text_errors] ^= 1
+    slots = [words[0], words[0], *[idle] * (frame * 2 - 2), *message]
+    assert len(slots) <= 15
+    bits = np.concatenate(
+        [np.tile([1, 0], 288), bits_of(POCSAG_SYNC, 32), *slots, *[idle] * (16 - len(slots))]
+    )
+    return fm(_hold(4500.0 * (1 - 2.0 * bits), 1200), RATE)

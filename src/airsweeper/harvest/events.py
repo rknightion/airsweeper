@@ -126,7 +126,10 @@ def short_packets(channel: Channel, mode: str, reader):
         if target == channel.rate_hz
         else resample_poly(channel.iq, target // common, channel.rate_hz // common)
     )
-    margin = target // 10 if mode == "e9ca" else target // 5
+    if mode == "e9ca":
+        yield from reader(iq, target, mode)
+        return
+    margin = target // 5
     # Try both windows near a boundary. A burst can be too weak to see
     # beside an earlier neighbour. Suppress only repeated checks of the
     # same bytes at the same onset, keeping later repeats.
@@ -142,8 +145,79 @@ def short_packets(channel: Channel, mode: str, reader):
             yield onset, check, fields
 
 
+class PageJoin:
+    """Recover pages straddling successive cuts on one tuning in one recording."""
+
+    HISTORY_SECONDS = 4
+
+    def __init__(self):
+        self.tail = np.empty(0, np.complex64)
+        self.rate = 0
+        self.stop = 0
+        self.seen = []
+
+    def join(self, channel, mode, rows, extra=None):
+        from airsweeper import listen_paging, listen_store
+
+        rate = channel.rate_hz
+        first = round(channel.times[0].start * rate)
+        overlap = self.stop - first
+        # Use the existing samples once. No resampling across a gap, a
+        # different channel rate, a backward seek or an unrelated file.
+        if rate != self.rate or not 0 <= overlap < min(len(self.tail), len(channel.iq)):
+            self.tail = np.empty(0, np.complex64)
+            self.seen = []
+            self.stop = first
+            overlap = 0
+        guard = self.HISTORY_SECONDS * rate
+        prior = self.tail[: len(self.tail) - overlap]
+        seen = list(self.seen)
+        fresh = []
+        for t, check, d in rows:
+            at = first + round(t * rate)
+            key = listen_store.page_identity(d)
+            if (
+                check
+                and at < self.stop
+                and any(k == key and abs(at - u) < rate * 0.005 for u, k in self.seen)
+            ):
+                continue
+            fresh.append((t, check, d))
+            if check:
+                seen.append((at, key))
+        # Only the ordinary pass owns the word counters. A replay
+        # replaces a range by onset, so read through its right edge too.
+        seams = []
+        end = first + len(channel.iq)
+        if len(prior):
+            seams.append((first - len(prior), np.concatenate([prior, channel.iq[:guard]])))
+        if extra is not None and len(extra.iq) > len(channel.iq):
+            start = max(0, len(channel.iq) - guard)
+            seams.append((first + start, extra.iq[start : len(channel.iq) + guard]))
+        for origin, seam in seams:
+            for t, check, d in listen_paging.read(seam, rate, mode)[0]:
+                at = origin + round(t * rate)
+                if not check or at >= end or d["time_basis"] == "range":
+                    continue
+                if extra is not None and at < max(first, self.stop):
+                    continue
+                key = listen_store.page_identity(d)
+                if not any(key == k and abs(at - u) < rate * 0.005 for u, k in seen):
+                    fresh.append(((at - first) / rate, check, d))
+                    seen.append((at, key))
+        self.rate = rate
+        self.stop = first + len(channel.iq)
+        self.tail = (
+            np.concatenate([prior, channel.iq])[-guard:].copy()
+            if len(channel.iq) < guard
+            else channel.iq[-guard:].copy()
+        )
+        self.seen = [(u, k) for u, k in seen if u >= self.stop - guard]
+        return sorted(fresh, key=lambda r: r[0])
+
+
 def packets(
-    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None
+    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
 
@@ -176,6 +250,8 @@ def packets(
             raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode)
+        if history is not None and mode in ("pocsag", "flex"):
+            raw = history.join(channel, mode, raw, extra)
     else:
         if not decoder.startswith("packet-"):
             reader = listen_fields.narrow
@@ -223,7 +299,7 @@ def packets(
                     item[key] = decoded[key]
             output.append(("observations", item))
             continue
-        if not check:
+        if not check and not (mode == "pocsag" and decoded.get("certainty") == "uncertain"):
             continue
         if "time_window_s" in decoded:
             basis = decoded.get("time_basis", "range")
@@ -239,7 +315,7 @@ def packets(
                 ordinal = copies.get(key, 0)
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
-        item.update(passed=True, check=check, decoded=decoded if retain else {})
+        item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
             if isinstance(decoded.get(field), (int, float)):
                 item[field] = decoded[field]

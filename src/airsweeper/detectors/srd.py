@@ -1120,7 +1120,10 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
                         yield frame, rate_hz / step
         return
     grids = []
-    for phase in (0.5, 0.25, 0.75, 0.0):
+    phases = (0.5, 0.25, 0.75, 0.0)
+    if mode.name == "E9CA":
+        phases += (0.125, 0.375, 0.625, 0.875)
+    for phase in phases:
         # A fractional step can round the last point up to the exclusive end.
         at = np.arange(phase * period, track.size, period).astype(int)
         at = at[at < track.size]
@@ -1131,7 +1134,15 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
                 return
         else:
             grids.append(track[at])
-    if mode.name in {"E9CA", "NB"}:
+    if mode.name == "E9CA":
+        # The strongest separation can be a neighbouring tone. Keep the
+        # first phase with an exact training sequence, sync and frame CRC.
+        for grid in sorted(grids, key=lambda v: float(v.std()), reverse=True):
+            if hits := list(_frames(grid, mode)):
+                for frame in hits:
+                    yield frame, rate_hz / period
+                return
+    elif mode.name == "NB":
         # Lock to the greatest tone separation before reading the CRC.
         # A late sample can miss the last bit.
         for frame in _frames(max(grids, key=lambda v: float(v.std())), mode):

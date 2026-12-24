@@ -223,13 +223,13 @@ def packets(iq, rate, mode):
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     result = module.read(iq, rate, mode)
-    for delay, check, item in result[0] if module.NAME == "multimon-ng" else result:
+    for delay, check, item in result[0] if mode in ("pocsag", "flex") else result:
         if item.get("encrypted") or item.get("protected"):
             continue
         if mode in MEASUREMENT_READERS:
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
-        elif check:
+        elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):
             yield delay, check, item
 
 

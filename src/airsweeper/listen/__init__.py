@@ -516,7 +516,7 @@ def decode_channel(
                     "frequency_hz": hz,
                     "mode": mode,
                     "check": check,
-                    "passed": True,
+                    "passed": bool(check),
                     "decoded": fields,
                 }
             )

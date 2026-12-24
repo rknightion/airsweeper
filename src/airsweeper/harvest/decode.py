@@ -103,6 +103,37 @@ def reader_version(name: str) -> int:
     return 1
 
 
+@dataclass(frozen=True)
+class ReaderContext:
+    """Time in seconds needed by both the streaming and saved-cut paths."""
+
+    before: int = 0
+    ahead: float = 0
+    packet_history: type | None = None
+    adjacent: bool = False
+
+    @property
+    def owns_overlap(self) -> bool:
+        return bool(self.before and self.ahead)
+
+
+def reader_context(name: str) -> ReaderContext:
+    if name.startswith("listen-"):
+        mode = name[7:]
+        return ReaderContext(
+            amateur.HISTORY.get(mode, 0),
+            amateur.RIGHT.get(mode, 0),
+            adjacent=mode in amateur.CALLS,
+        )
+    if name in ("packet-pocsag", "packet-flex"):
+        seconds = events.PageJoin.HISTORY_SECONDS
+        return ReaderContext(seconds, seconds, events.PageJoin)
+    if name in ("packet-dme", "packet-nav-ident"):
+        module = import_module("airsweeper." + MODULES[name[7:]])
+        return ReaderContext(module.HISTORY_SECONDS, packet_history=module.History)
+    return ReaderContext()
+
+
 @cache
 def build(name: str) -> str:
     from airsweeper import listen
@@ -119,6 +150,14 @@ def build(name: str) -> str:
             companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
             if companion.is_file():
                 files.append(companion)
+        if name in {
+            "packet-pocsag",
+            "packet-flex",
+            "packet-x3d",
+            "packet-toyota-tpms",
+            "packet-e9ca",
+        }:
+            files.append(Path(listen_fields.__file__).with_name("listen_bursts.py"))
         if name.startswith("packet-"):
             module = Path(listen_fields.__file__).with_name(
                 MODULES.get(name[7:], "listen_fields") + ".py"
@@ -406,11 +445,20 @@ def _scan(
         )
         disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
-        histories = {
-            request: import_module("airsweeper." + MODULES[request.decoder[7:]]).History()
-            for request in work.requests
-            if request.decoder in ("packet-dme", "packet-nav-ident")
-        }
+        histories = {}
+        frames_before = {}
+        future = {}
+        calls = set()
+        for req in work.requests:
+            ctx = reader_context(req.decoder)
+            if ctx.packet_history is not None:
+                histories[req] = ctx.packet_history()
+            elif ctx.before:
+                frames_before[req] = amateur.FrameHistory(ctx.before, adjacent=ctx.adjacent)
+            if ctx.adjacent:
+                calls.add(req.tuning)
+            if ctx.ahead:
+                future[req.tuning] = max(future.get(req.tuning, 0.0), ctx.ahead)
         frames = source(
             work, set(by_tune), digest.update if digest else None, disk.update if disk else None
         )
@@ -419,20 +467,6 @@ def _scan(
             for r in work.requests
             if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
         }
-        frames_before = {
-            req: amateur.FrameHistory(
-                amateur.HISTORY[req.decoder[7:]], adjacent=req.decoder[7:] in amateur.CALLS
-            )
-            for req in work.requests
-            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.HISTORY
-        }
-        future = {}
-        for req in work.requests:
-            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.RIGHT:
-                future[req.tuning] = max(
-                    future.get(req.tuning, 0.0), amateur.RIGHT[req.decoder[7:]]
-                )
-        calls = {r.tuning for r in frames_before if r.decoder[7:] in amateur.CALLS}
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
         for (minute, tune, channel, stop), extra in amateur.extended(
             frames, future, calls, staging
@@ -517,7 +551,12 @@ def _scan(
                     best = None
                     if name in PACKETS:
                         out, counts = events.packets(
-                            meta, channel, name, work.retain, history=histories.get(request)
+                            meta,
+                            channel,
+                            name,
+                            work.retain,
+                            history=histories.get(request),
+                            extra=extra,
                         )
                         if counts is not None:
                             row.checked_words += counts[0]
@@ -614,7 +653,13 @@ def _scan(
                     if saved and saved.get("warm_up"):
                         timings[request.decoder] += time.monotonic() - before
                         continue
-                    present = bool(out) or (request in joins and joins[request].present)
+                    # Uncertain pages stay local and cannot certify a find.
+                    found = (
+                        sum(bool(r.get("passed")) for _, r in out)
+                        if name == "packet-pocsag"
+                        else len(out)
+                    )
+                    present = bool(found) or (request in joins and joins[request].present)
                     if present and name in EXTRA:
                         row.state = "found"
                         row.protocol = (
@@ -622,7 +667,7 @@ def _scan(
                             if name.startswith("listen-")
                             else name.removeprefix("packet-")
                         )
-                        row.frames += len(out)
+                        row.frames += found
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
