@@ -434,3 +434,22 @@ def test_equal_aprs_packets_keep_both_receptions_once():
     hits = list(aprs(np.pad(burst, (5 * RATE, RATE))))
     assert len(hits) == 2
     assert hits[1].sample - hits[0].sample > RATE // 20
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_gapless_change_keeps_both_inputs_and_dates(reverse):
+    rng = np.random.default_rng(15)
+    dmr = f.make_dmr_base(rng, 3)
+    # Start at the preamble, without the usual synthetic lead or tail.
+    m17 = f.make_m17(rng, 4)[RATE // 10 : 31 * RATE // 10]
+    parts = [("dmr", dmr), ("m17", m17)]
+    if reverse:
+        parts.reverse()
+    iq = np.concatenate([x for _, x in parts])
+    calls = list(transmissions(iq, "auto"))
+    assert [c.mode for c in calls] == [m for m, _ in parts]
+    first, second = calls
+    assert first.first == 0 and first.stop >= 3 * RATE
+    assert second.first <= 3 * RATE and second.stop == 6 * RATE
+    assert first.onset == pytest.approx(0, abs=RATE // 100)
+    assert second.onset == pytest.approx(3 * RATE, abs=RATE // 20)
