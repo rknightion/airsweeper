@@ -2014,3 +2014,133 @@ def test_call_identity_gap_limit_and_late_privacy(tmp_path: Path, call_codec) ->
     assert not second[-1][1]["file"]
     assert second[-1][1]["seconds"] == 1.8
     assert len(list(audio.glob("*.mp3"))) == 5
+
+
+@pytest.mark.parametrize("length", [6, 90])
+@pytest.mark.parametrize("step", [60, 4])
+def test_voice_replay_follows_owned_start(
+    tmp_path: Path, length: int, step: int, call_codec
+) -> None:
+    import json
+    from argparse import Namespace
+    from dataclasses import replace
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper import listen
+    from airsweeper.harvest import backfill, decode, parse, store
+    from airsweeper.harvest.stream import Filter
+    from airsweeper.synth.scene import write_scene
+
+    rate = 12000
+    write_scene(tmp_path, "audio", np.zeros(172 * rate, "complex64"), CENTRE, rate)
+    source = tmp_path / "audio.sigmf-meta"
+    name = "listen-nfm"
+    starts = [(59, length), (159, 13)]
+    acquisitions = []
+
+    def receiver(cut, hz, iq, mode, *, work, codec):
+        acquisitions.append((cut.first / rate, cut.stop / rate))
+        batch = listen.Batch()
+        for at, span in starts:
+            first = max(cut.first, at * rate)
+            stop = min(cut.stop, (at + span) * rate)
+            if first >= stop:
+                continue
+            seconds = (stop - first) / rate
+            file = f"call-{at}.wav"
+            _silence(work / file, seconds)
+            batch.calls.append(
+                {
+                    "sample_offset": first,
+                    "mode": mode,
+                    "frequency_hz": hz,
+                    "status": "audio",
+                    "seconds": seconds,
+                    "file": file,
+                    "utc": (cut.start + timedelta(seconds=(first - cut.first) / rate)).isoformat(),
+                }
+            )
+        return batch
+
+    with (
+        patch.object(listen, "decode_channel", new=receiver),
+        patch.object(Filter, "seconds", step),
+        patch("airsweeper.harvest.amateur.RESIDENT_LIMIT", 0),
+        store.connect(tmp_path, {}) as (db, ident),
+    ):
+        job = store.claim(
+            db, source, parse([f"{CENTRE}:8000:{name}"]), 0, False, False, tmp_path, True, False
+        )
+        assert job
+        original = decode.scan(job, None)
+        assert not original[1]
+        assert acquisitions == [(0, 61), (59, 121), (119, 172)]
+        store.finish(db, ident, job, *original)
+        query = "select sample_offset,seconds,mp3 from calls order by sample_offset"
+        expected = db.execute(query).fetchall()
+        assert [(offset / rate, seconds) for offset, seconds, _ in expected] == starts
+        args = Namespace(reader=name, read_from="original", slices=None)
+        for second in [59, 60, 159]:
+            cut = json.loads(
+                db.execute(
+                    "select cut from intervals where sample_offset<=? order by sample_offset desc limit 1",
+                    (second * rate,),
+                ).fetchone()[0]
+            )
+            assert backfill.locate(args, tmp_path, backfill.Plan(), str(source), job.meta, cut)
+            target = replace(job, saved=(cut,))
+            replay = backfill.history(target, db, args, backfill.Plan())
+            assert replay
+            result = decode.scan(replay, None)
+            assert not result[1]
+            found = [
+                (item["sample_offset"] / rate, item["seconds"])
+                for row in result[0].values()
+                for kind, item in row.output
+                if kind == "calls"
+            ]
+            assert found == [
+                (start, duration)
+                for start, duration in starts
+                if cut["start"] <= start < cut["stop"]
+            ]
+            store.finish(db, ident, target, *result)
+            assert db.execute(query).fetchall() == expected
+        # A partial retry cannot erase a previously complete clip.
+        for row in original[0].values():
+            for kind, item in row.output:
+                if kind == "calls":
+                    item["seconds"] = 1
+        store.finish(db, ident, job, *original)
+        assert db.execute(query).fetchall() == expected
+
+
+def test_voice_flush_failure_is_local(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper.harvest import decode, parse, store
+    from airsweeper.harvest.calls import Calls
+    from airsweeper.synth.scene import write_scene
+
+    write_scene(tmp_path, "end", np.zeros(12000, "complex64"), CENTRE, 12000)
+    with (
+        patch.object(Calls, "finish", side_effect=ValueError("encoder")),
+        patch.object(decode.events, "voice", return_value=[]),
+        store.connect(tmp_path, {}) as (db, ident),
+    ):
+        plan = parse([f"{CENTRE}:8000:{name}" for name in ("listen-nfm", "observe")])
+        job = store.claim(
+            db, tmp_path / "end.sigmf-meta", plan, 0, False, False, tmp_path, True, False
+        )
+        assert job
+        output = decode.scan(job, None)
+        assert {req.decoder: error for req, error in output[1].items()} == {
+            "listen-nfm": "ValueError"
+        }
+        assert {req.decoder for req, _ in output[0]} == {"observe"}
+        store.finish(db, ident, job, *output)

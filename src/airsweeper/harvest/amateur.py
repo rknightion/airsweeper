@@ -7,6 +7,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
 from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryFile
 
 import numpy as np
 
@@ -132,28 +134,65 @@ def context(parts: deque[Window], seconds: float) -> Channel:
     )
 
 
+RESIDENT_LIMIT = 128 * 1024**2
+
+
 def extended(
-    stream: Iterable[Window], needed: dict[Tuning, float], calls: set[Tuning] | None = None
+    stream: Iterable[Window],
+    needed: dict[Tuning, float],
+    calls: set[Tuning] | None = None,
+    scratch: Path | None = None,
 ) -> Iterator[tuple[Window, Channel]]:
+    """Let acquisition and squelch see the same minute on busy and quiet banks."""
     pending: dict[Tuning, deque[Window]] = {}
+    resident = 0
+
+    def lookahead(tune: Tuning, parts: deque[Window]) -> float:
+        core = parts[0][2]
+        times = core.times[0]
+        if calls and tune in calls and times.start % 60 == 0:
+            return max(needed[tune], times.start + 61 - times.stop)
+        return needed[tune]
+
+    def ready(tune: Tuning, parts: deque[Window]) -> tuple[Window, Channel]:
+        nonlocal resident
+        first = parts[0][2]
+        if not isinstance(first.iq, np.memmap):
+            resident -= first.iq.nbytes
+        ahead = lookahead(tune, parts)
+        # Retain the adjacent core for a DMR privacy retry on a minute boundary.
+        if calls and tune in calls and first.times[0].start % 60 == 0:
+            ahead = max(ahead, 60)
+        extra = context(parts, ahead)
+        return parts.popleft(), extra
+
     for frame in stream:
-        _, tune, channel, _ = frame
+        minute, tune, channel, stop = frame
         if tune not in needed:
             yield frame, channel
             continue
         parts = pending.setdefault(tune, deque())
-        parts.append(frame)
-        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + needed[tune]:
-            extended_channel = context(
-                parts, max(needed[tune], 60) if calls and tune in calls else needed[tune]
+        if scratch and resident + channel.iq.nbytes > RESIDENT_LIMIT:
+            # Unlinked, process-private spill. Each mapping disappears as
+            # soon as the last core using it has been consumed.
+            with TemporaryFile(dir=scratch) as f:
+                f.write(memoryview(channel.iq).cast("B"))
+                f.flush()
+                mapped = np.memmap(f, mode="r", dtype=channel.iq.dtype, shape=channel.iq.shape)
+            channel = Channel(
+                channel.candidate, channel.rate_hz, mapped, channel.times, channel.noise_power
             )
-            yield parts.popleft(), extended_channel
+            frame = (minute, tune, channel, stop)
+        elif not isinstance(channel.iq, np.memmap):
+            resident += channel.iq.nbytes
+        parts.append(frame)
+        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + lookahead(
+            tune, parts
+        ):
+            yield ready(tune, parts)
     for tune, parts in pending.items():
         while parts:
-            extended_channel = context(
-                parts, max(needed[tune], 60) if calls and tune in calls else needed[tune]
-            )
-            yield parts.popleft(), extended_channel
+            yield ready(tune, parts)
 
 
 def slots(channel: Channel, origin: str, mode: str, stop: float) -> Channel | None:

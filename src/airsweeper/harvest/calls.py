@@ -33,7 +33,13 @@ class Calls:
         self.meta = meta
         self.root = folder / "audio"
         self.open: dict[tuple, Part] = {}
+        self.batch: list[tuple[str, dict]] = []
+        self.next_sample = -1
+        self.until = -1
         self.present = False
+        # A full scan may enter an active call after a gap. On replay, only
+        # starts owned by a selected core may create new rows.
+        self.owned: bool | None = None
 
     def _tick(self, sample: int) -> int:
         return round(sample * RATE / self.meta.rate_hz)
@@ -109,6 +115,8 @@ class Calls:
                     link = self.open[key].row["sample_offset"]
                     self._close(key)
                 if key not in self.open:
+                    if self.owned is False or (self.owned and onset < left and link is None):
+                        break
                     at = round(start * self.meta.rate_hz / RATE)
                     utc = datetime.fromisoformat(self.meta.start) + timedelta(seconds=start / RATE)
                     row = {**item, "sample_offset": at, "utc": utc.isoformat(), "file": ""}

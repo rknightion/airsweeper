@@ -427,7 +427,10 @@ def _scan(
                     future.get(req.tuning, 0.0), amateur.RIGHT[req.decoder[7:]]
                 )
         calls = {r.tuning for r in frames_before if r.decoder[7:] in amateur.CALLS}
-        for (minute, tune, channel, stop), extra in amateur.extended(frames, future, calls):
+        targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
+        for (minute, tune, channel, stop), extra in amateur.extended(
+            frames, future, calls, staging
+        ):
             widened = {
                 req: frames_before[req].feed(channel, extra)
                 for req in by_tune[tune]
@@ -440,6 +443,15 @@ def _scan(
             forced = not work.gated or active or bool(work.saved)
             first = round(channel.times[0].start * meta.rate_hz)
             saved = retained.get((tune.centre, tune.width, channel.times[0].start))
+            if (
+                saved
+                and saved.get("warm_up")
+                and targets
+                and minute > max(targets)
+                and len(joins) == len(work.requests)
+                and not any(c.open for c in joins.values())
+            ):
+                break
             encoded = (
                 slices.quantise(channel)
                 if work.retain and not work.saved and (forced or sampled(work, tune, minute))
@@ -507,7 +519,16 @@ def _scan(
                     elif name.startswith("listen-"):
                         mode = name[7:]
                         if mode in amateur.RIGHT:
-                            if saved and saved.get("warm_up"):
+                            if saved and request in joins:
+                                joins[request].owned = not saved.get("warm_up")
+                            if (
+                                saved
+                                and saved.get("warm_up")
+                                and (
+                                    request not in joins
+                                    or (not joins[request].open and minute not in targets)
+                                )
+                            ):
                                 continue
                             own = first
                             if request in widened:
@@ -632,7 +653,10 @@ def _scan(
             started = time.monotonic()
         for req, collector in joins.items():
             if req not in errors:
-                collector.finish()
+                try:
+                    collector.finish()
+                except Exception as exc:  # noqa: BLE001 - same request boundary as feed
+                    errors[req] = type(exc).__name__
         for row in rows.values():
             row.output = [
                 (kind, item)

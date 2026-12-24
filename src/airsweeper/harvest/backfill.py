@@ -19,6 +19,7 @@ from airsweeper import listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
 from . import Incomplete, amateur, parse, slices, store
+from .calls import MAX_SAMPLES, RATE
 from .decode import Work, build, scan
 
 
@@ -258,7 +259,9 @@ def history(
             start = offset
     expanded = replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
     if packet in amateur.HISTORY:
-        return following(expanded, db, args, plan, 60 if packet in amateur.CALLS else 1)
+        return following(
+            expanded, db, args, plan, MAX_SAMPLES / RATE if packet in amateur.CALLS else 1
+        )
     return expanded
 
 

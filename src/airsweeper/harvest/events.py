@@ -524,10 +524,18 @@ def call_window(
 
     from airsweeper.model import Span
 
+    if first == calls.next_sample and stop <= calls.until:
+        calls.next_sample = stop
+        return calls.feed(calls.batch, first, stop)
     rate = merged.rate_hz
     start = merged.times[0].start
     left = max(0, round((core.times[0].start - start - 1) * rate))
-    right = min(len(merged.iq), round((core.times[-1].stop - start + 1) * rate))
+    # Decode a single contiguous minute once. Core ownership still cuts
+    # the resulting samples on the actual four- or sixty-second boundaries.
+    end = core.times[-1].stop
+    if first % (60 * meta.rate_hz) == 0:
+        end = max(end, first / meta.rate_hz + 60)
+    right = min(len(merged.iq), round((end - start + 1) * rate))
     times = (Span(start + left / rate, start + right / rate),)
     narrow = Channel(
         replace(core.candidate, spans=times), rate, merged.iq[left:right], times, core.noise_power
@@ -546,4 +554,7 @@ def call_window(
             for kind, row in voice(meta, merged, mode, folder, path, pcm=True)
             if kind == "calls"
         )
+    calls.batch = batch
+    calls.next_sample = stop
+    calls.until = round(min(end, merged.times[-1].stop) * meta.rate_hz)
     return calls.feed(batch, first, stop)
