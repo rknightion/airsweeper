@@ -259,6 +259,8 @@ def decode_channel(
         "telemetry-4fsk",
         "fusion-data",
         "tetra-bsch",
+        "dstar-data",
+        "m17-data",
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
@@ -279,6 +281,16 @@ def decode_channel(
 
     if mode == "tetra-bsch":
         from airsweeper.listen.tetra import read
+
+        return read(iq, cut, hz)
+
+    if mode == "dstar-data":
+        from airsweeper.listen.dstar import read
+
+        return read(iq, cut, hz)
+
+    if mode == "m17-data":
+        from airsweeper.listen.m17 import read
 
         return read(iq, cut, hz)
 
@@ -518,6 +530,8 @@ def listen(
             "telemetry-4fsk",
             "fusion-data",
             "tetra-bsch",
+            "dstar-data",
+            "m17-data",
         )
         and not save_data
     ):
@@ -542,6 +556,8 @@ def listen(
             "telemetry-4fsk",
             "fusion-data",
             "tetra-bsch",
+            "dstar-data",
+            "m17-data",
         ):
             for program in ("dsd-fme", "ffmpeg") if decoder is None else ("ffmpeg",):
                 if not shutil.which(program):

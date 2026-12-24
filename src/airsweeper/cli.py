@@ -99,6 +99,8 @@ def _parser() -> argparse.ArgumentParser:
             "telemetry-4fsk",
             "fusion-data",
             "tetra-bsch",
+            "dstar-data",
+            "m17-data",
         ),
     )
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
