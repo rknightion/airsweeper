@@ -238,6 +238,10 @@ def test_nothing_on_noise() -> None:
         ("toyota-tpms", "CRC-8", 9),
         ("si443x", "length", 29),
         ("telemetry-crc8", "MAXIM-DOW", 11),
+        ("e9ca", "PN9", 23),
+        ("fhss-23000", "ARC", 64),
+        ("mbus-2400", "A", 51),
+        ("v23-kermit", "KERMIT", 15),
     ],
 )
 def test_checked_packet(name: str, mode: str, size: int) -> None:
@@ -246,10 +250,27 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
     assert hit and not hit.content
     assert hit.facts["mode"] == mode and hit.facts["bytes"] == size
     assert int(hit.facts["frames"]) >= 1
-    assert set(hit.facts) <= {"mode", "bytes", "rate", "frames", "message", "carries"}
+    allowed = {"mode", "bytes", "rate", "frames", "message", "carries"}
+    if name == "mbus-2400":
+        assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
+        allowed.update(("blocks", "good_blocks"))
+    assert set(hit.facts) <= allowed
 
 
-@pytest.mark.parametrize("name", ["ramses2", "toyota-tpms", "si443x", "telemetry-crc8", "x3d"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ramses2",
+        "toyota-tpms",
+        "si443x",
+        "telemetry-crc8",
+        "x3d",
+        "e9ca",
+        "fhss-23000",
+        "mbus-2400",
+        "v23-kermit",
+    ],
+)
 def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     from functools import partial
 
@@ -260,14 +281,15 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     from airsweeper.synth.scene import mix
 
     generator = generators()[name]
-    rate = 500_000
-    seconds = 0.25
+    rate = 25_000 if name in {"v23-kermit", "mbus-2400"} else 500_000
+    seconds = 0.35 if name == "mbus-2400" else 0.25
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
 
     def read(wave: Generator | None) -> list:
-        places = [Placement(wave, 3250, 20)] if wave else []
+        error = 900 if rate == 25_000 else 3250
+        places = [Placement(wave, error, 20)] if wave else []
         iq = mix(places, 0, rate, seconds, np.random.default_rng(10))
         channel = Channel(candidate, rate, iq, spans, 0.0001)
         return [
@@ -294,6 +316,10 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "toyota-tpms": synth.toyota,
         "si443x": synth.si443x,
         "telemetry-crc8": synth.telemetry,
+        "e9ca": synth.e9ca,
+        "fhss-23000": synth.hopper_packet,
+        "mbus-2400": synth.mbus_2400,
+        "v23-kermit": synth.v23,
     }
     assert not read(packet(partial(makers[name], bad=True)))
     if name == "ramses2":
@@ -305,6 +331,13 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
         assert not read(packet(partial(synth.si443x, length=False)))
+    elif name == "fhss-23000":
+        assert not read(packet(partial(synth.hopper_packet, length=63)))
+        assert not read(packet(partial(synth.hopper_packet, stuck_low=True)))
+    elif name == "mbus-2400":
+        (partial_hit,) = read(packet(partial(synth.mbus_2400, damage_last=True)))
+        assert partial_hit.facts["good_blocks"] == 3
+        assert partial_hit.facts["blocks"] == 4
 
 
 @pytest.mark.parametrize("step", [1, 2])
@@ -361,6 +394,10 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("si443x", 9600, 260),
         ("si443x", 4800, 255),
         ("telemetry-crc8", 2420.25, 11),
+        ("e9ca", 10_000, 255),
+        ("fhss-23000", 23_000, 64),
+        ("mbus-2400", 2400, 255),
+        ("v23-kermit", 1200, 118),
     ],
 )
 def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float) -> None:
@@ -375,6 +412,10 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
 
     generator = generators()[name]
     makers = {
+        "e9ca": partial(synth.e9ca, payload=255),
+        "fhss-23000": synth.hopper_packet,
+        "mbus-2400": partial(synth.mbus_2400, length=255),
+        "v23-kermit": partial(synth.v23, payload=115),
         "ramses2": partial(synth.ramses, payload=64),
         "toyota-tpms": synth.toyota,
         "si443x": partial(synth.si443x, baud=int(baud), length=baud == 9600, payload=size - 5),
@@ -383,11 +424,12 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
     # Change the transmitter clock independently of the receiver sample rate.
     wave = replace(generator, make=make, rate_hz=generator.rate_hz * (1 + error))
-    rate, seconds = 500_000, 0.55
+    narrow = name in {"mbus-2400", "v23-kermit"}
+    rate, seconds = (25_000, 1.15) if narrow else (500_000, 0.55)
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
-    for places in ([], [Placement(wave, 3250, 20)]):
+    for places in ([], [Placement(wave, 900 if narrow else 3250, 20)]):
         iq = mix(places, 0, rate, seconds, np.random.default_rng(13))
         channel = Channel(candidate, rate, iq, spans, 0.0001)
         hits = list(srd.ShortRange().examine(channel, Context(0, rate, seconds)))
@@ -399,3 +441,96 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
+        if name == "mbus-2400":
+            assert hit.facts["good_blocks"] == hit.facts["blocks"] == 17
+
+
+def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
+    wave = generators()["fhss-23000"]
+    low, high = wave.band_hz
+    assert wave.raster_hz == 50_000
+    assert high - low == 57 * wave.raster_hz
+    channels = (low, low + 21 * wave.raster_hz, high)
+    placed = [
+        Placement(wave, hz + 9500, 20, start_s=i * 0.1, seconds=0.09)
+        for i, hz in enumerate(channels)
+    ]
+    seen = harness.analyse(
+        placed, 866_240_000, 0.4, rate_hz=4_800_000, detectors=[*MINE, "pocsag", "flex"]
+    )
+    named = [o for o in seen if o.named.type]
+    assert len(named) == len(channels)
+    for o, hz in zip(sorted(named, key=lambda o: o.candidate.centre_hz), channels, strict=True):
+        assert o.named.type == "fhss-23000" and o.named.certainty == Certainty.DECODED
+        assert o.candidate.low_hz < hz + 9500 < o.candidate.high_hz
+
+
+@pytest.mark.parametrize("samples", [2626, 2627])
+def test_slow_clock_stops_at_the_last_sample(samples: int) -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+
+    # At 25 kS/s the final fractional symbol step can round up to the
+    # length of the frequency track, for either 2400 or 1200 baud.
+    rate = 25_000
+    spans = (Span(0, samples / rate),)
+    c = Candidate(0, -4500, 4500, 0, 20, -30, 1, spans)
+    channel = Channel(c, rate, fm(np.zeros(samples), rate), spans, 0.0001)
+    assert not list(srd.ShortRange().examine(channel, Context(0, rate, samples / rate)))
+
+
+def test_hopper_cannot_borrow_checksum_bits_across_a_gap() -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import hopper_packet
+
+    iq = hopper_packet(np.random.default_rng(1))
+    rate = 184_000
+    # The last two symbols come from a separate visit to the channel.
+    spans = (Span(0, (iq.size - 16) / rate), Span(1, 1 + 16 / rate))
+    c = Candidate(0, -22500, 22500, 0, 20, -30, 0.03, spans)
+    channel = Channel(c, rate, iq, spans, 0.0001)
+    hits = srd.ShortRange().examine(channel, Context(0, rate, 2))
+    assert not any(hit.type == "fhss-23000" for hit in hits)
+
+
+@pytest.mark.parametrize("case", ["zero-crc", "ones-crc", "zero-body", "ones-body"])
+@pytest.mark.parametrize("mode", ["length", "fixed", "ARC", "KERMIT"])
+def test_crc_extremes_are_valid_only_on_nonconstant_bodies(mode: str, case: str) -> None:
+    from airsweeper.synth import srd as synth
+
+    # Independent vectors for CRC-16/BUYPASS, ARC and KERMIT. The last
+    # two body octets give the desired CRC with the preceding test pattern.
+    size, zero, ones = {
+        "length": (15, "18ca", "f262"),
+        "fixed": (15, "c4e0", "2e48"),
+        "ARC": (58, "09ca", "5edf"),
+        "KERMIT": (12, "75ad", "545e"),
+    }[mode]
+    valid = case.endswith("crc")
+    if valid:
+        body = [0xA5] * (size - 2) + list(bytes.fromhex(zero if case == "zero-crc" else ones))
+        if mode == "length":
+            body[4] = size - 5
+    else:
+        body = [0 if case == "zero-body" else 255] * size
+    if mode == "ARC":
+        bits = synth.hopper_bits([1, 2, 3, 64], body)
+        accepted = srd._hopper_packet(bits)
+        check = bits[-16:]
+    elif mode == "KERMIT":
+        bits = synth.v23_bits(body)
+        accepted = bool(list(srd._v23(bits)))
+        check = bits[-30:-10].reshape(2, 10)[:, 1:9].ravel()
+    else:
+        bits = synth.si443x_bits(body)
+        frames = list(srd._si443x(bits, 9600 if mode == "length" else 4800))
+        accepted = bool(frames)
+        if valid:
+            assert [(f.mode, f.size) for f in frames] == [(mode, size)]
+        check = bits[-16:]
+    if valid:
+        assert np.all(check == int(case == "ones-crc"))
+    assert accepted == valid

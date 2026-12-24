@@ -10,6 +10,10 @@ EV1527 encoder chips, and the FSK device the default framing of HopeRF RFM modul
 RAMSES II uses the Evohome protocol wiki and the framing notes for Honeywell CM921. Toyota-type TPMS uses
 the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
 RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
+E9CA uses the CC1101 packet format with a repeated sync word.
+The 23 kBd hopping format has Si443x sync and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
+serial frame uses CRC-16/KERMIT. Both reflected CRCs follow the RevEng catalogue. The 2400 baud
+meter format follows EN 13757-4 format A with mode N sync. These layouts identify no product.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from functools import partial
 
 import numpy as np
 
-from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, gfsk, random_bits
+from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, fm, gfsk, random_bits
 
 METER_ID = "10203040"
 THREE_OF_SIX = (22, 13, 14, 11, 28, 25, 26, 19, 44, 37, 38, 35, 52, 49, 50, 41)
@@ -368,9 +372,12 @@ def si443x(
 ) -> IQ:
     """Si443x with RadioHead headers, or a fixed length known to the receiver."""
     body = [*rng.bytes(4), payload if length else 255, *rng.bytes(payload)]
+    return gfsk(si443x_bits(body, bad), 480_000 // baud, 480_000, 40_000, 0)
+
+
+def si443x_bits(body: Sequence[int], bad: bool = False) -> Bits:
     check = crc(_bits(body), 0x8005, 16) ^ int(bad)
-    bits = _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
-    return gfsk(bits, 480_000 // baud, 480_000, 40_000, 0)
+    return _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
 
 
 def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | None = None) -> IQ:
@@ -395,6 +402,69 @@ def telemetry_series(rng: np.random.Generator, seconds: float, *, step: int = 1)
         out[start : start + wave.size] = wave
         sequence += step
     return out
+
+
+def e9ca(rng: np.random.Generator, *, bad: bool = False, payload: int = 23) -> IQ:
+    body = [payload, *rng.bytes(payload)]
+    check = crc(_bits(body), 0x8005, 16, 0xFFFF) ^ int(bad)
+    frame = [*body, check >> 8, check & 255]
+    mask = [int(f"{v:08b}"[::-1], 2) for v in ccitt_whitened([0] * len(frame))]
+    coded = [v ^ m for v, m in zip(frame, mask, strict=True)]
+    bits = _bits([0xAA] * 6 + [0xE9, 0xCA] * 2 + coded)
+    return gfsk(bits, 24, 240_000, 20_000, 0.5)
+
+
+def _low_first(body: Sequence[int], polynomial: int, bad: bool) -> list[int]:
+    reversed_bits = _bits(body).reshape(-1, 8)[:, ::-1].ravel()
+    value = crc(reversed_bits, polynomial, 16)
+    check = int(f"{value:016b}"[::-1], 2) ^ int(bad)
+    return [check & 255, check >> 8]
+
+
+def hopper_bits(header: Sequence[int], body: Sequence[int], bad: bool = False) -> Bits:
+    return _bits([*header, *body, *_low_first(body, 0x8005, bad)])
+
+
+def hopper_packet(
+    rng: np.random.Generator, *, bad: bool = False, length: int = 64, stuck_low: bool = False
+) -> IQ:
+    """One hop with isolated high symbols in a long run of the lower tone."""
+    body = [*rng.bytes(3), *([0] * 55)]
+    body[17] = 1
+    if stuck_low:
+        body = [0] * 58
+    packet = hopper_bits([*rng.bytes(3), length], body, bad)
+    bits = np.concatenate([_bits([0xAA] * 8 + [0x2D, 0xD4]), packet])
+    return gfsk(bits, 8, 184_000, 11_500, 0)
+
+
+def mbus_2400(
+    rng: np.random.Generator, *, bad: bool = False, damage_last: bool = False, length: int = 51
+) -> IQ:
+    head = [length, *rng.bytes(9)]
+    frame = head + _mbus_crc(head)
+    frame[-1] ^= int(bad)
+    body = list(rng.bytes(length - 9))
+    for start in range(0, len(body), 16):
+        block = body[start : start + 16]
+        frame += block + _mbus_crc(block)
+    frame[-1] ^= int(damage_last)
+    bits = _bits([0x55] * 6 + [0xF6, 0x8D, *frame])
+    return gfsk(bits, 20, 48_000, 2350, 0)
+
+
+def v23_bits(body: Sequence[int], bad: bool = False) -> Bits:
+    frame = [1, *body, *_low_first(body, 0x1021, bad)]
+    bits = [1] * 30
+    for byte in frame:
+        bits.extend([0, *bits_of(byte, 8)[::-1], 1])
+    return np.array(bits + [1] * 10, np.uint8)
+
+
+def v23(rng: np.random.Generator, *, bad: bool = False, payload: int = 12) -> IQ:
+    tone = np.repeat(np.where(v23_bits(list(rng.bytes(payload)), bad), 1300.0, 2100.0), 40)
+    audio = np.sin(2 * np.pi * np.cumsum(tone) / 48_000)
+    return fm(1500 * audio, 48_000)
 
 
 def fsk_burst(rng: np.random.Generator) -> IQ:
@@ -452,6 +522,17 @@ GENERATORS = (
     _generator("toyota-tpms", 461_520, 100_000, (433_920_000, 433_920_000), toyota, (0.2, 0.4)),
     _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
     Generator("telemetry-crc8", 387_240, 75_000, (433_916_000, 433_916_000), telemetry_series),
+    _generator("e9ca", 240_000, 55_000, (868_300_000, 868_300_000), e9ca, (0.2, 0.4)),
+    Generator(
+        "fhss-23000",
+        184_000,
+        45_000,
+        (865_050_000, 867_900_000),
+        partial(repeat, rate_hz=184_000, burst=hopper_packet, pause_s=(0.3, 0.5)),
+        raster_hz=50_000,
+    ),
+    _generator("mbus-2400", 48_000, 9_000, (169_400_000, 169_475_000), mbus_2400, (0.2, 0.4)),
+    _generator("v23-kermit", 48_000, 8_000, (450_000_000, 460_000_000), v23, (0.2, 0.4)),
     zigbee(),
     Generator("ook-device", 100_000, 11_000, (433_100_000, 434_700_000), ook_wave),
     _generator("fsk-device", 384_000, 55_000, (433_200_000, 434_600_000), fsk_burst, (0.2, 0.4)),

@@ -187,13 +187,17 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
+| E9CA packet at 10000 baud | good | synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing. |
+| Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
+| EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
 | On-off keyed device | misses some | synthetic recordings | - | A simple remote control, bell or sensor that sends data by switching its carrier on and off. |
 | RAMSES II | good | synthetic recordings | rtl_433 | Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class. |
 | Si443x packet radio | good | synthetic recordings | - | Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown. |
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
 | 433.916 MHz telemetry sensor | good | synthetic recordings | - | An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown. |
 | Toyota-type tyre pressure sensor | good | synthetic recordings | rtl_433 | A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded. |
+| V.23 data with CRC-16/KERMIT | good | synthetic recordings | - | A short serial frame at 1200 baud, sent as two audio tones on FM. Its checksum covers the data after the start character. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
 | Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted. |

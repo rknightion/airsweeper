@@ -99,8 +99,22 @@ within the format's clock tolerance before reading any frame. The reader tries a
 phases at that period, so clock recovery adds no checksum attempts.
 
 The short-range detectors share their burst search across X3D, RAMSES II, Toyota-type tyre sensors,
-Si443x packets and the unnamed CRC-8 sensor. Checks run in process. The type list and the benchmark
-cover each format separately. No extra program is needed.
+Si443x packets and the unnamed CRC-8 sensor. The same search supplies four more packet formats.
+All four checks run in process and have synthetic tests. None needs another program.
+
+*   The E9CA decoder sets its clock from the separation of the two tones before removing PN9 whitening
+    and checking the length and radio CRC.
+*   The 23,000 baud hopper decoder aligns to 64 alternating bits and Si443x sync. It keeps the clock
+    running across the long low tone. The length in the header and CRC-16/ARC over the body must agree.
+*   The V.23 decoder demodulates FM and distinguishes 1300 Hz from 2100 Hz. It checks the idle marks,
+    the start and stop bits of each serial character and CRC-16/KERMIT over the data.
+*   The 2400 baud EN 13757 decoder checks mode N sync and the first format A block. It then checks
+    each remaining block separately, including a short last block. Missing blocks count towards
+    the expected total.
+
+A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
+packet can account for both. The analyser keeps findings on its component tones but drops general
+guesses about those tones from the names. Repeated FSK bits also outweigh a guess from pulse lengths.
 
 The steady comb detector compares the line powers in the survey with the calculated 100BASE-TX idle
 spectrum. An Ethernet trial needs a wider slice than the usual 2.4 MS/s. A generator can set
