@@ -329,7 +329,15 @@ def test_packet_window(tmp_path: Path) -> None:
             assert decoder.call_count == 2
             start_job.assert_called_with(parent=None, kind="worker")
             task = start_job.return_value
-            task.rows.assert_called_with(2)
+            # Neither mocked page has a measured address time. Keep
+            # both energy bursts as well as the two checked messages.
+            task.rows.assert_called_with(4)
+            assert (
+                db.execute("select count(*) from observations where protocol='unknown'").fetchone()[
+                    0
+                ]
+                == 2
+            )
             task.outcome.assert_called_with("packet-pocsag", 2)
             task.reader.assert_called_with("packet-pocsag")
             stats = task.stage.call_args.kwargs
