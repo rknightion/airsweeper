@@ -456,7 +456,7 @@ def decode_channel(
                 start = round(delay * RATE)
                 stop = start + round(fields["time_window_s"] * RATE)
                 if start not in levels:
-                    power = float(np.mean(np.abs(iq[start:stop]) ** 2))
+                    power = analogue.mean_power(iq[start:stop])
                     levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)
                 metadata.update(width_hz=18000, level_db=levels[start])
             batch.messages.append(

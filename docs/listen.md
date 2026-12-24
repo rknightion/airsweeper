@@ -102,7 +102,10 @@ with the POCSAG and FLEX_NEXT demodulators. Tests used version 1.6.2.
 The reader sends it raw demodulated samples on standard input. It saves private
 pages and recipient addresses in SQLite, with no decoder output on the console.
 
-Page times mark the start of a window of up to 30 seconds. The reader keeps the
+Page times mark the start of the contiguous input channel. The tool supplies no
+sample offsets. Every clock gets one continuous stream, even across 30-second
+filter blocks. Long inputs need temporary space for two PCM streams (about
+320 MB per hour per channel). The reader keeps the
 fixed clock and a clock fitted to the signal. It counts checked words once per
 rate and window and takes pages from just one clock with BCH evidence. This
 check does not guarantee every character. The reader keeps the modulation,

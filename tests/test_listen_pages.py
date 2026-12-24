@@ -81,3 +81,30 @@ def test_pager_noise_and_failure(monkeypatch):
     monkeypatch.setattr(listen_paging.subprocess, "run", fail)
     with pytest.raises(ValueError, match=r"^multimon-ng failed to read the channel$"):
         listen_paging.read(x, 48000, "flex")
+
+
+@pytest.mark.parametrize("speed", [512, 1200, 2400, 0], ids=["512", "1200", "2400", "flex"])
+def test_pages_across_processing_boundaries(speed):
+    import shutil
+
+    if not shutil.which("multimon-ng"):
+        pytest.skip("requires multimon-ng with FLEX_NEXT")
+    iq = paging.crossing_pages(speed)
+    rows, _ = listen_paging.read(iq, paging.RATE, "pocsag" if speed else "flex")
+    texts = [row["text"].split("<NUL>")[0] for _, _, row in rows if row["text"]]
+    assert texts == [paging.TEXT, paging.TEXT]
+
+
+def test_decoder_keeps_one_stream_per_clock(monkeypatch):
+    lengths = []
+
+    def external(command, **kwargs):
+        stream = kwargs["stdin"]
+        lengths.append(len(stream.read()) // 2)
+        return subprocess.CompletedProcess(command, 0, b"")
+
+    monkeypatch.setattr(listen_paging.subprocess, "run", external)
+    iq = paging.crossing_pages(512)
+    listen_paging.read(iq, paging.RATE, "pocsag")
+    assert 1 <= len(lengths) <= 2
+    assert all(abs(n / listen_paging.AUDIO_RATE - 64) < 0.1 for n in lengths)

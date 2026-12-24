@@ -4,6 +4,7 @@ multimon-ng is an optional external process. Do not log its output.
 
 import re
 import subprocess
+import tempfile
 from collections import defaultdict
 from fractions import Fraction
 from functools import lru_cache
@@ -82,7 +83,7 @@ def windows(iq, fs, min_symbols, nominal):
 AUDIO_RATE = 22_050
 MAX_DEVIATION_HZ = 8_000  # full scale of the audio handed to the tool
 CHANNEL_HZ = 9_000  # low-pass either side of the channel centre
-CHUNK_SECONDS = 30  # the tool is run on pieces this long, which is as fine as the frame times get
+CHUNK_SECONDS = 30  # DSP workspace only. Never restart the decoder at this interval.
 
 
 def _resample(x, up_rate, down_rate):
@@ -118,27 +119,28 @@ def _audio(part, chunk, rate):
 
 
 def _segments(iq, fs):
-    """Yield the fixed PCM, optionally with the clock-fitted version from the same FM pass."""
-    x = np.asarray(iq, np.complex64)
-    if len(x) < fs // 20:
-        return
-    # work at about 50 kS/s with the channel near zero
+    """Filter with a guard on either side. Retain silence and the phase step across joins."""
     rate = 50_000
-    if fs != rate:
-        x = _resample(x, rate, fs).astype(np.complex64)
-    x = signal.oaconvolve(
-        x, signal.firwin(201, CHANNEL_HZ, fs=rate).astype(np.float32), mode="same"
-    )
+    taps = signal.firwin(201, CHANNEL_HZ, fs=rate).astype(np.float32)
     step = rate // 100
-    fm = np.angle(x[1:] * np.conj(x[:-1])).astype(np.float32) * (rate / (2 * np.pi))
-    size = CHUNK_SECONDS * rate
-    for start in range(0, len(fm), size):
-        part = fm[start : start + size]
-        if len(part) < rate // 10:
+    guard = fs // 10
+    size = fs * CHUNK_SECONDS
+    for pos in range(0, len(iq), size):
+        first = max(0, pos - guard)
+        x = np.asarray(iq[first : pos + size + guard], np.complex64)
+        if fs != rate:
+            x = _resample(x, rate, fs).astype(np.complex64)
+        x = signal.oaconvolve(x, taps, mode="same")
+        left = round((pos - first) * rate / fs)
+        x = x[left : left + CHUNK_SECONDS * rate + 1]
+        part = np.angle(x[1:] * np.conj(x[:-1])).astype(np.float32) * (rate / (2 * np.pi))
+        if not len(part):
             continue
-        chunk = x[start : start + len(part)]
+        chunk = x[:-1]
         power = (np.abs(chunk[: len(chunk) // step * step]) ** 2).reshape(-1, step).mean(1)
-        if power.max() == 0:
+        if not power.size or not power.max():
+            silence = np.zeros(round(len(part) * AUDIO_RATE / rate), "<i2")
+            yield silence, silence
             continue
         loud = power >= np.percentile(
             power, 90
@@ -149,10 +151,9 @@ def _segments(iq, fs):
         centered = part - offset
         audio = _resample(centered, AUDIO_RATE, rate)
         pcm = np.clip(audio / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
-        fixed = (start / rate, offset, len(part) / rate, pcm)
         clocked = _audio(centered, chunk, rate)
         fitted = np.clip(clocked / MAX_DEVIATION_HZ * 24_000, -32_000, 32_000).astype("<i2")
-        yield (*fixed[:3], fitted), fixed
+        yield fitted, pcm
 
 
 def codeword(data21):
@@ -175,7 +176,7 @@ def _pager_window(speed):
     return taps
 
 
-def pager_words(pcm, emit):
+def pager_words(pcm, emit, limit=None):
     """Require an exact sync and select the phase with most exact BCH + parity words per batch."""
     source = pcm.astype("f4")
     for speed in (512, 1200, 2400):
@@ -196,7 +197,9 @@ def pager_words(pcm, emit):
                     )
                     j = next((k for k in batches if abs(k - i) <= 1), i)
                     batches[j] = max(batches.get(j, (0, 0)), (good, n - good))
-        for good, bad in batches.values():
+        for at, (good, bad) in batches.items():
+            if limit is not None and at - 32 >= limit * speed:
+                continue
             emit(0, None, "words", valid=good, invalid=bad, speed=speed)
 
 
@@ -206,7 +209,7 @@ _FLEX = re.compile(
 _STATS = re.compile(r"^FLEX_NEXT\|(\d+)/\d+\|[^|]+\|BCH\|[^|]+\|0:(\d+)\|1:(\d+)\|2:(\d+)\|U:(\d+)")
 
 
-def _read(pcm, mode):
+def _read(pcm, mode, stream=None):
     pages = defaultdict(list)
     words = defaultdict(lambda: [0, 0])
 
@@ -215,8 +218,16 @@ def _read(pcm, mode):
         words[speed][1] += invalid
 
     if mode == "pocsag":
-        pager_words(pcm, count)
-    pad = np.zeros(11025, "<i2")
+        # Look ahead through a complete 512 baud batch, counting syncs only in the core.
+        step = CHUNK_SECONDS * AUDIO_RATE
+        for start in range(0, len(pcm), step):
+            pager_words(pcm[start : start + step + 2 * AUDIO_RATE], count, CHUNK_SECONDS)
+    if stream is not None:
+        stream.seek(0)
+        source = {"stdin": stream}
+    else:
+        pad = np.zeros(11025, "<i2")
+        source = {"input": np.r_[pad, pcm, pad].astype("<i2").tobytes()}
     try:
         result = subprocess.run(
             [
@@ -237,10 +248,10 @@ def _read(pcm, mode):
                 "FLEX_NEXT",
                 "-",
             ],
-            input=np.r_[pad, pcm, pad].astype("<i2").tobytes(),
+            **source,
             capture_output=True,
             check=True,
-            timeout=45,
+            timeout=45 + len(pcm) // AUDIO_RATE,
         )
     except OSError, subprocess.SubprocessError:
         raise ReaderError("multimon-ng failed to read the channel") from None
@@ -256,22 +267,49 @@ def _read(pcm, mode):
     return pages, words
 
 
+def _variants(iq, rate, mode):
+    if len(iq) <= rate * CHUNK_SECONDS:
+        for fitted, fixed in _segments(iq, rate):
+            yield _read(fitted, mode)
+            if not np.array_equal(fitted, fixed):
+                yield _read(fixed, mode)
+        return
+    # One uninterrupted decoder per clock. Anonymous files bound resident PCM
+    # memory and disappear on close, including on a timeout or failed reader.
+    with tempfile.TemporaryFile() as fitted_file, tempfile.TemporaryFile() as fixed_file:
+        streams = (fitted_file, fixed_file)
+        pad = bytes(AUDIO_RATE)
+        for stream in streams:
+            stream.write(pad)
+        distinct = False
+        for fitted, fixed in _segments(iq, rate):
+            distinct |= not np.array_equal(fitted, fixed)
+            fitted_file.write(fitted)
+            fixed_file.write(fixed)
+        for stream in streams[: 2 if distinct else 1]:
+            count = (stream.tell() - len(pad)) // 2
+            if count:
+                stream.write(pad)
+                stream.flush()
+                pcm = np.memmap(stream, dtype="<i2", mode="r", offset=len(pad), shape=(count,))
+                yield _read(pcm, mode, stream)
+
+
 def read(iq, rate, mode):
-    """Return private window-relative pages and independent good/bad word counts."""
-    rows = []
-    good = bad = 0
+    """One time window for the contiguous input. multimon-ng gives no sample offsets."""
     if mode not in MODES or rate <= 0:
         raise ValueError("expected paging mode and positive sample rate")
-    for fitted, fixed in _segments(iq, rate):
-        variants = [_read(fitted[3], mode)]
-        if not np.array_equal(fitted[3], fixed[3]):
-            variants.append(_read(fixed[3], mode))
-        for speed in sorted(set().union(*(set(a) | set(b) for a, b in variants))):
-            valid, invalid = max((b[speed] for _, b in variants), key=lambda x: x[0])
-            good += valid
-            bad += invalid
-            # Never validate a page with the other clock's word count.
-            eligible = [a[speed] for a, counts in variants if counts[speed][0] >= 3]
-            for item in max(eligible, key=len, default=[]):
-                rows.append((fixed[0], "multimon-ng BCH", dict(item, time_window_s=fixed[2])))
+    rows = []
+    good = bad = 0
+    if len(iq) < rate // 10:
+        return rows, (good, bad)
+    variants = list(_variants(iq, rate, mode))
+    for speed in sorted(set().union(*(set(a) | set(b) for a, b in variants))):
+        valid, invalid = max((b[speed] for _, b in variants), key=lambda x: x[0])
+        good += valid
+        bad += invalid
+        # Never validate a page with the other clock's word count.
+        eligible = [a[speed] for a, counts in variants if counts[speed][0] >= 3]
+        for item in max(eligible, key=len, default=[]):
+            rows.append((0.0, "multimon-ng BCH", dict(item, time_window_s=len(iq) / rate)))
     return rows, (good, bad)
