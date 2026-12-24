@@ -144,8 +144,9 @@ ARDOP the previous 20 seconds. Each gets one more second for decoder
 output. Only the interval containing the end owns the result. Replay
 stops at gaps and leaves adjacent results in place.
 
-DMR and automatic voice readers use a second of guard samples on each side
-when available. For an unconfirmed DMR call or one touching a boundary,
+All explicit and automatic voice readers use a second of guard samples
+on each side when available. For any call touching a boundary or a DMR
+call with an unresolved privacy verdict,
 the reader can retry with the adjacent channel windows. Only the interval
 containing the onset owns the call. The merged decode supplies the verdict.
 It cannot borrow a clear verdict from a different call. A `privacy-unknown`

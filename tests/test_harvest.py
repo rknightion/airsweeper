@@ -5,6 +5,8 @@ from compression import zstd
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from airsweeper.cli import main
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
@@ -1755,3 +1757,77 @@ def test_split_dmr_uses_guarded_original_and_owns_onset(tmp_path: Path) -> None:
             ("audio", 59 * rate)
         ]
         assert len(list((tmp_path / "audio").glob("*.mp3"))) == 1
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["nxdn48", "nxdn96", "dpmr", "dstar", "fusion", "p25", "p25p2", "tetra", "nfm", "m17", "x2"],
+)
+def test_voice_crossing_minute_keeps_whole_call_once(tmp_path: Path, family: str) -> None:
+    """Mock the codec output boundary, including future auto-selected families."""
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper import listen
+    from airsweeper.harvest import decode, parse, store
+    from airsweeper.synth.scene import write_scene
+
+    rate = 12000
+    write_scene(tmp_path, "calls", np.zeros(76 * rate, "complex64"), CENTRE, rate)
+    source = tmp_path / "calls.sigmf-meta"
+
+    def receive(cut, hz, iq, mode, *, work):
+        first = max(cut.first, 59 * rate)
+        end = min(cut.stop, 65 * rate)
+        if first >= end:
+            return listen.Batch()
+        seconds = (end - first) / rate
+        (work / "call.mp3").write_bytes(b"x" * round(100 * seconds))
+        return listen.Batch(
+            calls=[
+                {
+                    "sample_offset": first,
+                    "mode": family,
+                    "frequency_hz": hz,
+                    "status": "audio",
+                    "seconds": seconds,
+                    "file": "call.mp3",
+                    "utc": (cut.start + timedelta(seconds=(first - cut.first) / rate)).isoformat(),
+                }
+            ]
+        )
+
+    # TETRA currently has a signalling reader only. Exercise automatic
+    # handling without advertising an explicit unsupported voice reader.
+    modes = ["auto"]
+    if family != "tetra":
+        modes.append(
+            {"p25": "p25-1", "p25p2": "p25-2", "fusion": "ysf", "x2": "x2-tdma"}.get(family, family)
+        )
+    from contextlib import nullcontext
+
+    from airsweeper.harvest.stream import Filter
+
+    with patch.object(listen, "decode_channel", side_effect=receive):
+        for mode in modes:
+            folder = tmp_path / mode
+            # Explicit NFM also exercises four-second cores on a busy bank.
+            busy = patch.object(Filter, "seconds", 4) if mode == "nfm" else nullcontext()
+            with busy, store.connect(folder, {}) as (db, ident):
+                plan = parse([f"{CENTRE}:8000:listen-{mode}"])
+                job = store.claim(db, source, plan, 0, False, False, folder, True, False)
+                assert job
+                result = decode.scan(job, None)
+                assert not result[1]
+                assert [
+                    (item["sample_offset"], item["seconds"])
+                    for row in result[0].values()
+                    for kind, item in row.output
+                    if kind == "calls"
+                ] == [(59 * rate, 6)]
+                store.finish(db, ident, job, *result)
+                assert db.execute("select count(*) from calls").fetchone()[0] == 1
+                (audio,) = (folder / "audio").glob("*.mp3")
+                assert audio.stat().st_size == 600

@@ -59,20 +59,7 @@ MODULES = packet_modules()
 PACKETS = {"mpt", "telemetry-4fsk", "packet-pocsag", "packet-flex", "packet-dmr"} | {
     f"packet-{name}" for name in set(MODULES) | set(getattr(listen_fields, "PACKET_MODES", ()))
 }
-AUDIO = events.ANALOGUE | {
-    "auto",
-    "dmr",
-    "ysf",
-    "dstar",
-    "p25-1",
-    "p25-2",
-    "nxdn48",
-    "nxdn96",
-    "m17",
-    "dpmr",
-    "x2-tdma",
-    "aprs",
-}
+AUDIO = amateur.CALLS | {"aprs"}
 DECLARED = {f"metadata-{name}" for name in events.METADATA}
 SIGNALLING = {
     "fusion-data",
@@ -144,10 +131,10 @@ def build(name: str) -> str:
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
+        if name[7:] in amateur.CALLS:
+            files.append(Path(amateur.__file__))
         if name in {"listen-dmr", "listen-auto"}:
-            files.extend(
-                [Path(amateur.__file__), Path(listen_fields.__file__).with_name("listen_dmr.py")]
-            )
+            files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(type(registry()[name]))))
     digest = hashlib.sha256()

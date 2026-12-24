@@ -496,7 +496,7 @@ def call_window(
     first: int,
     stop: int,
 ) -> list[Event]:
-    """Retry a split or unconfirmed DMR call on contiguous samples from the same source."""
+    """Retry any split call and unresolved DMR signalling on the same contiguous source."""
     from dataclasses import replace
 
     from airsweeper.model import Span
@@ -514,7 +514,6 @@ def call_window(
     # replacement batch, never the verdict of a neighbouring call.
     if (left or right < len(merged.iq)) and any(
         kind == "calls"
-        and row["mode"] == "dmr"
         and (
             row.get("status") == "privacy-unknown"
             or row["sample_offset"] <= first
@@ -522,5 +521,10 @@ def call_window(
         )
         for kind, row in batch
     ):
-        batch = list(voice(meta, merged, mode, folder, path))
+        # Auto can also return positions and checked messages. Those are
+        # independent of the call and already belong to the guarded batch.
+        batch = [(kind, row) for kind, row in batch if kind != "calls"]
+        batch.extend(
+            (kind, row) for kind, row in voice(meta, merged, mode, folder, path) if kind == "calls"
+        )
     return [(kind, row) for kind, row in batch if first <= row["sample_offset"] < stop]

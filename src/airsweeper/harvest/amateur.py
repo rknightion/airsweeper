@@ -14,6 +14,7 @@ from airsweeper.channel import Channel
 from airsweeper.listen_devices import DEVICES
 from airsweeper.model import Span
 
+from .events import ANALOGUE
 from .stream import Tuning
 
 AMATEUR = {name for name, (family, _) in DEVICES.items() if family == "amateur"}
@@ -41,9 +42,22 @@ LOOKAHEAD = (
 )
 FUTURE = {**PERIOD, "sstv": LOOKAHEAD}
 
+CALLS = ANALOGUE | {
+    "auto",
+    "dmr",
+    "ysf",
+    "dstar",
+    "p25-1",
+    "p25-2",
+    "nxdn48",
+    "nxdn96",
+    "m17",
+    "dpmr",
+    "x2-tdma",
+}
+
 # The decoder timestamps the end of a checked frame. A stuffed 2 KiB
 # packet at 300 bit/s can occupy more than a minute.
-CALLS = {"dmr", "auto"}
 HISTORY = {
     **dict.fromkeys(CALLS, 60),
     "packet-300": 70,
@@ -51,7 +65,9 @@ HISTORY = {
         ("ardop", "packet-2400", "packet-2400-j", "packet-4800", "packet-19200", "packet-38400"), 20
     ),
 }
-RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1)}
+# A busy bank may emit four-second cores. Include the next two in
+# recovery so a short transmission can span more than one boundary.
+RIGHT = {**FUTURE, **dict.fromkeys(HISTORY, 1), **dict.fromkeys(CALLS, 8)}
 
 
 class FrameHistory:
