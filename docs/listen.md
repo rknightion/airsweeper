@@ -419,3 +419,32 @@ Builds tested with FME d2b36f9 and mbelib-neo 9366601. Keep both source
 revisions fixed when comparing results. The build copies and renames Neo's
 symbols to isolate its incompatible data structures. A fixed random seed
 makes replay repeatable within the same build and input order.
+
+### Replay from an MP3
+
+The new reader stores corrected speech bits with the audio in a private
+ID3v2.4 frame. It holds no IQ, channel parity or soft decisions. Keep the
+original MP3 because retagging or transcoding can strip private frames.
+The existing audio and database formats still work without the tag.
+The old standalone FME binary does not supply these records. Fusion uses
+the Neo payload log only when all frames match the WAV lengths. The
+call row keeps unknown privacy as unknown. Its MP3 carries the frames too.
+If encryption is signalled, the call loses its audio and frames together.
+
+Use `airsweeper.listen.frames.read(path)` to iterate in playback order.
+Each record gives the speech rate (2450, 2400 or 4400), first retained
+sample relative to call start at 8 kHz, samples to skip and keep within
+the decoded 160 samples, C0 and total correction counts, and bits packed
+most significant first. AMBE uses the first 49 bits and IMBE uses all 88.
+A join can split a frame between segments. Decode each whole frame, then
+take `pcm[frame.skip:frame.skip + frame.length]`. Playback times do not
+identify gaps where the receiver never produced a frame. Decoder history
+before the cut is unavailable, so a new rendering can differ at the start.
+
+On disk the owner is `airsweeper/mbe/1`. Each run starts with a big-endian
+one-byte codec (1 for 2450, 2 for 2400, 3 for 4400), two-byte initial skip
+and four-byte retained sample count. Each 20 ms record has two error bytes
+and seven or eleven parameter bytes. The extra space per hour is 1.62 MB
+for AMBE or 2.34 MB for IMBE, plus seven bytes per run and one tag header.
+Private staging WAVs carry the same runs in an `asvf` RIFF chunk until
+the harvest has joined and checked the whole call.

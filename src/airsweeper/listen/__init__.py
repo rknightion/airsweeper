@@ -25,6 +25,7 @@ import numpy as np
 
 from airsweeper import diagnostics, listen_dmr, listen_store, telemetry
 from airsweeper.listen import analogue
+from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE, extract, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
@@ -121,9 +122,15 @@ def _encode(
     if call.encrypted or call.wav is None:
         return ""
     name = f"{when:%Y%m%dT%H%M%S%f}Z_{hz}_{mode}_s{call.slot or 0}_tg{call.talkgroup or 'unknown'}_src{call.source or 'unknown'}_{number}.{codec}"
+    # The frames share the audio verdict, including unknown privacy.
+    archive = call.frames
     if codec == "wav":
         # The harvest joins owned PCM before encoding the complete call.
-        os.link(call.wav, folder / name)
+        if archive:
+            shutil.copyfile(call.wav, folder / name)
+            speech.append_pcm(folder / name, archive)
+        else:
+            os.link(call.wav, folder / name)
         return name
     options = (
         ["-c:a", "libmp3lame", "-b:a", "32k"]
@@ -152,6 +159,8 @@ def _encode(
     )
     if not (folder / name).stat().st_size:
         raise ValueError("ffmpeg produced an empty audio file")
+    if codec == "mp3" and archive:
+        speech.attach(folder / name, archive)
     return name
 
 
