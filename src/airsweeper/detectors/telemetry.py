@@ -57,7 +57,7 @@ PATTERN = _pn9()
 MARKER = np.unpackbits(np.array([0xF6, 0x8D], np.uint8))
 
 
-def _wize(symbols: Bits) -> int | None:
+def _wize_data(symbols: Bits) -> bytes | None:
     """Verify every parity bit and the CRC, without attempting error correction."""
     bits = (1 ^ np.bitwise_xor.accumulate(symbols)) ^ MASK[: symbols.size]
     if np.packbits(bits[128:144]).tobytes() != b"\x64\x7a":
@@ -85,7 +85,11 @@ def _wize(symbols: Bits) -> int | None:
         crc ^= byte
         for _ in range(8):
             crc = (crc << 1 ^ (0x87 if crc & 0x80 else 0)) & 255
-    return length if crc ^ 255 == data[-1] else None
+    return bytes(data) if crc ^ 255 == data[-1] else None
+
+
+def _wize(symbols: Bits) -> int | None:
+    return data[0] if (data := _wize_data(symbols)) else None
 
 
 def _matched(rate: int) -> Floats:

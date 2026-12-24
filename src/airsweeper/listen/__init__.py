@@ -29,6 +29,7 @@ from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
+from airsweeper.listen_devices import DEVICES, packets
 from airsweeper.storage import Folder
 
 FIELDS = (
@@ -132,6 +133,7 @@ class Batch:
     positions: list[dict] = field(default_factory=list)
     retry: list[int] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
+    observations: list[dict] = field(default_factory=list)
     data_saved: bool = False
 
 
@@ -223,7 +225,12 @@ def _worker(
     with diagnostics.operation(None, parent, "worker") as active, diagnostics.phase("decode"):
         batch = _channel(cut, hz, path, mode, codec, decoder, previous, upgrade, database)
         if active:
-            active.job.rows(len(batch.calls) + len(batch.positions) + len(batch.messages))
+            active.job.rows(
+                len(batch.calls)
+                + len(batch.positions)
+                + len(batch.messages)
+                + len(batch.observations)
+            )
             if batch.retry:
                 active.error = "ExitCode"
                 active.reported = True
@@ -274,9 +281,11 @@ def decode_channel(
     previous: Batch | None = None,
     upgrade: bool = False,
     database: bool = True,
+    channel_rate: int | None = None,
 ) -> Batch:
-    """Opt in to private content for one contiguous channel (240 kHz broadcast FM, otherwise 48 kHz).
+    """Opt in to private content for one contiguous channel. Broadcast FM needs 240 kHz and other voice needs 48 kHz.
 
+    Device modes use their bank rate unless channel_rate is supplied.
     Sample zero is cut.start. The source file is never reopened. Give each job a
     private staging directory. Publish the audio basenames in calls before saving
     the batch. Passing a previous batch returns only its retried stretches.
@@ -288,6 +297,7 @@ def decode_channel(
     mode = _canonical(mode)
     if (
         mode not in analogue.PROFILES
+        and mode not in DEVICES
         and mode not in FLAGS
         and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk", "dcs")
     ):
@@ -301,6 +311,31 @@ def decode_channel(
     batch = Batch()
     calls, positions = batch.calls, batch.positions
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
+        return batch
+
+    if mode in DEVICES:
+        rate = DEVICES[mode][1] if channel_rate is None else channel_rate
+        if rate <= 0 or not database:
+            raise ValueError("device modes need a positive rate and database output")
+        for delay, check, fields, name, version in packets(iq, rate, mode):
+            row = {
+                "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                "frequency_hz": hz,
+                "mode": mode,
+                "sample_offset": cut.first + round(delay * cut.rate),
+                "decoder": name,
+                "decoder_version": str(version),
+                "passed": bool(check),
+                "check": check,
+                "decoded": fields,
+            }
+            if check:
+                batch.messages.append(row)
+            else:
+                for key in ("modulation", "sync", "symbol_rate", "layout"):
+                    if key in fields:
+                        row[key] = fields[key]
+                batch.observations.append(row)
         return batch
 
     if mode in ("mpt", "telemetry-4fsk", "dcs"):
@@ -562,7 +597,7 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if mode in ("mpt", "telemetry-4fsk", "dcs") and not save_data:
+    if (mode in DEVICES or mode in ("mpt", "telemetry-4fsk", "dcs")) and not save_data:
         raise ValueError("packet mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
@@ -578,7 +613,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in ("aprs", "mpt", "telemetry-4fsk", "dcs"):
+        if mode not in DEVICES and mode not in ("aprs", "mpt", "telemetry-4fsk", "dcs"):
             for program in (
                 ("dsd-fme", "ffmpeg")
                 if decoder is None and mode not in analogue.PROFILES
@@ -644,6 +679,8 @@ def listen(
                 ),
             )
 
+        # A narrow voice slice must never hide a wider packet recording.
+        selection = {"minimum_width": DEVICES[mode][1] // 2} if mode in DEVICES else {}
         for cut, wanted in find(
             folder,
             paths,
@@ -653,6 +690,7 @@ def listen(
             report=header,
             unreadable=unreadable,
             required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
+            **selection,
         ):
             with diagnostics.operation(cut.data.name, diagnostics.token()) as active:
                 pending = wanted
@@ -683,10 +721,9 @@ def listen(
                             fault(key)
                         continue
                     with diagnostics.phase("cut"):
-                        if mode == "broadcast-fm":
-                            files = extract(
-                                cut, pending, work, max(1, workers - 1), analogue.rate(mode)
-                            )
+                        output_rate = DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode)
+                        if output_rate != RATE:
+                            files = extract(cut, pending, work, max(1, workers - 1), output_rate)
                         else:
                             files = extract(cut, pending, work, max(1, workers - 1))
                 except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
@@ -724,9 +761,7 @@ def listen(
                     continue
                 if active:
                     active.seconds = (
-                        files[0].stat().st_size
-                        / np.dtype(np.complex64).itemsize
-                        / analogue.rate(mode)
+                        files[0].stat().st_size / np.dtype(np.complex64).itemsize / output_rate
                     )
                 jobs = [
                     pool.submit(

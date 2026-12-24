@@ -1,0 +1,168 @@
+"""Checked private sensor results from a separate rtl_433 process and the MAXIM-DOW reader."""
+
+import json
+import subprocess
+
+import numpy as np
+from scipy import signal
+
+from airsweeper.detectors import sensors
+from airsweeper.listen_srd import frames
+
+NAME = "listen_sensors"
+VERSION = 1
+MODES = ("toyota-tpms", "sensor-rtl433", "telemetry-crc8", "eurochron")
+UNITS = {
+    "C": "°C",
+    "F": "°F",
+    "kPa": "kPa",
+    "PSI": "psi",
+    "hPa": "hPa",
+    "mm": "mm",
+    "V": "V",
+    "mV": "mV",
+    "km_h": "km/h",
+    "m_s": "m/s",
+    "mph": "mph",
+    "deg": "°",
+    "W": "W",
+    "Wh": "Wh",
+    "kWh": "kWh",
+    "Hz": "Hz",
+    "lux": "lx",
+    "in": "in",
+    "bar": "bar",
+    "Pa": "Pa",
+    "A": "A",
+    "mA": "mA",
+    "s": "s",
+}
+
+
+def typed(event):
+    result = dict(event)
+    model = event["model"]
+    if "id" in event:
+        result["parties"] = [
+            {"scheme": "rtl433/" + model, "value": str(event["id"]), "role": "device"}
+        ]
+    measures = []
+    for key, value in event.items():
+        if type(value) not in (int, float):
+            continue
+        unit = (
+            "%"
+            if key == "humidity"
+            else next((v for k, v in UNITS.items() if key.endswith("_" + k)), None)
+        )
+        if unit:
+            measures.append({"name": key, "value": value, "unit": unit})
+    result["measurements"] = measures
+    return result
+
+
+def external(iq, rate, model=None):
+    if len(iq) == 0 or not (peak := float(np.max(np.abs(iq)))):
+        return
+    repeated = model == "Eurochron-TH"
+    if repeated:
+        iq = signal.resample_poly(iq, 250000, rate)
+        rate = 250000
+        iq = signal.oaconvolve(iq, signal.firwin(151, 24000, fs=rate), "same")
+        peak = float(np.max(abs(iq)))
+        if not peak:
+            return
+    original_rate = rate
+    if model is None and rate < 1000000:
+        # The external SCM decoder needs finer timing for the Manchester edges.
+        iq = signal.resample_poly(iq, 1000000, rate)
+        rate = 1000000
+        peak = float(np.max(abs(iq)))
+    samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
+    pad = int(0.6 * rate)
+    pcm = np.pad((samples * (28000 / peak)).astype("<i2"), 2 * pad)
+    cmd = [
+        "rtl_433",
+        "-f",
+        "100000000",
+        "-r",
+        "cs16:-",
+        "-s",
+        str(rate),
+        "-M",
+        "time:rel:usec",
+        "-M",
+        "level",
+        "-F",
+        "json",
+    ]
+    if repeated:
+        cmd.extend(["-R", "129"])
+    out = subprocess.run(cmd, input=pcm.tobytes(), capture_output=True, check=True, timeout=120)
+    for line in out.stdout.splitlines():
+        if not line.startswith(b"{"):
+            continue
+        event = json.loads(line)
+        name = event.get("model")
+        if not name or (model and name != model):
+            continue
+        bits = sensors.table().get(name, ("", 0))[1]
+        mic = event.get("mic")
+        if not repeated and (
+            bits < 8
+            or mic not in ("CRC", "CHECKSUM", "CRC/Checksum", "CHECKSUM/CRC", "DIGEST", "HASH")
+        ):
+            continue
+        if any(event.get(k) for k in ("encrypted", "protected")):
+            continue
+        tones = sensors._tones(event)
+        if tones and min(abs(f - 100000000) for f in tones) > original_rate * 0.28:
+            continue
+        delay = max(0.0, sensors._start(event) - pad / rate)
+        # Receiver frequency is a synthetic reference, never a device field.
+        event = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
+        yield (
+            delay,
+            "repetition only" if repeated else f"rtl_433 {mic} ({bits} bits)",
+            typed(event),
+        )
+
+
+def read(iq, rate, mode):
+    if mode not in MODES:
+        raise ValueError("unknown sensor")
+    if mode == "eurochron":
+        for delay, row in observations(iq, rate):
+            yield delay, None, {**row["decoded"], "certainty": "measured", "modulation": "OOK"}
+        return
+    if mode == "telemetry-crc8":
+        for delay, frame, baud in frames(iq, rate, mode):
+            yield (
+                delay,
+                "CRC-8/MAXIM-DOW",
+                {
+                    "frame_hex": frame.wire.hex(),
+                    "symbol_rate": baud,
+                    "layout": "seven data octets and CRC, unchecked prefix omitted",
+                    "sequence": frame.sequence,
+                    "body_hex": frame.wire[:-1].hex(),
+                },
+            )
+    else:
+        yield from external(
+            iq, rate, {"toyota-tpms": "Toyota", "eurochron": "Eurochron-TH"}.get(mode)
+        )
+
+
+def observations(iq, rate):
+    """An unverified model hint. No integrity check exists for this pulse train."""
+    for delay, _, fields in external(iq, rate, "Eurochron-TH"):
+        yield (
+            delay,
+            {
+                "modulation": "OOK",
+                "variant": "Eurochron-TH compatible",
+                "passed": False,
+                "decoded": fields,
+            },
+        )

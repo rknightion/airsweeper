@@ -245,6 +245,7 @@ def find(
     report: HeaderStatus | None = None,
     unreadable: set[Cut] | None = None,
     required_width: int = 0,
+    minimum_width: int = 0,
 ) -> Iterator[tuple[Cut, list[int]]]:
     """Prefer an existing narrow cut when it covers the whole requested interval."""
     folder.root.mkdir(parents=True, exist_ok=True)
@@ -286,7 +287,10 @@ def find(
     for cut in sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)):
         wanted = []
         for hz in channels:
-            if not cut.covers(hz, required_width):
+            if (
+                not cut.covers(hz, required_width)
+                or 2 * abs(hz - cut.centre) + minimum_width > cut.width
+            ):
                 continue
             if cut.stop is not None:
                 end = cut.start + timedelta(seconds=(cut.stop - cut.first) / cut.rate)

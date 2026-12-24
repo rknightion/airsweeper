@@ -89,8 +89,12 @@ def channels(
     bins = np.fft.fftfreq(points, 1 / points).astype(np.int64)
     hz = bins * rate / size
     # Keep a shoulder outside the voice band to distinguish noise from a weak call.
-    edge, shoulder = (105000, 10000) if output_rate > RATE else (10500, 2000)
-    taper = np.clip((min(edge, rate / 2) - np.abs(hz)) / shoulder, 0, 1)
+    if output_rate in (RATE, 240000):
+        edge, shoulder = (105000, 10000) if output_rate == 240000 else (10500, 2000)
+        taper = np.clip((min(edge, rate / 2) - np.abs(hz)) / shoulder, 0, 1)
+    else:
+        edge = np.minimum(output_rate / 2, rate / 2 - abs(np.asarray(wanted) - cut.centre))
+        taper = np.clip((edge[:, None] - np.abs(hz)) / (0.05 * output_rate), 0, 1)
     taps = ((0.5 - 0.5 * np.cos(np.pi * taper)) * points / size).astype(np.float32)
     centres = np.rint((np.array(wanted) - cut.centre) * size / rate).astype(np.int64)
     indices = (centres[:, None] + bins) % size

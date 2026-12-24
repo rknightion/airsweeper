@@ -71,6 +71,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Repeated 24-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with short pulses and a longer separator. Format measured, no checksum. |
 | Repeated 36-bit pulse positions | misses some | synthetic recordings | - | Three matching rows with half-millisecond pulses. Format measured, no checksum. |
 
+## cc50
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| CC1101-style packet at 50000 baud | good | synthetic recordings | - | Two coherent tones, alternating training, repeated sync, PN9 whitening and CRC-16/CMS. The sync and payload are discarded. |
+
 ## cellular
 
 | Type | Status | Tested against | Also checked with | What it is |

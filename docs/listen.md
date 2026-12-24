@@ -171,3 +171,18 @@ The second command estimates the number of distinct texts, tokens and cost witho
 Only use `--execute` if you intend to send the selected text to that server. The command appends `/embeddings` to the address. It sends no metadata with the text. It selects checked, clear messages and skips position reports. A conservative English filter excludes digits, codes, routing marks and most abbreviations. It misses some prose and cannot guarantee anonymity. Use an approved endpoint. The command reserves tokens against a shared UTC daily cap before each request. A failed request can consume the reservation. Distinct texts share a vector within one model and dimension. The similarity index covers 1024 dimensions.
 
 For a service, add `--loop 300` to either command to wait five minutes between passes. Include the `otel` extra for optional job telemetry. Preload the chosen tokenizer in the image with the same writable `TIKTOKEN_CACHE_DIR` at build and run time. Mount the login and settings files at run time. Neither command needs a radio. The embedding service needs no access to recordings or the SQLite folder.
+
+### Short-range data
+
+Use `airsweeper listen 868.300 --mode e9ca --save-data --database private.db --out private`.
+The mode selects a channel rate. A narrow voice cut cannot replace a wider packet recording.
+Use `--mode` with one of the following names.
+
+* Packet formats include `e9ca`, `fhss-23000`, `cc-76800`, `paired-fsk`, `paired-2400`, `si443x` and `v23-kermit`.
+* Meter formats include `mbus-2400`, `mbus-n-b`, `wmbus`, `wize-ld1200` and `zigbee-subghz`.
+* Home and sensor formats include `ramses2`, `zwave`, `x3d`, `toyota-tpms`, `telemetry-crc8`, `sensor-rtl433` and `eurochron`. The external rtl_433 program supplies X3D, Toyota, sensor-rtl433 and Eurochron. Eurochron lacks a checksum and goes into observations.
+* Radio profiles include `lora`, `meshtastic` and `meshcore`. Check the scope of the integrity result on each row. A valid header alone cannot verify a payload.
+
+For an already centred complex64 array, pass its actual sample rate as `channel_rate` to `decode_channel`. Device modes default to their rate in `listen_devices.DEVICES`. The original recording rate determines absolute sample offsets.
+
+Use `cc-50000` for coherent 50 kbaud packets with a passing CRC. The `repeated-ppm`, `fsk-30000` and `fsk-2504` modes retain framing observations only. The command writes them to the SQLite observations table and excludes them from checked messages.
