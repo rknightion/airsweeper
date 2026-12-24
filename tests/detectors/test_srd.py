@@ -333,6 +333,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         assert not read(packet(partial(synth.si443x, length=False)))
     elif name == "fhss-23000":
         assert not read(packet(partial(synth.hopper_packet, length=63)))
+        assert not read(packet(partial(synth.hopper_packet, stuck_low=True)))
     elif name == "mbus-2400":
         (partial_hit,) = read(packet(partial(synth.mbus_2400, damage_last=True)))
         assert partial_hit.facts["good_blocks"] == 3
@@ -451,3 +452,34 @@ def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
     for o, hz in zip(sorted(named, key=lambda o: o.candidate.centre_hz), channels, strict=True):
         assert o.named.type == "fhss-23000" and o.named.certainty == Certainty.DECODED
         assert o.candidate.low_hz < hz + 9500 < o.candidate.high_hz
+
+
+@pytest.mark.parametrize("samples", [2626, 2627])
+def test_slow_clock_stops_at_the_last_sample(samples: int) -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+
+    # At 25 kS/s the final fractional symbol step can round up to the
+    # length of the frequency track, for either 2400 or 1200 baud.
+    rate = 25_000
+    spans = (Span(0, samples / rate),)
+    c = Candidate(0, -4500, 4500, 0, 20, -30, 1, spans)
+    channel = Channel(c, rate, fm(np.zeros(samples), rate), spans, 0.0001)
+    assert not list(srd.ShortRange().examine(channel, Context(0, rate, samples / rate)))
+
+
+def test_hopper_cannot_borrow_checksum_bits_across_a_gap() -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.srd import hopper_packet
+
+    iq = hopper_packet(np.random.default_rng(1))
+    rate = 184_000
+    # The last two symbols come from a separate visit to the channel.
+    spans = (Span(0, (iq.size - 16) / rate), Span(1, 1 + 16 / rate))
+    c = Candidate(0, -22500, 22500, 0, 20, -30, 0.03, spans)
+    channel = Channel(c, rate, iq, spans, 0.0001)
+    hits = srd.ShortRange().examine(channel, Context(0, rate, 2))
+    assert not any(hit.type == "fhss-23000" for hit in hits)

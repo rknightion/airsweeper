@@ -167,7 +167,7 @@ def _bursts(subject: Channel, *, slow: bool = False) -> list[_Burst]:
     if subject.seconds < 0.002:
         return []
     out = []
-    runs: list[tuple[int, int, float]] = []
+    runs: list[tuple[int, int, float, slice]] = []
     # Channel.active goes by the 98th percentile, which a meter that sends for 10 ms in a second never reaches.
     # A fade of a few milliseconds can split a slow frame into pieces.
     smooth, gap = (0.005, 0.005) if slow else (0.0005, 0.0003)
@@ -180,12 +180,13 @@ def _bursts(subject: Channel, *, slow: bool = False) -> list[_Burst]:
         on = active[piece].view(np.int8)
         edges = np.flatnonzero(np.diff(np.concatenate([[0], on, [0]]))).reshape(-1, 2)
         for a, b in (edges + piece.start).tolist():
-            if runs and runs[-1][1] > piece.start and a - runs[-1][1] < gap * rate:
-                runs[-1] = (runs[-1][0], b, runs[-1][2])
+            if runs and runs[-1][3] == piece and a - runs[-1][1] < gap * rate:
+                runs[-1] = (runs[-1][0], b, runs[-1][2], piece)
             else:
-                runs.append((a, b, time.start + (a - piece.start) / rate))
+                runs.append((a, b, time.start + (a - piece.start) / rate, piece))
     runs.sort(key=lambda r: r[0] - r[1])
-    for a, b, start in runs[:BURSTS]:
+    pad = round(0.00015 * rate)
+    for a, b, start, piece in runs[:BURSTS]:
         whole = (b - a) / rate
         if whole < 0.001:
             break
@@ -197,7 +198,7 @@ def _bursts(subject: Channel, *, slow: bool = False) -> list[_Burst]:
         low, high = np.percentile(track, [5, 95])
         out.append(
             _Burst(
-                subject.iq[max(0, a - round(0.00015 * rate)) : b + round(0.00015 * rate)],
+                subject.iq[max(piece.start, a - pad) : min(piece.stop, b + pad)],
                 np.clip(track, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low),
                 whole,
                 start,
@@ -544,6 +545,8 @@ def _hopper_packet(bits: Bits) -> bool:
     return (
         len(packet) == 64
         and packet[3] == 64
+        # A low tone after the header reads as all zeros, including a valid zero CRC.
+        and any(packet[4:-2])
         and _reflected(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
     )
 
@@ -561,16 +564,23 @@ def _hopper(burst: _Burst, rate_hz: int) -> _Frame | None:
     lower = burst.iq * np.exp((middle - 11_500) * phase)
     prefix = _bits("10" * 32 + f"{0x2DD4:016b}")
     grid = np.rint(np.arange(592) * period).astype(int)
-    starts = np.arange(burst.iq.size - grid[-1])
-    if not starts.size:
+    starts = burst.iq.size - grid[-1]
+    if starts <= 0:
         return None
+    offsets = grid[:80].tolist()
     for width in (1.0, 1.25, 1.5):
         size = round(width * period)
         high = np.abs(ndimage.uniform_filter1d(upper, size)) ** 2
         delta = high - np.abs(ndimage.uniform_filter1d(lower, size)) ** 2
         # Walk the sampling phase one sample at a time. Every candidate
         # must have a complete body, an exact sync and an alternating lead.
-        scores = delta[starts[:, None] + grid[:80]] @ (2.0 * prefix - 1)
+        # Accumulate one symbol at a time so memory grows only with the burst.
+        scores = np.zeros(starts)
+        for at, bit in zip(offsets, prefix, strict=True):
+            if bit:
+                scores += delta[at : at + starts]
+            else:
+                scores -= delta[at : at + starts]
         start = int(np.argmax(scores))
         symbols = delta[start + grid]
         wrong = (symbols[:80] > 0) != prefix
@@ -682,10 +692,11 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         track = _box(burst.track, 0.7 * period)
     if mode.name not in {"N", "V.23", "E9CA"}:
         period = _packet_period(track, period, mode.tolerance)
-    grids = [
-        track[np.arange(phase * period, track.size, period).astype(int)]
-        for phase in (0.5, 0.25, 0.75, 0.0)
-    ]
+    grids = []
+    for phase in (0.5, 0.25, 0.75, 0.0):
+        # A fractional step can round the last point up to the exclusive end.
+        at = np.arange(phase * period, track.size, period).astype(int)
+        grids.append(track[at[at < track.size]])
     if mode.name == "E9CA":
         # Lock to the greatest tone separation before reading the CRC.
         # A late sample can miss the last bit.

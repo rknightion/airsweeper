@@ -418,11 +418,16 @@ def _low_first(body: Sequence[int], polynomial: int, bad: bool) -> list[int]:
     return [check & 255, check >> 8]
 
 
-def hopper_packet(rng: np.random.Generator, *, bad: bool = False, length: int = 64) -> IQ:
+def hopper_packet(
+    rng: np.random.Generator, *, bad: bool = False, length: int = 64, stuck_low: bool = False
+) -> IQ:
     """One hop with isolated high symbols in a long run of the lower tone."""
     body = [*rng.bytes(3), *([0] * 55)]
     body[17] = 1
     frame = [*rng.bytes(3), length, *body, *_low_first(body, 0x8005, bad)]
+    if stuck_low:
+        # A header followed by an unmodulated low tone instead of a packet.
+        frame[4:] = [0] * 60
     bits = _bits([0xAA] * 8 + [0x2D, 0xD4, *frame])
     return gfsk(bits, 8, 184_000, 11_500, 0)
 
