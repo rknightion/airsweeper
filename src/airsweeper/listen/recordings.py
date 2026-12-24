@@ -212,7 +212,7 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
                 high = min(stop, limit) if stop is not None else limit
             if high is None or low < high:
                 yield Cut(
-                    data.resolve(),
+                    data.absolute(),
                     clock + timedelta(seconds=(low - first) / rate),
                     rate,
                     round(cap["core:frequency"]),

@@ -186,7 +186,31 @@ def _checkpoint(
             mtime_ns=info.st_mtime_ns,
         )
     else:
-        settings.update(recording=listen_store.identity(cut.recording()), output=str(out.resolve()))
+        # The header's logical dataset path survives archival behind a symlink.
+        # Group an uncropped final interval with later versions of a growing file.
+        info = cut.data.stat()
+        stop = None if cut.stop == cut.source_samples else cut.stop
+        scope = (str(cut.data.absolute()), cut.first, stop, hz, mode, codec)
+        window = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        settings.update(
+            recording=listen_store.identity(cut.recording()),
+            output=str(out.resolve()),
+            start=cut.start.isoformat(),
+            rate=cut.rate,
+            centre=cut.centre,
+            width=cut.width,
+            datatype=cut.datatype,
+            scale=cut.scale,
+            frames=cut.frames,
+            receiver=cut.receiver,
+            compressed=cut.compressed,
+            known_end=cut.known_end,
+            size=info.st_size,
+            channel_rate=DEVICES[mode][1] if mode in DEVICES else analogue.rate(mode),
+        )
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        return f"window:{window}:{digest}:" + hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
     key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     if key in batches or not batches:
         return key
@@ -215,16 +239,6 @@ def _checkpoint(
             previous = hashlib.sha256(old.encode()).hexdigest()
             if previous in batches:
                 batches[key] = batches.pop(previous)
-                break
-    else:
-        previous = hashlib.sha256(
-            repr((settings["recording"], cut.first, cut.stop, hz, mode, codec)).encode()
-        ).hexdigest() + str(out.resolve())
-        for suffix in ("", "True", "False"):
-            if old_batch := batches.get(previous + suffix):
-                if suffix:
-                    old_batch.data_saved = suffix == "True"
-                batches[key] = old_batch
                 break
     return key
 
@@ -541,6 +555,8 @@ def decode_channel(
                         if database:
                             # Stable even if the process dies after linking the MP3
                             # but before the SQLite transaction commits.
+                            with (folder / file).open("rb") as audio:
+                                audio_digest = hashlib.file_digest(audio, "sha256").hexdigest()
                             token = hashlib.sha256(
                                 repr(
                                     (
@@ -551,6 +567,7 @@ def decode_channel(
                                         when,
                                         tx.mode,
                                         call.slot,
+                                        audio_digest,
                                     )
                                 ).encode()
                             ).hexdigest()[:20]
@@ -739,6 +756,9 @@ def listen(
                 listen_store.run(database, {"mode": mode, "save_data": save_data})
             )
             db, _ident = store
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS listen_inputs(stamp TEXT PRIMARY KEY,checkpoint TEXT)"
+            )
             batches = {
                 k: Batch(**json.loads(row))
                 for k, row in db.execute("SELECT key,batch FROM progress")
@@ -819,6 +839,22 @@ def listen(
                         hz: _checkpoint(cut, hz, mode, codec, batches, out if store else None)
                         for hz in wanted
                     }
+                    if store:
+                        stamps = keys.copy()
+                        for hz, stamp in stamps.items():
+                            cached = (
+                                store[0]
+                                .execute(
+                                    "SELECT checkpoint FROM listen_inputs WHERE stamp=?", (stamp,)
+                                )
+                                .fetchone()
+                            )
+                            key = keys[hz] = cached[0] if cached else stamp
+                            old = batches.get(key)
+                            if old and any(
+                                v.get("file") and not (out / v["file"]).is_file() for v in old.calls
+                            ):
+                                batches.pop(key)
                     pending = [
                         hz
                         for hz, key in keys.items()
@@ -837,6 +873,46 @@ def listen(
                             files = extract(cut, pending, work, max(1, workers - 1), output_rate)
                         else:
                             files = extract(cut, pending, work, max(1, workers - 1))
+                    if store:
+                        # Archiving may change the target inode and mtime. Hash the
+                        # already extracted channel, never reread the wide recording.
+                        needed = []
+                        inputs = []
+                        for hz, path in zip(pending, files, strict=True):
+                            stamp = stamps[hz]
+                            if stamp != _checkpoint(cut, hz, mode, codec, batches, out):
+                                raise ValueError("recording changed during extraction")
+                            with path.open("rb") as channel:
+                                digest = hashlib.file_digest(channel, "sha256").hexdigest()
+                            prefix, settings, _ = stamp.rsplit(":", 2)
+                            key = keys[hz] = (
+                                prefix
+                                + ":"
+                                + hashlib.sha256((settings + digest).encode()).hexdigest()
+                            )
+                            with store[0] as db:
+                                db.execute(
+                                    "INSERT OR REPLACE INTO listen_inputs VALUES (?,?)",
+                                    (stamp, key),
+                                )
+                            old = batches.get(key)
+                            if (
+                                old
+                                and not old.retry
+                                and (old.data_saved or not save_data)
+                                and all(
+                                    not v.get("file") or (out / v["file"]).is_file()
+                                    for v in old.calls
+                                )
+                            ):
+                                path.unlink()
+                                fault(faults[hz])
+                                continue
+                            needed.append(hz)
+                            inputs.append(path)
+                        pending, files = needed, inputs
+                        if not pending:
+                            continue
                 except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
                     # An output or scratch failure is fatal for the whole export.
                     if isinstance(error, OSError) and (
@@ -922,13 +998,22 @@ def listen(
                                     raise ValueError("conflicting audio at output path") from None
                             file.unlink()
                         for hz in pending:
-                            b = batches[keys[hz]]
+                            key = keys[hz]
+                            b = batches[key]
+                            prefix = key.rsplit(":", 1)[0] + ":"
+                            prior = [k for k in batches if k != key and k.startswith(prefix)]
+                            if b.retry and prior:
+                                # An incomplete replacement must leave the last good window intact.
+                                batches.pop(key)
+                                continue
                             if not save_data:
                                 b.positions.clear()
                             metadata = cut.recording()
                             listen_store.save_batch(
                                 store, out, metadata, keys[hz], vars(b), clear_fault=faults[hz]
                             )
+                            for k in prior:
+                                batches.pop(k, None)
                             batches.pop(faults[hz], None)
                     else:
                         for key in faults.values():

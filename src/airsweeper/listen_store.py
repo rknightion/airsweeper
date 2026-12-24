@@ -178,11 +178,11 @@ def identity(r: dict) -> str:
             _stamp(r["start"]),
             samples,
             checksum or "",
-            (r.get("radio"), str(Path(r["path"]).resolve())) if not checksum else None,
+            (r.get("radio"), str(Path(r["path"]).absolute())) if not checksum else None,
         )
     if checksum:
         return _key("checksum", checksum)
-    return _key("unidentified", str(Path(r["path"]).resolve()))
+    return _key("unidentified", str(Path(r["path"]).absolute()))
 
 
 def _source(r: dict, row: dict, folder: Path) -> dict:
@@ -286,7 +286,7 @@ def replace(
     return count
 
 
-def _observation(db: sqlite3.Connection, identity: tuple, row: dict) -> None:
+def _observation(db: sqlite3.Connection, identity: tuple, row: dict) -> str:
     path, run, rec, utc, hz, protocol, fields = identity
     offset = row["sample_offset"]
     key = _key(path, offset, hz, protocol, row.get("event_index", 0))
@@ -325,13 +325,17 @@ def _observation(db: sqlite3.Connection, identity: tuple, row: dict) -> None:
         ),
     )
 
+    return key
+
 
 def call_index(source, destination) -> int:
     """A protected pair may share its onset and slot with other pairs."""
     return 1 + int(_key("pair", str(source or ""), str(destination or ""))[:15], 16)
 
 
-def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path) -> None:
+def _item(
+    db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path
+) -> str | None:
     r = _source(r, row, folder)
     uid = identity(r)
     rec = _recording(db, r)
@@ -348,8 +352,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     ):
         raise ValueError("expected absolute sample offset")
     if kind == "observations":
-        _observation(db, (uid, run_id, rec, utc, hz, protocol, fields), typed)
-        return
+        return _observation(db, (uid, run_id, rec, utc, hz, protocol, fields), typed)
     if kind == "calls":
         name = row.get("file")
         audio = (
@@ -429,7 +432,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
                 fields,
             ),
         )
-        return
+        return key
     data = row.get("decoded", row)
     if not isinstance(data, dict):
         raise TypeError("expected decoded fields")
@@ -474,8 +477,8 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     ):
         stamp = datetime.fromisoformat(utc)
         delta = timedelta(milliseconds=4)
-        if db.execute(
-            """SELECT 1 FROM messages WHERE recording=? AND protocol=? AND frequency_hz=?
+        existing = db.execute(
+            """SELECT event_key FROM messages WHERE recording=? AND protocol=? AND frequency_hz=?
             AND utc>? AND utc<? AND passed=1 AND raw IS ? AND event_key<>?
             AND coalesce(json_extract(fields,'$.event_index'),0)=? LIMIT 1""",
             (
@@ -488,8 +491,9 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
                 key,
                 row.get("event_index", 0),
             ),
-        ).fetchone():
-            return
+        ).fetchone()
+        if existing:
+            return existing[0]
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
@@ -539,6 +543,8 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
                 protocol,
             ),
         )
+
+    return key
 
 
 def insert(
@@ -701,6 +707,7 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
+    "beacon-406": "BCH-1 and BCH-2",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",
@@ -711,6 +718,29 @@ POSITION_CHECKS = {
     "dmr-udt": "UDT CRC-16",
     "dmr-lip": "USBD CRC-16",
 }
+
+
+def _begin_window(db: sqlite3.Connection, key: str) -> None:
+    """Release only rows owned exclusively by a superseded listen checkpoint."""
+    db.execute("""CREATE TABLE IF NOT EXISTS listen_rows(
+      checkpoint TEXT,kind TEXT,event_key TEXT,PRIMARY KEY(checkpoint,kind,event_key))""")
+    db.execute("CREATE INDEX IF NOT EXISTS listen_owners ON listen_rows(kind,event_key)")
+    prefix = key.rsplit(":", 1)[0] + ":"
+    for (old,) in db.execute(
+        "SELECT key FROM progress WHERE key GLOB ? AND key<>?", (prefix + "*", key)
+    ).fetchall():
+        for table in ("messages", "calls", "observations"):
+            keys = """SELECT r.event_key FROM listen_rows r WHERE r.checkpoint=? AND r.kind=?
+              AND NOT EXISTS (SELECT 1 FROM listen_rows o WHERE o.kind=r.kind
+                 AND o.event_key=r.event_key AND o.checkpoint<>r.checkpoint)"""
+            if table == "calls":
+                db.execute(
+                    f"UPDATE positions SET call=NULL WHERE call IN (SELECT id FROM calls WHERE event_key IN ({keys}))",
+                    (old, table),
+                )
+            db.execute(f"DELETE FROM {table} WHERE event_key IN ({keys})", (old, table))
+        db.execute("DELETE FROM listen_rows WHERE checkpoint=?", (old,))
+        db.execute("DELETE FROM progress WHERE key=?", (old,))
 
 
 def save_batch(
@@ -732,7 +762,18 @@ def save_batch(
     rows.extend(("messages", v) for v in batch["messages"])
     rows.extend(("observations", v) for v in batch.get("observations", []))
     with db:
-        insert(db, ident, folder, rows, recording)
+        if key.startswith("window:"):
+            db.execute("BEGIN IMMEDIATE")
+            _begin_window(db, key)
+            for kind, row in rows:
+                event = _item(db, ident, recording, row, kind, folder)
+                if event:
+                    table = "messages" if kind == "positions" else kind
+                    db.execute(
+                        "INSERT OR IGNORE INTO listen_rows VALUES (?,?,?)", (key, table, event)
+                    )
+        else:
+            insert(db, ident, folder, rows, recording)
         if clear_fault is not None:
             db.execute("DELETE FROM progress WHERE key=?", (clear_fault,))
         db.execute(

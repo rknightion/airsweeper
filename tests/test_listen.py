@@ -702,3 +702,80 @@ def test_database_later_end_of_same_call(programs):
             assert Path(file).read_bytes() == b"longer output"
         assert len(list(out.glob("*.mp3"))) == 2
         assert first.read_bytes() == b"encoded"
+
+
+def test_database_replaces_changed_input_only_after_success(tmp_path, monkeypatch):
+    from airsweeper import listen
+    from airsweeper.listen_readers import ReaderError
+
+    root = tmp_path / "recordings"
+    meta = write_scene(root, "source", np.zeros(2 * RATE, np.complex64), HZ, RATE)
+    data = root / meta.file
+    header = root / "source.sigmf-meta"
+    db = tmp_path / "out" / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(db.parent),
+        "--database",
+        str(db),
+        "--mode",
+        "ax25",
+        "--save-data",
+    ]
+    attempts = []
+
+    def decode(cut, *args, **kwargs):
+        attempts.append(cut.scale)
+        if len(attempts) == 2:
+            raise ReaderError("test")
+        if len(attempts) == 4:
+            return listen.Batch()
+        return listen.Batch(
+            messages=[
+                {
+                    "mode": "ax25",
+                    "frequency_hz": HZ,
+                    "utc": cut.start.isoformat(),
+                    "sample_offset": 0,
+                    "decoded": {"frame_hex": f"{len(attempts):02x}"},
+                    "passed": True,
+                    "check": "generated",
+                }
+            ]
+        )
+
+    monkeypatch.setattr(listen, "decode_channel", decode)
+
+    def values():
+        from contextlib import closing
+
+        with closing(sqlite3.connect(db)) as con:
+            return list(con.execute("select recording,hex(raw) from messages"))
+
+    assert cli.main(args) == 0
+    assert values() == [(1, "01")]
+    archive = tmp_path / "archive"
+    shutil.copyfile(data, archive)
+    data.unlink()
+    data.symlink_to(archive)
+    assert cli.main(args) == 0
+    assert len(attempts) == 1
+    old = archive.stat()
+    with archive.open("r+b") as stream:
+        stream.write(b"xyz")
+    os.utime(archive, ns=(old.st_atime_ns, old.st_mtime_ns + 1000000000))
+    assert cli.main(args) == 1
+    assert values() == [(1, "01")]
+    assert cli.main(args) == 0
+    assert values() == [(1, "03")]
+    doc = json.loads(header.read_text())
+    doc["global"]["airsweeper:scale"] = 2 * doc["global"].get("airsweeper:scale", 1)
+    header.write_text(json.dumps(doc))
+    assert cli.main(args) == 0
+    assert len(attempts) == 4 and attempts[-1] != attempts[0]
+    assert not values()
+    assert cli.main(args) == 0 and len(attempts) == 4

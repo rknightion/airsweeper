@@ -792,3 +792,39 @@ def test_checked_dmr_position_sources(tmp_path):
                 "select format,check_kind from positions p join messages m on m.id=p.message order by format"
             )
         ] == [("dmr-lip", "USBD CRC-16"), ("dmr-udt", "UDT CRC-16")]
+
+
+def test_changed_window_preserves_shared_rows_and_rollback(tmp_path):
+    from airsweeper import listen_store as store
+
+    first = {
+        "frequency_hz": 440000000,
+        "mode": "ax25",
+        "sample_offset": 100,
+        "utc": "2026-01-01T00:00:00Z",
+        "decoded": {"frame_hex": "01"},
+        "passed": True,
+        "check": "example",
+    }
+    second = {**first, "decoded": {"frame_hex": "02"}}
+    with store.run(tmp_path / "shared.db", {}) as state:
+        db, _ = state
+
+        def save(checkpoint, *messages):
+            store.save_batch(
+                state,
+                tmp_path,
+                {"path": "generated"},
+                checkpoint,
+                {"calls": [], "positions": [], "messages": list(messages)},
+            )
+
+        save("window:a:v1", first, second)
+        save("window:b:v1", second)
+        with pytest.raises(ValueError, match="unchecked"):
+            save("window:a:v2", {**first, "passed": False})
+        assert db.execute("select count(*) from messages").fetchone()[0] == 2
+        save("window:a:v2")
+        assert [row[0] for row in db.execute("select hex(raw) from messages")] == ["02"]
+        save("window:b:v2")
+        assert db.execute("select count(*) from messages").fetchone()[0] == 0
