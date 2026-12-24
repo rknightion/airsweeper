@@ -65,3 +65,5 @@ cannot identify a display. Mains-rate pulses must repeat sharply, and drifting h
 together. These patterns describe interference without identifying the appliance. A radio signal
 with its own measured or decoded evidence keeps a separate row. All three patterns have been tested
 with synthetic recordings only.
+
+[Follow jobs in Grafana](job-dashboard.md) with the optional OpenTelemetry exporter.

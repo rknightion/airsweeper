@@ -42,3 +42,6 @@ Extending = [{ "Add a detector" = "adding-a-detector.md" }, { "Country packs" = 
 icon = "fontawesome/brands/github"
 link = "https://github.com/rknightion/airsweeper"
 name = "GitHub Repository"
+
+[[site.nav]]
+"Job dashboard" = "job-dashboard.md"

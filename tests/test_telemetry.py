@@ -58,6 +58,58 @@ def signals(seen):
     return logs, spans, metrics
 
 
+def test_dashboard_uses_exported_metrics(receiver):
+    import json
+    import re
+    from pathlib import Path
+
+    ot.init("example")
+    job = ot.start()
+    job.phase("decode")
+    job.stage("decode", 1, "dmr", passed=2, failed=1)
+    job.rows(2)
+    job.finish(seconds=3)
+    ot.update(files_waiting=1, seconds_waiting=3, finish_time=100, input_wait=2, memory=1000)
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    exported = set()
+    for metric in metrics:
+        name = metric.name.replace(".", "_")
+        # Prometheus skips a unit already present as a token, such as seconds_done.
+        unit = {"s": "seconds", "By": "bytes", "1": "ratio"}.get(metric.unit)
+        if unit and unit not in name.split("_"):
+            name += "_" + unit
+        if metric.HasField("histogram"):
+            exported.update(name + suffix for suffix in ("_bucket", "_count", "_sum"))
+        elif metric.HasField("sum"):
+            exported.add(name + "_total")
+        else:
+            exported.add(name)
+
+    path = Path(__file__).parents[1] / "deploy" / "airsweeper-jobs.json"
+    spec = json.loads(path.read_text())["spec"]
+    panels = spec["elements"]
+    refs = re.findall(r'"kind": "ElementReference", "name": "([^"]+)"', json.dumps(spec["layout"]))
+    assert sorted(refs) == sorted(panels)
+    sources = {
+        v["spec"]["pluginId"]: "${" + v["spec"]["name"] + "}"
+        for v in spec["variables"]
+        if v["kind"] == "DatasourceVariable"
+    }
+    queries = [v["spec"]["query"] for v in spec["variables"] if v["kind"] == "QueryVariable"]
+    for panel in panels.values():
+        queries.extend(q["spec"]["query"] for q in panel["spec"]["data"]["spec"]["queries"])
+    required = set()
+    for q in queries:
+        assert q["datasource"]["name"] == sources[q["group"]]
+        if q["group"] == "prometheus":
+            expr = q["spec"].get("expr") or q["spec"]["query"]
+            names = re.findall(r"\b[a-zA-Z_:][\w:]*?(?=\{)|\bradio_job_\w+", expr)
+            assert names, expr
+            required.update(names)
+    assert required and required <= exported, required - exported
+
+
 def test_overlapping(receiver):
     ot.init("example")
     first = ot.start("first.iq")
