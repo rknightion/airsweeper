@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/rknightion/airsweeper/compare/v0.2.0...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* decode 868 MHz hopping packets, E9CA, V.23 and narrow EN 13757 data ([#46](https://github.com/rknightion/airsweeper/issues/46)) ([807712e](https://github.com/rknightion/airsweeper/commit/807712e4596b96e1a2446110f1d0a85b46469d27))
+* decode heating, tyre and telemetry packets and idle Ethernet ([#43](https://github.com/rknightion/airsweeper/issues/43)) ([146fddd](https://github.com/rknightion/airsweeper/commit/146fddd3720fa713e7733b5bbf28decea03cb2cb))
+* recognise narrow telemetry and local interference ([#47](https://github.com/rknightion/airsweeper/issues/47)) ([44262f3](https://github.com/rknightion/airsweeper/commit/44262f32515b7d80a6ca6426f9cc3a168a9e85e4))
+
+
+### Bug Fixes
+
+* keep hopping packets with long steady tones ([#49](https://github.com/rknightion/airsweeper/issues/49)) ([feb485f](https://github.com/rknightion/airsweeper/commit/feb485f2d6c981ab1664fd40d2e4f70ec1763f31))
+* stop calling pulsed interference narrow FM speech ([#48](https://github.com/rknightion/airsweeper/issues/48)) ([698835b](https://github.com/rknightion/airsweeper/commit/698835bc342a4356a1e9dcca7121117d3efdddc5))
+
 ## [0.2.0](https://github.com/rknightion/airsweeper/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 
