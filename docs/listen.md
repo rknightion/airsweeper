@@ -86,3 +86,32 @@ The harvest and listen writers share SQLite. Use a stable recording UID or the c
 Pass the absolute input sample offset in `sample_offset`. For several events at that sample, assign a stable `event_index` to each. Include `decoder`, `decoder_version`, `width_hz`, `level_db` (dBFS) and `snr_db` when known. An observation may include its modulation, symbol rate, deviation, sync, frame layout, duration and group. A later decode replaces the named reader's results over a half-open sample range in the caller's transaction. Observations remain available for replay.
 
 The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.
+
+## Search a private copy
+
+Install the optional `search` extra. The database needs PostgreSQL with pg_search, PostGIS and vector. Give the writer a private `radio` schema and permission to create temporary tables. Keep that schema out of the web application's search path. The login file contains one libpq connection string. Restrict it and the settings file to the account running the command.
+
+```sh
+airsweeper listen sync --dsn-file writer.dsn --database calls/listen.db
+airsweeper listen embed --dsn-file writer.dsn --settings embedding.json
+```
+
+The first command reads a snapshot of a version 2 SQLite store. Repeat `--database` to add another store. Use the same local paths on each pass. Replacing a store at its path removes events which have disappeared from every source. Moving the source database creates a second import source. The MP3 paths refer to the recorder's disk. Audio stays there.
+
+The second command estimates the number of distinct texts, tokens and cost without sending text. It needs only PostgreSQL and a settings file. Here is a local example with an illustrative price per million input tokens.
+
+```json
+{
+  "address": "http://localhost:8080/v1",
+  "model": "example",
+  "dimensions": 1024,
+  "headers": {},
+  "encoding": "cl100k_base",
+  "tokens_per_day": 100000,
+  "price_per_million": "0.10"
+}
+```
+
+Only use `--execute` if you intend to send the selected text to that server. The command appends `/embeddings` to the address. It sends no metadata with the text. It selects checked, clear messages and skips position reports. A conservative English filter excludes digits, codes, routing marks and most abbreviations. It misses some prose and cannot guarantee anonymity. Use an approved endpoint. The command reserves tokens against a shared UTC daily cap before each request. A failed request can consume the reservation. Distinct texts share a vector within one model and dimension. The similarity index covers 1024 dimensions.
+
+For a service, add `--loop 300` to either command to wait five minutes between passes. Include the `otel` extra for optional job telemetry. Preload the chosen tokenizer in the image with the same writable `TIKTOKEN_CACHE_DIR` at build and run time. Mount the login and settings files at run time. Neither command needs a radio. The embedding service needs no access to recordings or the SQLite folder.

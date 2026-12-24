@@ -631,6 +631,10 @@ def _free_near(path: Path) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if len(values) >= 2 and values[0] == "listen" and values[1] in ("sync", "embed"):
+        from airsweeper.listen_search import command as search_command
+
+        return search_command(values[1:])
     if len(values) >= 2 and values[0] == "listen" and values[1] in ("import", "query"):
         from airsweeper.listen_store import command as store_command
 
