@@ -1,0 +1,358 @@
+"""Private offline listen results. No import from the survey, detectors or web server."""
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
+
+
+def _stamp(value: str) -> str:
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        raise ValueError("time needs a UTC offset")
+    return dt.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _key(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
+        if p.is_symlink() or (
+            p.exists() and (p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077)
+        ):
+            raise ValueError("listen needs a private database and folder")
+    if not read_only:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+    db = sqlite3.connect(
+        path.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=20
+    )
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("pragma foreign_keys=on")
+        v = db.execute("pragma user_version").fetchone()[0]
+        if v == 0 and not read_only:
+            if db.execute("select 1 from sqlite_schema where type='table'").fetchone():
+                raise ValueError("not a listen database")
+            db.execute("pragma journal_mode=wal")
+            db.executescript(Path(__file__).with_name("listen_store.sql").read_text())
+        elif (
+            v != 1
+            or not db.execute("select 1 from sqlite_schema where name='latest_messages'").fetchone()
+        ):
+            raise ValueError("unsupported listen database")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+@contextmanager
+def run(
+    path: Path, settings: dict, program: str = "listen"
+) -> Generator[tuple[sqlite3.Connection, int]]:
+    with closing(_open(path)) as db:
+        with db:
+            version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+            ident = db.execute(
+                "INSERT INTO runs(program,version,settings) VALUES(?,?,?) RETURNING id",
+                (program, version, json.dumps(settings)),
+            ).fetchone()[0]
+        result = "failed"
+        try:
+            yield db, ident
+            result = "ok"
+        finally:
+            with db:
+                db.execute(
+                    "UPDATE runs SET result=?,ended=CURRENT_TIMESTAMP WHERE id=?", (result, ident)
+                )
+
+
+def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path) -> None:
+    path = str(r.get("path") or row.get("recording") or folder)
+    rec = db.execute(
+        """INSERT INTO recordings(path,radio,centre_hz,rate,start,seconds) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(path) DO UPDATE SET radio=coalesce(excluded.radio,radio),centre_hz=coalesce(excluded.centre_hz,centre_hz),
+    rate=coalesce(excluded.rate,rate),start=coalesce(excluded.start,start),seconds=coalesce(excluded.seconds,seconds) RETURNING id""",
+        (
+            path,
+            r.get("radio", row.get("receiver")),
+            r.get("hz"),
+            r.get("fs"),
+            r.get("start"),
+            r.get("seconds"),
+        ),
+    ).fetchone()[0]
+    utc = _stamp(row.get("utc") or row.get("start_utc") or r["start"])
+    hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
+    protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
+    encrypted = int(str(row.get("encrypted", "")).lower() not in ("", "none", "0", "false"))
+    fields = json.dumps(row, ensure_ascii=False, allow_nan=False, sort_keys=True)
+    if kind == "calls":
+        name = row.get("file")
+        audio = (
+            str(folder.absolute() / name)
+            if name and name.endswith(".mp3") and Path(name).name == name
+            else None
+        )
+        key = _key(path, utc, hz, protocol, row.get("slot") or "", name or "", row.get("status"))
+        db.execute(
+            """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,slot,seconds,source,destination,encrypted,mp3,fields)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,mp3=excluded.mp3,run=excluded.run,
+        seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted""",
+            (
+                key,
+                run_id,
+                rec,
+                utc,
+                hz,
+                protocol,
+                row.get("status"),
+                row.get("slot") or None,
+                row.get("seconds") or None,
+                row.get("source"),
+                row.get("destination"),
+                encrypted,
+                audio,
+                fields,
+            ),
+        )
+        return
+    data = row.get("decoded", row)
+    if not isinstance(data, dict):
+        raise TypeError("expected decoded fields")
+    check = row.get("check")
+    ok = row.get("passed")
+    if encrypted or (kind == "positions" and (ok is not True or not check)):
+        raise ValueError("expected clear data and checked positions")
+    raw = data.get("frame_hex")
+    if raw and (ok is not True or not check):
+        raise ValueError("unchecked frame")
+    body = bytes.fromhex(raw) if raw else None
+    key = _key(path, utc, hz, protocol, kind, row)
+    mid = db.execute(
+        """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT version FROM runs WHERE id=?))
+    ON CONFLICT(event_key) DO UPDATE SET run=excluded.run RETURNING id""",
+        (
+            key,
+            run_id,
+            rec,
+            utc,
+            hz,
+            protocol,
+            data.get("variant"),
+            data.get("type", kind),
+            check,
+            ok,
+            data.get("snr_db"),
+            encrypted,
+            data.get("text"),
+            fields,
+            body,
+            row.get("decoder", protocol),
+            run_id,
+        ),
+    ).fetchone()[0]
+    if kind == "positions":
+        matches = db.execute(
+            """SELECT id FROM calls WHERE recording=? AND frequency_hz=? AND encrypted=0
+            AND mp3 IS NOT NULL AND utc<=? AND julianday(utc)+seconds/86400.0>=julianday(?) LIMIT 2""",
+            (rec, hz, utc, utc),
+        ).fetchall()
+        call = matches[0][0] if len(matches) == 1 else None
+        db.execute(
+            """INSERT INTO positions(message,call,latitude,longitude,altitude,speed,course,format) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(message) DO UPDATE SET call=excluded.call""",
+            (
+                mid,
+                call,
+                row["latitude"],
+                row["longitude"],
+                data.get("altitude"),
+                data.get("speed"),
+                data.get("course"),
+                protocol,
+            ),
+        )
+
+
+def write(
+    db: sqlite3.Connection,
+    run_id: int,
+    folder: Path,
+    rows: Iterable[tuple[str, dict]],
+    recording: dict | None = None,
+) -> int:
+    """Commit small batches and link only unambiguous same-recording fixes."""
+    from itertools import batched
+
+    total = 0
+    for batch in batched(rows, 256, strict=False):
+        with db:
+            for kind, row in batch:
+                _item(db, run_id, recording or {}, row, kind, folder)
+            total += len(batch)
+    return total
+
+
+def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
+    for name in ("calls", "messages", "positions", "channels"):
+        if name != "calls" and not data:
+            continue
+        p = folder / (name + ".jsonl")
+        if p.is_file():
+            with p.open() as stream:
+                for line in stream:
+                    yield name, json.loads(line)
+        elif name == "calls" and (folder / "calls.csv").is_file():
+            with (folder / "calls.csv").open(newline="") as stream:
+                for row in csv.DictReader(stream):
+                    yield name, row
+
+
+def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
+    query = "SELECT m.utc,m.frequency_hz,m.protocol,m.fields,m.text,p.latitude,p.longitude FROM messages m LEFT JOIN positions p ON p.message=m.id"
+    if args.kind == "calls":
+        query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
+    conditions = []
+    values = []
+    if args.kind == "positions" or args.format == "geojson":
+        conditions.append("latitude IS NOT NULL")
+    if args.protocol:
+        conditions.append("protocol=?")
+        values.append(args.protocol)
+    if args.mhz:
+        conditions.append("frequency_hz=?")
+        values.append(round(args.mhz * 1e6))
+    if args.after:
+        conditions.append("utc>=?")
+        values.append(_stamp(args.after))
+    if args.before:
+        conditions.append("utc<?")
+        values.append(_stamp(args.before))
+    if args.words:
+        if args.kind == "calls":
+            raise ValueError("word search needs messages")
+        conditions.append("m.id IN (SELECT rowid FROM search WHERE search MATCH ?)")
+        values.append('"' + args.words.replace('"', '""') + '"')
+    if args.text:
+        conditions.append("instr(lower(text),lower(?))>0")
+        values.append(args.text)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    cursor = db.execute(query + " ORDER BY utc DESC LIMIT ?", (*values, args.limit))
+    writer = csv.writer(stream)
+    if args.format == "csv":
+        writer.writerow(col[0] for col in cursor.description)
+    if args.format == "geojson":
+        stream.write('{"type":"FeatureCollection","features":[')
+    for i, row in enumerate(cursor):
+        if args.format == "csv":
+            writer.writerow(
+                "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
+                for v in row
+            )
+        elif args.format == "geojson":
+            if i:
+                stream.write(",")
+            json.dump(
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [row["longitude"], row["latitude"]],
+                    },
+                    "properties": json.loads(row["fields"]),
+                },
+                stream,
+            )
+        else:
+            print(row["fields"], file=stream)
+    if args.format == "geojson":
+        stream.write("]}\n")
+
+
+def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
+    parser = argparse.ArgumentParser(prog="listen " + argv[0])
+    parser.add_argument("--database", type=Path, default=default)
+    if argv[0] == "import":
+        parser.add_argument("folders", type=Path, nargs="+")
+        parser.add_argument(
+            "--save-data", action="store_true", help="include checked positions and messages"
+        )
+    else:
+        parser.add_argument(
+            "--kind", choices=("messages", "positions", "calls"), default="messages"
+        )
+        parser.add_argument("--format", choices=("csv", "jsonl", "geojson"), default="jsonl")
+        parser.add_argument("--output", type=Path)
+        parser.add_argument("--protocol")
+        parser.add_argument("--mhz", type=float)
+        parser.add_argument("--text")
+        parser.add_argument("--words", help="search for an indexed phrase")
+        parser.add_argument("--from", dest="after")
+        parser.add_argument("--to", dest="before")
+        parser.add_argument("--limit", type=int, default=-1)
+    args = parser.parse_args(argv[1:])
+    try:
+        if argv[0] == "import":
+            with run(args.database, {"data": args.save_data}, "import") as (db, ident):
+                count = sum(
+                    write(db, ident, p, reports(p, data=args.save_data)) for p in args.folders
+                )
+                print(count, "rows read")
+        else:
+            with closing(_open(args.database, read_only=True)) as db:
+                if args.output:
+                    with os.fdopen(
+                        os.open(args.output, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600),
+                        "w",
+                        newline="",
+                    ) as stream:
+                        _query(db, args, stream)
+                else:
+                    _query(db, args, sys.stdout)
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError) as exc:
+        print("listen", argv[0], "failed", type(exc).__name__, file=sys.stderr)
+        return 1
+    return 0
+
+
+def save_batch(
+    store: tuple[sqlite3.Connection, int], folder: Path, recording: dict, key: str, batch: dict
+) -> None:
+    """Only called with positions from the checked radio readers."""
+    db, ident = store
+    checks = {
+        "aprs": "AX.25 FCS",
+        "dmr-lrrp": "DMR CRC32",
+        "ysf": "YSF GPS sum",
+        "m17": "LSF CRC16",
+        "dstar-dprs": "DPRS CRC16",
+        "dmr-gps": "embedded link control sum",
+    }
+    rows = [("calls", v) for v in batch["calls"]]
+    rows.extend(
+        ("positions", {**v, "passed": True, "check": checks[v["format"]]})
+        for v in batch["positions"]
+    )
+    rows.extend(("messages", v) for v in batch["messages"])
+    write(db, ident, folder, rows, recording)
+    with db:
+        db.execute(
+            "INSERT OR REPLACE INTO progress VALUES (?,?)",
+            (key, json.dumps({**batch, "messages": []}, allow_nan=False)),
+        )

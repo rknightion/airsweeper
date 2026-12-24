@@ -1,0 +1,209 @@
+"""Private store through listen using generated samples and invented report rows."""
+
+import csv
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+
+import numpy as np
+import pytest
+
+from airsweeper import cli, listen_store
+from airsweeper.synth import generators
+from airsweeper.synth.scene import Placement, mix, write_scene
+
+
+def test_database_opt_in(tmp_path):
+    hz = 440_000_000
+    iq = mix([Placement(generators()["aprs"], hz, 30)], hz, 50000, 12, np.random.default_rng(1))
+    write_scene(tmp_path / "recordings", "a", iq, hz, 50000)
+    dest = tmp_path / "result"
+    path = dest / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "aprs",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(dest),
+        "--database",
+        str(path),
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM positions").fetchone() == (0,)
+    for _ in range(2):
+        assert cli.main([*args, "--save-data"]) == 0
+    assert path.stat().st_mode & 0o077 == 0
+    assert not list(dest.glob("*.jsonl"))
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        n = db.execute("SELECT count(*) FROM positions").fetchone()[0]
+        assert n and db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone() == (n,)
+    out = tmp_path / "fixes"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "query",
+                "--database",
+                str(path),
+                "--format",
+                "geojson",
+                "--output",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    features = json.loads(out.read_text())["features"]
+    assert len(features) == n and all(f["geometry"]["coordinates"] == [0, 0] for f in features)
+
+
+def test_import_and_query(tmp_path):
+    path = tmp_path / "listen.db"
+    row = {
+        "recording": "generated",
+        "mode": "sample",
+        "frequency_hz": 440000000,
+        "utc": "2025-01-01T00:00:00Z",
+        "decoded": {"text": "synthetic", "frame_hex": "ab"},
+        "passed": True,
+        "check": "test",
+    }
+    (tmp_path / "messages.jsonl").write_text(json.dumps(row) + "\n")
+    (tmp_path / "calls.csv").write_text(
+        "recording,mode,mhz,utc,file,status\ngenerated,test,440,2025-01-01T00:00:01Z,a.mp3,audio\n"
+    )
+    args = ["listen", "import", "--database", str(path), str(tmp_path)]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+    with ThreadPoolExecutor(3) as pool:
+        assert (
+            list(pool.map(lambda _: listen_store.command([*args[1:], "--save-data"]), range(6)))
+            == [0] * 6
+        )
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT raw FROM messages").fetchall() == [(b"\xab",)]
+        assert db.execute("SELECT count(*) FROM calls").fetchone() == (1,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    out = tmp_path / "report"
+    args = [
+        "listen",
+        "query",
+        "--database",
+        str(path),
+        "--mhz",
+        "440",
+        "--protocol",
+        "sample",
+        "--text",
+        "the",
+        "--from",
+        row["utc"],
+        "--format",
+        "csv",
+        "--output",
+        str(out),
+    ]
+    assert cli.main(args) == 0
+    with out.open() as f:
+        assert [r["text"] for r in csv.DictReader(f)] == ["synthetic"]
+    assert cli.main(args) == 1
+
+
+def test_reject_unchecked_and_public(tmp_path):
+    path = tmp_path / "private" / "listen.db"
+    row = {
+        "utc": "2025-01-01T00:00:00Z",
+        "mode": "test",
+        "latitude": 0,
+        "longitude": 0,
+        "frequency_hz": 10,
+        "passed": False,
+    }
+    with listen_store.run(path, {}) as (db, ident):
+        with pytest.raises(ValueError, match="clear data"):
+            listen_store.write(db, ident, tmp_path, [("positions", row)])
+        assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    path.chmod(0o644)
+    assert cli.main(["listen", "query", "--database", str(path)]) == 1
+
+
+def test_checked_fields():
+    from airsweeper import listen_fields as read
+    from airsweeper.synth import fourfsk, trunking
+
+    rng = np.random.default_rng(3)
+    x = trunking.make_mpt1327(rng, 1)
+    messages = list(read.mpt(x, 48000))
+    assert len(messages) >= 7
+    assert all(row["type"] == "aloha" for _, row in messages)
+    assert not list(read.mpt(rng.permutation(x), 48000))
+    assert not list(read.mpt(x * np.exp(2j * np.pi * np.arange(len(x)) / 4), 48000))
+    assert read.mpt_word(trunking.mpt_address(rng) ^ 1, False) is None
+    info = fourfsk.csbk(49, np.zeros(64, np.uint8))
+    encoded = fourfsk.bptc(info).reshape(-1, 2)
+    dibits = 2 * encoded[:, 0] + encoded[:, 1]
+    row = read.dmr(dibits, 3)
+    assert row and row["opcode"] == 49 and row["slot"] == 1
+    info[17] ^= 1
+    bad = fourfsk.bptc(info).reshape(-1, 2)
+    assert read.dmr(2 * bad[:, 0] + bad[:, 1], 3) is None
+    assert read.page("POCSAG512: Address:  1 Function: 2 Alpha: test")["text"] == "test"
+    assert read.page("FLEX|1600/2|0|1|NUM|example")["type"] == "NUM"
+
+
+def test_adjacent_carrier():
+    from airsweeper.listen_fields import am_channel
+
+    t = np.arange(50000) / 50000
+    envelope = 1 + 0.3 * np.sin(2 * np.pi * 1200 * t)
+    x = am_channel(envelope, 50000)
+    y = am_channel(envelope * np.exp(2j * np.pi * 23800 * t), 50000)
+    assert np.std(abs(x[200:-200])) > 0.2
+    assert np.std(abs(y[200:-200])) < 0.001
+
+
+@pytest.mark.parametrize("mode", ["mpt", "telemetry-4fsk"])
+def test_narrow_packets(mode, tmp_path):
+    from airsweeper.synth import telemetry, trunking
+
+    hz = 440_000_000
+    rng = np.random.default_rng(9)
+    iq = (trunking.make_mpt1327 if mode == "mpt" else telemetry.four_level)(rng, 3)
+    write_scene(tmp_path / "recordings", "demo", iq, hz, 48000)
+    path = tmp_path / "results" / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        mode,
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(path.parent),
+        "--database",
+        str(path),
+    ]
+    assert cli.main(args) == 1
+    for _ in range(2):
+        assert cli.main([*args, "--save-data"]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            assert (
+                db.execute(
+                    "SELECT count(*) FROM messages WHERE protocol=? AND passed=1 AND length(raw)>0",
+                    (mode,),
+                ).fetchone()[0]
+                > 10
+            )
+            assert (
+                db.execute("SELECT count(*) FROM messages").fetchone()
+                == db.execute("SELECT count(DISTINCT utc) FROM messages").fetchone()
+            )

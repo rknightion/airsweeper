@@ -61,3 +61,20 @@ The command creates a private output folder. If you supply an existing folder, o
 After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
 
 Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+
+## Keep results in a private database
+
+For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. The recorder and the web page have no connection to this database.
+
+```sh
+airsweeper listen 440 --out calls --database calls/listen.db
+airsweeper listen 440 --out calls --database calls/listen.db --save-data --mode mpt
+airsweeper listen import old-results --database calls/listen.db --save-data
+airsweeper listen query --kind calls --mhz 440 --limit 10
+airsweeper listen query --protocol mpt --format csv --output frames.csv
+airsweeper listen query --kind positions --format geojson --output fixes.geojson
+```
+
+Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
+
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
