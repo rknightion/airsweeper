@@ -78,7 +78,9 @@ def _rows(db, table):
         key = doc["event_key"]
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)
-        digest = hashlib.sha256((body + detail).encode()).hexdigest()
+        # Refresh existing position replicas once when the unit mapping changes.
+        version = "position-v2:" if doc.get("latitude") is not None else ""
+        digest = hashlib.sha256((version + body + detail).encode()).hexdigest()
         kind = {
             "observations": "signal",
             "calls": "call",
@@ -101,8 +103,12 @@ def _rows(db, table):
         )
 
 
-def sync(pg, path: Path):
-    source = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+def _source(path: Path):
+    return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+
+
+def sync(pg, path: Path, *, invalidated: set[str] | None = None):
+    source = _source(path)
     counts = [0, 0, 0]
     with closing(listen_store._open(path, read_only=True)) as db, pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
@@ -184,6 +190,17 @@ def sync(pg, path: Path):
           ON CONFLICT(source,uid) DO UPDATE SET digest=excluded.digest""",
             (source,),
         )
+        # Another database may hold a different version of the same event.
+        # Once an owner leaves, every surviving owner must replay its version.
+        survivors = pg.execute(
+            """UPDATE import_source i SET digest=NULL FROM import_source old
+               WHERE old.source=%s AND i.uid=old.uid AND i.source<>old.source
+               AND NOT EXISTS (SELECT FROM seen WHERE uid=old.uid)
+               RETURNING i.source""",
+            (source,),
+        )
+        if invalidated is not None:
+            invalidated.update(row[0] for row in survivors)
         counts[2] = pg.execute(
             """WITH gone AS (DELETE FROM import_source WHERE source=%s AND NOT EXISTS
             (SELECT FROM seen WHERE uid=import_source.uid) RETURNING uid)
@@ -231,8 +248,10 @@ def command(argv):
                 initialise(conn)
             while True:
                 if argv[0] == "sync":
+                    invalidated: set[str] = set()
                     for path in args.database:
-                        read, written, removed = sync(conn, path)
+                        read, written, removed = sync(conn, path, invalidated=invalidated)
+                        invalidated.discard(_source(path))
                         print(
                             "read",
                             read,
@@ -244,6 +263,11 @@ def command(argv):
                             removed,
                             flush=True,
                         )
+                    # A later deletion can invalidate an earlier input. Re-read
+                    # just those paths before returning even in single-pass use.
+                    for path in args.database:
+                        if _source(path) in invalidated:
+                            sync(conn, path)
                 else:
                     from airsweeper.listen_embed import embed
 

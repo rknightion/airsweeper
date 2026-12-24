@@ -256,3 +256,52 @@ def test_embedding_endpoint():
     assert requests == [
         ("/v1/embeddings", "ok", {"input": texts, "model": "example", "dimensions": 2})
     ]
+
+
+def test_shared_source_repair(postgres, tmp_path):
+    pg, dsn = postgres
+    paths = [tmp_path / "one.db", tmp_path / "two.db"]
+    args = ["listen", "sync", "--dsn-file", str(dsn)]
+    for path in paths:
+        args.extend(["--database", str(path)])
+        with listen_store.run(path, {}) as (db, run):
+            row = {
+                "mode": "example",
+                "utc": "2025-01-01T00:00:00Z",
+                "frequency_hz": 100000,
+                "sample_offset": 10,
+                "passed": True,
+                "check": "test",
+                "decoded": {"text": path.stem},
+            }
+            listen_store.insert(db, run, tmp_path, [("messages", row)], {"path": "common"})
+    assert cli.main(args) == 0
+    assert pg.execute("select text from radio.document").fetchall() == [("two",)]
+    with listen_store.run(paths[1], {}) as (db, _), db:
+        db.execute("DELETE FROM messages")
+    assert cli.main(args) == 0
+    assert pg.execute("select text from radio.document").fetchall() == [("one",)]
+    listen_search.initialise(pg)
+    assert listen_search.sync(pg, paths[0]) == [1, 0, 0]
+
+
+def test_position_columns(postgres, tmp_path):
+    pg, _ = postgres
+    path = tmp_path / "fix.db"
+    with listen_store.run(path, {}) as (db, run):
+        item = {
+            "mode": "example",
+            "utc": "2025-01-01T00:00:00Z",
+            "frequency_hz": 100000,
+            "latitude": 0,
+            "longitude": 0,
+            "passed": True,
+            "check": "test",
+            "decoded": {"altitude": 123, "speed": 45, "course": 270},
+        }
+        listen_store.insert(db, run, tmp_path, [("positions", item)], {"path": "common"})
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    assert pg.execute("select altitude_m,speed_kmh,course_deg from radio.position").fetchall() == [
+        (123, 45, 270)
+    ]

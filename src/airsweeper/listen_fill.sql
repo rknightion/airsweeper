@@ -42,7 +42,9 @@ CREATE TEMP TABLE owners ON COMMIT DROP AS
  WHERE role IN ('sender','source','device') GROUP BY eid HAVING count(DISTINCT p.id)=1;
 INSERT INTO position SELECT eid,party_id,t,
  ST_SetSRID(ST_MakePoint((v->>'longitude')::float8,(v->>'latitude')::float8),4326)::geography,
- (f->>'altitude_m')::real,(f->>'speed_kmh')::real,(f->>'course_deg')::real,v->>'format'
+ coalesce(v->>'altitude',f->>'altitude_m')::real,
+ coalesce(v->>'speed',f->>'speed_kmh')::real,
+ coalesce(v->>'course',f->>'course_deg')::real,v->>'format'
  FROM ready LEFT JOIN owners USING(eid) WHERE v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0';
 INSERT INTO measurement SELECT r.eid,coalesce(p.id,o.party_id),r.t,x->>'name',(x->>'value')::float8,x->>'unit'
  FROM ready r LEFT JOIN owners o USING(eid)
