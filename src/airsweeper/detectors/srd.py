@@ -668,7 +668,14 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
             for _ in range(8):
                 check = (check >> 1) ^ (0x8C if check & 1 else 0)
         if check == data[8]:
-            yield _Frame("telemetry-crc8", "MAXIM-DOW", True, size=11, sequence=data[3] >> 3 & 7)
+            yield _Frame(
+                "telemetry-crc8",
+                "MAXIM-DOW",
+                True,
+                size=11,
+                wire=data[1:9],
+                sequence=data[3] >> 3 & 7,
+            )
 
 
 def _cc_packet(bits: Bits) -> bytes | None:
