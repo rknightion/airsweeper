@@ -40,3 +40,50 @@ def test_merge_and_backup(tmp_path: Path):
     (backup / DB).write_bytes(b"broken")
     with pytest.raises(ValueError, match="checksum"):
         transfer(backup, tmp_path / "bad", restore=True)
+
+
+def test_static_import_and_edit(tmp_path: Path):
+    import json
+
+    from airsweeper.web.collection import main
+
+    config = tmp_path / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    cmd = ["--config", str(config)]
+    old = tmp_path / "old"
+    old.mkdir()
+    for suffix in ("data", "meta"):
+        (old / ("test.sigmf-" + suffix)).write_bytes(b"fixture")
+    common = {
+        "category": "signal",
+        "bands": ["VHF"],
+        "methods": [["survey", "width", "", 1]],
+        "measurements": {"Width": "8 kHz"},
+        "where": "VHF",
+        "frequencies": [[150, 1]],
+        "alternatives": [],
+        "first": "2025",
+        "last": "2026",
+        "count": 5,
+        "certainty": "measured",
+        "strength": 12,
+        "examples": [{"iq": "test.sigmf-data"}],
+    }
+    entries = [
+        {**common, "name": name, "slug": key}
+        for key, name in (("old", "Test"), ("skip", "VDL Mode 2"), ("no", "DAB"))
+    ]
+    (old / "index.json").write_text(json.dumps({"entries": entries}))
+    main([*cmd, "legacy", str(old)])
+    main([*cmd, "note", "old", "<test>"])
+    main([*cmd, "rename", "old", "Corrected"])
+    main([*cmd, "legacy", str(old)])
+    site = tmp_path / "private/site"
+    assert {p.stem for p in (site / "e").glob("*.html")} == {"old", "skip", "no"}
+    page = (site / "e/old.html").read_text()
+    assert "&lt;test&gt;" in page and "Corrected" in page
+    items = {e["slug"]: e for e in json.loads((site / "index.json").read_text())["entries"]}
+    assert "skip" not in items and items["no"]["examples"] == []
+    assert items["old"]["count"] == 5
+    (sample,) = items["old"]["examples"]
+    assert sample["pinned"] and (site / sample["iqmeta"]).read_bytes() == b"fixture"

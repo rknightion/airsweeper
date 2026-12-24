@@ -389,3 +389,37 @@ airsweeper fetch-register
 - **Everything looks weak, or "overload" is everywhere.** See [gain](radios.md#gain).
 
 The page has no login. Keep it inside your own network.
+
+## Keep a personal signal collection
+
+Choose a private folder outside the recordings directory. Relative paths start beside the configuration file.
+Add the setting to the existing storage section.
+
+```toml
+[storage]
+collection = "my-signals"
+```
+
+Run these commands from the folder containing your configuration, or pass
+`--config FILE` before the command name.
+
+```sh
+python -m airsweeper.web.collection build
+python -m airsweeper.web.collection legacy OLD_FOLDER
+python -m airsweeper.web.collection note ENTRY "Heard again in the evening"
+python -m airsweeper.web.collection rename ENTRY "New name"
+python -m airsweeper.web.collection pin ENTRY EXAMPLE
+python -m airsweeper.web.collection merge OLD_ENTRY KEEP_ENTRY
+python -m airsweeper.web.collection export NEW_BACKUP_FOLDER
+```
+
+Open `my-signals/site/index.html` locally. Each page gives the entry and example identifiers.
+The site includes downloadable samples and may contain speech. Keep it private.
+A merge keeps the destination name if both names were corrected, combines notes and keeps the old link.
+Use `unpin` to put an example back into automatic selection.
+
+The legacy importer reads the original static index and its media together.
+Imported examples start pinned. Excluded formats leave an explanation at the old address.
+Use `restore BACKUP_FOLDER` with a configuration pointing at a new, absent collection folder.
+Restore checks the SHA-256 digest before copying. Use only your own trusted backups.
+Keep the database even if you discard the generated site. Run `build` to recreate the pages.

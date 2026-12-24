@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -9,6 +10,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+
+from airsweeper.config import load
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries(
@@ -46,7 +49,7 @@ def policy(name: str) -> str:
         return "omit"
     if re.search(
         r"\b(wfm|rds|fm radio|fm broadcast|broadcast fm|dab|mobile (phone|network|uplink)|"
-        r"cellular|gsm|gprs|lte|nr|umts|wcdma|nb *iot|[2345]g)\b",
+        r"cellular|gsm|gprs|lte|nr|umts|wcdma|cdma2000|frmcs|nb *iot|[2345]g)\b",
         words,
     ):
         return "metadata"
@@ -145,3 +148,44 @@ def transfer(source: Path, dest: Path, *, restore: bool) -> None:
             db.backup(copy)
     if not restore:
         (dest / "SHA256").write_text(checksum(dest / DB) + "\n")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    commands = parser.add_subparsers(required=True, dest="action")
+    for action in ("pin", "unpin", "rename", "note", "merge"):
+        sub = commands.add_parser(action)
+        sub.add_argument("entry")
+        sub.add_argument("value")
+    for action in ("export", "restore", "legacy"):
+        commands.add_parser(action).add_argument("folder", type=Path)
+    commands.add_parser("build")
+    args = parser.parse_args(argv)
+    setting = load(args.config).storage.collection
+    if not setting:
+        parser.error("Set storage.collection in your config file")
+    folder = args.config.resolve().parent / Path(setting).expanduser()
+    if args.action == "restore":
+        transfer(args.folder, folder, restore=True)
+    elif args.action == "export":
+        transfer(folder, args.folder, restore=False)
+        return
+    with closing(connect(folder)) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if args.action == "legacy":
+                from airsweeper.web.gallery import migrate
+
+                migrate(db, args.folder)
+            elif args.action not in ("build", "restore"):
+                edit(db, args.action, args.entry, args.value)
+        from airsweeper.web.gallery import publish
+
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            publish(db, folder / "site")
+
+
+if __name__ == "__main__":
+    main()

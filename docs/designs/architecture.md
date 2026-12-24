@@ -1511,3 +1511,10 @@ emission that fits the type.
 *   **Before release**: the full profile, the cross-checks, the leak scan over the whole history, and CUJ 1 to 5 by hand
     on the published image.
 
+
+### Personal collection
+
+The optional offline collection uses its own SQLite file. The survey database can still be rebuilt independently.
+Sighting keys prevent repeat imports from adding counts. Entry aliases and user edits are separate from the automatic observations.
+The database owns the media and the static site is a disposable copy. A SQLite backup captures both in one snapshot.
+The web server never exposes the collection automatically. See [operations](../operations.md#keep-a-personal-signal-collection).
