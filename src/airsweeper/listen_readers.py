@@ -10,6 +10,7 @@ _FAMILIES = {
     "listen_paging_batch": ("pocsag-512-batch",),
     "listen_packet": ("ax25",),
     "listen_packet_fec": ("il2p", "fx25"),
+    "listen_sigfox": ("sigfox",),
     "listen_srd": (
         "fhss-23000",
         "e9ca",

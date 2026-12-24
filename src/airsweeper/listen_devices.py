@@ -3,6 +3,7 @@
 from importlib import import_module
 
 FAMILIES = {
+    "sigfox": {"sigfox": 250000},
     "srd": {
         "fhss-23000": 100000,
         "e9ca": 100000,
@@ -42,9 +43,9 @@ def packets(iq, rate, mode):
     module = import_module("airsweeper.listen_" + family)
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
-    slow = family == "mesh"
+    slow = family in ("mesh", "sigfox")
     step = rate * (8 if slow else 1)
-    pad = rate * (10 if slow else 1)
+    pad = rate * {"mesh": 10, "sigfox": 3}.get(family, 1)
     for pos in range(0, len(iq), step):
         start = max(0, pos - rate // 20)
         part = iq[start : pos + step + pad]

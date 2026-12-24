@@ -6,6 +6,7 @@ from contextlib import closing
 
 import numpy as np
 import pytest
+from scipy import signal
 
 from airsweeper import cli
 from airsweeper.synth import lora, srd, telemetry
@@ -19,6 +20,10 @@ def generated(mode):
         return np.pad(srd.knx(), 6000), 16 * 32768
     if mode == "lorawan":
         return np.pad(lora.packet([0, *range(22)], 7, 250000, 52), 5000), 500000
+    if mode == "sigfox":
+        x = signal.resample_poly(srd.sigfox_wave(np.random.default_rng(7), 3, 100, (4,)), 125, 2)
+        phase = np.exp(2j * np.pi * 30000 * np.arange(len(x)) / 250000)
+        return 0.35 * x * (phase + phase.conj()), 250000
     if mode == "lora":
         return np.pad(lora.packet(list(range(20)), 9, 250000, 43), 5000), 500000
     if mode == "wize-ld1200":
@@ -34,6 +39,7 @@ def generated(mode):
 @pytest.mark.parametrize(
     "mode",
     [
+        "sigfox",
         "e9ca",
         "lora",
         "lorawan",
@@ -81,6 +87,9 @@ def test_command(tmp_path, mode):
                 "SELECT protocol,passed,check_kind,sample_offset,fields FROM messages"
             ).fetchall()
             assert rows
+            if mode == "sigfox":
+                assert len(rows) == 2
+                assert {json.loads(row[-1])["event_index"] for row in rows} == {-30000, 30000}
             for protocol, passed, check, sample, fields in rows:
                 assert protocol == mode and passed == 1 and check and 0 <= sample < len(iq)
                 assert json.loads(fields)["decoder"].startswith("listen_")

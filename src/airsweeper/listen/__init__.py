@@ -372,6 +372,9 @@ def decode_channel(
                 "check": check,
                 "decoded": fields,
             }
+            if mode == "sigfox":
+                # Different carriers can start on the same input sample.
+                row["event_index"] = fields["offset_hz"]
             if check:
                 batch.messages.append(row)
             else:
