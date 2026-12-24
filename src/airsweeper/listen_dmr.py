@@ -1219,107 +1219,96 @@ def _payload(header, pdu):
     return result
 
 
-def _fits_link(call, link):
-    if call.slot and link["slot"] and call.slot != link["slot"]:
+def _can_take_link(call, sample, link):
+    # Allow two slot cycles for the vocoder's estimated WAV onset and end.
+    margin = round(0.12 * RATE)
+    if not call.sample - margin <= sample <= call.sample + round(call.seconds * RATE) + margin:
         return False
-    if call.source not in ("", "0") and call.source != str(link["source"]):
+    slot = link["slot"]
+    if call.slot and slot and call.slot != slot:
         return False
-    return call.talkgroup in ("", "0") or call.talkgroup == str(link["destination"])
+    colour = call.code.removeprefix("CC ")
+    if colour.isdecimal() and link.get("colour") is not None and int(colour) != link["colour"]:
+        return False
+    identified = True
+    for name, value in (("source", call.source), ("destination", call.talkgroup)):
+        if value in ("", "0") or not link.get(name):
+            identified = False
+        elif value != str(link[name]):
+            return False
+    return identified or bool(call.slot and slot)
 
 
-def _can_take_link(call, link):
-    # Without matching slots, both identifiers must already be known.
-    return _fits_link(call, link) and (
-        (call.slot and link["slot"])
-        or (call.source not in ("", "0") and call.talkgroup not in ("", "0"))
-    )
-
-
-def encrypted_calls(rows, tx, privacy, decoded):
-    """Keep checked encrypted calls missing from the vocoder output."""
-    from airsweeper.listen.decoder import Call
-
-    calls = {}
-    slots = {slot for delay, slot in privacy if tx.first <= delay * RATE < tx.stop}
-    seconds = (tx.stop - tx.onset) / RATE
-    for delay, check, link in rows:
-        if not check or not tx.first <= delay * RATE < tx.stop or not link.get("protected"):
-            continue
-        slot = link["slot"]
-        if link["type"] == "privacy header":
-            slots.add(slot)
-        elif link["type"] in ("voice link header", "voice link terminator"):
-            if any(_can_take_link(call, link) for call in decoded):
-                continue
-            dst, src = str(link["destination"]), str(link["source"])
-            calls[slot, dst, src] = Call(None, tx.onset, seconds, slot, dst, src, encrypted=True)
-    # A repeated link with damaged CACH does not name an extra slot.
-    for slot, dst, src in list(calls):
-        if slot:
-            calls.pop((None, dst, src), None)
-    slots.difference_update(call.slot for call in decoded)
-    for slot in slots.difference(call.slot for call in calls.values()):
-        calls[slot, "", ""] = Call(None, tx.onset, seconds, slot, encrypted=True)
-    return list(calls.values())
-
-
-def voice_call(call, rows, tx, privacy=(), decoded=()):
-    """Match a checked link within this transmission, without guessing between slots."""
+def _voice_metadata(call, links):
     from dataclasses import replace
 
-    matches = {}
-
-    def relevant(t, slot):
-        return tx.first <= t * RATE < tx.stop and (not call.slot or not slot or slot == call.slot)
-
-    # A detector grid can cover both slots and several calls. Only the
-    # checked frames and decoder indications for this call decide encryption.
-    protected = call.encrypted or any(relevant(t, slot) for t, slot in privacy)
-    identified = call.source not in ("", "0") and call.talkgroup not in ("", "0")
-    conflict = False
-    shared = False
-    for delay, check, link in rows:
-        if not check or not relevant(delay, link["slot"]):
-            continue
-        if link["type"] == "privacy header":
-            protected = True
-            continue
-        if link["type"] not in ("voice link header", "voice link terminator"):
-            continue
-        if not _fits_link(call, link):
-            conflict |= not identified
-            continue
-        protected |= link["protected"]
-        # A single link in the stretch can fit several WAVs. DSD estimates
-        # their starts, so nearest start cannot disambiguate them.
-        if not _can_take_link(call, link):
-            continue
-        if any(other is not call and _can_take_link(other, link) for other in decoded):
-            shared = True
-            continue
-        key = (
+    if call.encrypted or any(
+        link["type"] == "privacy header" or link["protected"] for link in links
+    ):
+        call = replace(call, encrypted=True, wav=None)
+    colour = call.code.removeprefix("CC ")
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
+    matches = {
+        (
             call.slot or link["slot"],
             link["colour"],
             link["source"],
             link["destination"],
             link["group"],
-        )
-        matches[key] = link
-    if protected:
-        call = replace(call, encrypted=True, wav=None)
-    colour = call.code.removeprefix("CC ")
-    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
-    if len(matches) != 1 or conflict or (shared and not identified):
+        ): link
+        for link in links
+        if link["type"] != "privacy header"
+    }
+    if len(matches) != 1:
         return call, extra
     link = next(iter(matches.values()))
-    if extra["colour"] is not None and link["colour"] != extra["colour"]:
-        return call, extra
     extra.update({k: link[k] for k in ("colour", "group", "parties")})
     return replace(
         call,
-        encrypted=protected,
+        encrypted=bool(call.encrypted),
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],
         code=call.code or f"CC {link['colour']:02d}",
     ), extra
+
+
+def voice_calls(decoded, rows, tx, privacy=()):
+    """Assign each checked indication to at most one call on the recording clock."""
+    from airsweeper.listen.decoder import Call
+
+    signals = [
+        (delay, link)
+        for delay, check, link in rows
+        if check
+        and link["type"] in ("voice link header", "voice link terminator", "privacy header")
+    ]
+    signals.extend(
+        (delay, {"type": "privacy header", "slot": slot, "protected": True})
+        for delay, slot in privacy
+    )
+    assigned = [[] for _ in decoded]
+    separate = []
+    for delay, link in signals:
+        sample = round(delay * RATE)
+        if not tx.first <= sample < tx.stop:
+            continue
+        owners = [
+            i
+            for i, call in enumerate(decoded)
+            if call.basis != "range" and _can_take_link(call, sample, link)
+        ]
+        if len(owners) == 1:
+            assigned[owners[0]].append(link)
+        elif link["type"] == "privacy header" or link["protected"]:
+            # Only the burst is timed. Do not give it the whole carrier's duration
+            # or let this metadata row compete with the WAVs for later links.
+            seconds = min(0.0275, (tx.stop - sample) / RATE)
+            code = f"CC {link['colour']:02d}" if link.get("colour") is not None else ""
+            event = Call(
+                None, sample, seconds, link["slot"], code=code, encrypted=True, basis="link"
+            )
+            separate.append(_voice_metadata(event, [link]))
+    return [
+        _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
+    ] + separate

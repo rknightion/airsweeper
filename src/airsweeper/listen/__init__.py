@@ -582,17 +582,14 @@ def decode_channel(
                     position(fix, tx.onset)
                 if data_only:
                     continue
-                if tx.mode == "dmr":
-                    decoded = [
-                        *decoded,
-                        *listen_dmr.encrypted_calls(dmr_rows, tx, privacy, decoded),
-                    ]
-                for call in decoded:
-                    metadata = {}
-                    if tx.mode == "dmr" and dmr_rows is not None:
-                        call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, privacy, decoded)
-                        if not database:
-                            metadata = {k: v for k, v in metadata.items() if k in FIELDS}
+                parts = (
+                    listen_dmr.voice_calls(decoded, dmr_rows, tx, privacy)
+                    if tx.mode == "dmr"
+                    else [(call, {}) for call in decoded]
+                )
+                for call, metadata in parts:
+                    if not database:
+                        metadata = {k: v for k, v in metadata.items() if k in FIELDS}
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
                     if call.encrypted:
@@ -644,7 +641,7 @@ def decode_channel(
                         details.update(
                             time_basis=call.basis,
                             time_window_s=(tx.stop - tx.onset) / fs
-                            if call.basis == "elapsed"
+                            if call.basis in ("elapsed", "range")
                             else None,
                         )
                     calls.append(

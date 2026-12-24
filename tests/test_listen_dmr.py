@@ -243,6 +243,11 @@ def test_trunked_channel_definition_and_site_state():
     assert adjacent["neighbours"] == [{"site": 1, "free_repeater": 2}]
 
 
+def _voice_call(call, rows, tx, privacy=(), decoded=()):
+    calls = decoded or [call]
+    return listen_dmr.voice_calls(calls, rows, tx, privacy)[calls.index(call)]
+
+
 def test_call_identity_stays_with_its_slot_and_transmission():
     from dataclasses import replace
 
@@ -256,13 +261,13 @@ def test_call_identity_stays_with_its_slot_and_transmission():
     later = (t + 2, check, dict(link, source=3, protected=True))
     tx = Transmission(0, 48000, 0, "dmr")
     call = Call(None, 0, 1, slot=1)
-    matched, fields = listen_dmr.voice_call(call, [*rows, other, later], tx)
+    matched, fields = _voice_call(call, [*rows, other, later], tx)
     assert not matched.encrypted and matched.source == str(link["source"])
     assert fields["group"] and fields["colour"] == link["colour"]
-    assert listen_dmr.voice_call(replace(call, slot=2), [*rows, other], tx)[0].encrypted
-    ambiguous, fields = listen_dmr.voice_call(call, [*rows, (t, check, dict(link, source=3))], tx)
+    assert _voice_call(replace(call, slot=2), [*rows, other], tx)[0].encrypted
+    ambiguous, fields = _voice_call(call, [*rows, (t, check, dict(link, source=3))], tx)
     assert ambiguous == call and fields["group"] is None
-    assert listen_dmr.voice_call(replace(call, slot=None), rows, tx)[0].slot is None
+    assert _voice_call(replace(call, slot=None), rows, tx)[0].slot is None
 
 
 def test_repeated_link_without_slot_does_not_hide_checked_group():
@@ -275,11 +280,13 @@ def test_repeated_link_without_slot_does_not_hide_checked_group():
     assert {link["slot"] for _, _, link in rows} == {1, None}
     tx = Transmission(0, len(iq), 0, "dmr")
     call = Call(None, 0, 4, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
-    assert listen_dmr.voice_call(call, rows, tx)[1]["group"] is True
+    assert _voice_call(call, rows, tx)[1]["group"] is True
     protected = [(t, check, dict(link, protected=True)) for t, check, link in rows]
-    [signalling] = listen_dmr.encrypted_calls(protected, tx, [], [])
-    assert signalling.slot == 1 and signalling.source == call.source
-    assert not listen_dmr.encrypted_calls(protected, tx, [], [call])
+    separate = listen_dmr.voice_calls([], protected, tx)
+    assert len(separate) == len(protected)
+    assert {event.slot for event, _ in separate} == {1, None}
+    assert all(event.source == call.source and fields["group"] for event, fields in separate)
+    assert len(listen_dmr.voice_calls([call], protected, tx)) == 1
 
 
 def test_short_control_identifies_sites_only_after_all_checks():
@@ -445,24 +452,24 @@ def test_only_checked_encryption_blocks_voice(tmp_path):
         [(t, check, dict(link, slot=None))],
         [*rows, (t, check, dict(link, source=3))],
     ):
-        saved, _ = listen_dmr.voice_call(call, evidence, tx)
+        saved, _ = _voice_call(call, evidence, tx)
         assert saved.encrypted is None and saved.wav == call.wav
     end = (t, check, dict(link, type="voice link terminator"))
-    clear, _ = listen_dmr.voice_call(call, [end], tx)
+    clear, _ = _voice_call(call, [end], tx)
     assert clear.encrypted is False and clear.wav == call.wav
     for later in (dict(link, protected=True), dict(link, type="privacy header")):
-        held, _ = listen_dmr.voice_call(call, [*rows, (t + 0.3, check, later)], tx)
+        held, _ = _voice_call(call, [*rows, (t + 0.3, check, later)], tx)
         assert held.encrypted is True and held.wav is None
-    held, _ = listen_dmr.voice_call(replace(call, encrypted=True), rows, tx)
+    held, _ = _voice_call(replace(call, encrypted=True), rows, tx)
     assert held.encrypted is True and held.wav is None
     # A grid can span two slots. Neither a detector hint nor an unchecked
     # frame may overturn a checked clear link for this call.
     unchecked = (t + 0.3, "", dict(link, protected=True))
-    saved, _ = listen_dmr.voice_call(call, [*rows, unchecked], replace(tx, encrypted=True))
+    saved, _ = _voice_call(call, [*rows, unchecked], replace(tx, encrypted=True))
     assert saved.encrypted is False and saved.wav == call.wav
     named = replace(call, source=str(link["source"]), talkgroup=str(link["destination"]))
     other = (t + 0.3, check, dict(link, source=3, protected=True))
-    saved, _ = listen_dmr.voice_call(named, [*rows, other], tx)
+    saved, _ = _voice_call(named, [*rows, other], tx)
     assert saved.encrypted is False and saved.wav == call.wav
 
 
@@ -485,7 +492,7 @@ def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
     assert len(privacy) == 1
     tx = Transmission(0, len(iq), 0, "dmr")
     call = Call(tmp_path / "audio.wav", 0, 0.36, slot=1)
-    held, _ = listen_dmr.voice_call(call, rows, tx, privacy)
+    held, _ = _voice_call(call, rows, tx, privacy)
     assert held.encrypted is True and held.wav is None
 
 
@@ -500,8 +507,8 @@ def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
     named = Call(tmp_path / "one.wav", 0, 0.5, 1, str(link["destination"]), str(link["source"]))
     anonymous = Call(tmp_path / "two.wav", 24000, 0.5)
     calls = [named, anonymous]
-    clear, _ = listen_dmr.voice_call(named, rows, tx, decoded=calls)
+    clear, _ = _voice_call(named, rows, tx, decoded=calls)
     assert clear.encrypted is False and clear.wav == named.wav
-    saved, _ = listen_dmr.voice_call(anonymous, rows, tx, decoded=calls)
+    saved, _ = _voice_call(anonymous, rows, tx, decoded=calls)
     assert saved.encrypted is None and saved.wav == anonymous.wav
     assert not saved.source and not saved.talkgroup

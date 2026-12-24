@@ -244,7 +244,7 @@ class Dsd:
         # slot. Only a per-call decoder event can identify the affected WAV.
         indication = None if tx.mode == "dmr" else tx.encrypted
         calls = []
-        used = set()
+        wave_indices = defaultdict(list)
         elapsed: dict[int | None, float] = defaultdict(float)
         files = sorted((folder / "calls").glob("*.wav"), key=lambda p: p.stat().st_mtime_ns)
         for wav in files:
@@ -256,24 +256,32 @@ class Dsd:
             slot = slots[pair][0] if slots[pair] else None
             if len(slots[pair]) > 1:
                 slots[pair].pop(0)
-            blocked = pair in encrypted
+            wave_indices[pair].append(len(calls))
             sample = tx.onset + round(elapsed[slot] * RATE)
             elapsed[slot] += seconds
             calls.append(
                 Call(
-                    None if blocked else wav,
+                    wav,
                     sample,
                     seconds,
                     slot,
                     *pair,
                     codes.get(pair, ""),
-                    True if blocked else indication,
+                    indication,
                     headers.get(pair),
                     "elapsed" if sample != tx.onset else "onset",
                 )
             )
-            used.add(pair)
-        for pair in sorted(encrypted - used):
+        for pair in sorted(encrypted):
+            # DSD events have no recording time. A repeated DMR pair
+            # cannot tell us which WAV the event belongs to.
+            indices = wave_indices[pair]
+            if indices and (
+                tx.mode != "dmr" or (len(indices) == 1 and all(v not in ("", "0") for v in pair))
+            ):
+                for i in indices:
+                    calls[i] = replace(calls[i], wav=None, encrypted=True)
+                continue
             calls.append(
                 Call(
                     None,
@@ -283,6 +291,7 @@ class Dsd:
                     *pair,
                     codes.get(pair, ""),
                     True,
+                    basis="range" if tx.mode == "dmr" else "onset",
                 )
             )
         fixes = [] if encrypted or tx.encrypted else list(dict.fromkeys(checked(tx.mode, log)))
