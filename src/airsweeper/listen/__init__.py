@@ -54,6 +54,8 @@ FIELDS = (
     "code",
     "ctcss_hz",
     "dcs_code",
+    "inverted",
+    "alternatives",
     "measurements",
     "snr_db",
     "decoder",

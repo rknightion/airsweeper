@@ -232,13 +232,27 @@ def golay_parity(data: int) -> int:
     return value
 
 
-def dcs(audio: NDArray[np.floating]) -> int | None:
-    """The digital access code (as the octal number printed on radios), if one repeats."""
+def dcs_codes(ring: NDArray[np.bool_]) -> list[tuple[str, bool]]:
+    # A continuous word has no start marker. Rotation or inversion can give
+    # more than one named code, so retain all readings with their polarity.
+    matches = []
+    for inverted in (False, True):
+        for shift in range(23):
+            word = sum((int(ring[(shift + i) % 23]) ^ inverted) << i for i in range(23))
+            number = word & 511
+            if word >> 9 & 7 != 4 or word >> 12 != golay_parity(word & 4095):
+                continue
+            matches.append((f"{number:03o}", inverted))
+    return sorted(matches, key=lambda pair: (int(pair[0]) not in DCS_CODES, pair[1], pair[0]))
+
+
+def dcs_readings(audio: NDArray[np.floating]) -> list[tuple[str, bool]]:
+    """All readings of the repeated word, with listed codes first."""
     word = 23 / DCS_RATE
     low = signal.sosfilt(signal.butter(4, 200, fs=AUDIO_HZ, output="sos"), audio)
     words = min(24, int(low.size / AUDIO_HZ / word) - 1)
     if words < 4:
-        return None
+        return []
     best = None
     for offset in np.arange(0, 1, 0.125):
         t = (np.arange(words * 23) + offset + 0.5) / DCS_RATE * AUDIO_HZ
@@ -249,20 +263,15 @@ def dcs(audio: NDArray[np.floating]) -> int | None:
         if best is None or quality > best[0]:
             best = (quality, folded > 0)
     if best is None or best[0] < 0.7:
-        return None
-    for inverted in (False, True):
-        ring = [int(b) ^ inverted for b in best[1]]
-        found = []
-        for turn in range(23):
-            value = sum(bit << i for i, bit in enumerate(ring[turn:] + ring[:turn]))
-            data = value & 0xFFF
-            if data >> 9 == 0b100 and value >> 12 == golay_parity(data):
-                found.append(int(f"{data & 0x1FF:03o}"))
-        # the same ring of bits can be read as more than one code; radios use only the listed ones
-        known = [code for code in found if code in DCS_CODES]
-        if known:
-            return min(known)
-    return None
+        return []
+    codes = dcs_codes(best[1])
+    return codes if codes and int(codes[0][0]) in DCS_CODES else []
+
+
+def dcs(audio: NDArray[np.floating]) -> int | None:
+    """The preferred code, as the three octal digits printed on radios."""
+    codes = dcs_readings(audio)
+    return int(codes[0][0]) if codes else None
 
 
 def _voice_facts(margin: float) -> dict[str, FactValue]:

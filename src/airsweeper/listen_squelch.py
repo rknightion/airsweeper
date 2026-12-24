@@ -5,27 +5,13 @@ from math import ceil, floor, gcd
 import numpy as np
 from scipy import signal
 
-from airsweeper.detectors.analogue import AUDIO_HZ, DCS_CODES, DCS_RATE, golay_parity
+from airsweeper.detectors.analogue import AUDIO_HZ, DCS_RATE, dcs_codes
 
 NAME = "dcs"
 VERSION = 1
 BITS = 23
 PERIOD = AUDIO_HZ * BITS / DCS_RATE
 WINDOW = ceil(5.1 * PERIOD)
-
-
-def _codes(ring):
-    # A continuous word has no start marker. Rotation or inversion can give
-    # more than one named code, so retain all readings with their polarity.
-    matches = []
-    for inverted in (False, True):
-        for shift in range(BITS):
-            word = sum((int(ring[(shift + i) % BITS]) ^ inverted) << i for i in range(BITS))
-            number = word & 511
-            if word >> 9 & 7 != 4 or word >> 12 != golay_parity(word & 4095):
-                continue
-            matches.append((f"{number:03o}", inverted))
-    return sorted(matches, key=lambda pair: (int(pair[0]) not in DCS_CODES, pair[1], pair[0]))
 
 
 def _window(y):
@@ -48,7 +34,7 @@ def _window(y):
     reference = hard.sum(axis=0) >= 3
     if np.count_nonzero(np.all(hard == reference, axis=1)) < 4 or not 4 <= reference.sum() <= 19:
         return None
-    codes = _codes(reference)
+    codes = dcs_codes(reference)
     if not codes:
         return None
     return float(mid), AUDIO_HZ * BITS / lag, codes
