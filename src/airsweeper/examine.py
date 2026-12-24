@@ -13,7 +13,7 @@ from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import Context, Detector, SliceSubject, ToolError
 from airsweeper.model import Candidate, Certainty, Finding, Measurements, Span
-from airsweeper.naming import check, from_findings
+from airsweeper.naming import Named, check, from_findings
 from airsweeper.sigmf import Meta, Reader, archive
 from airsweeper.storage import survey_path
 from airsweeper.survey import Survey, make_survey
@@ -216,6 +216,15 @@ class Examiner:
         for c in found:
             own = tuple(findings.get(c.id, ()))
             named = from_findings(c, measured.get(c.id), own, self.plan, self.taxonomy)
+            # One tone of a decoded FSK burst looks keyed on and off. Keep its
+            # findings, but a general guess cannot name a second transmitter.
+            if (
+                c.id in inside
+                and named.type
+                and named.certainty == Certainty.LIKELY
+                and self.taxonomy[named.type].general
+            ):
+                named = Named(None, Certainty.UNKNOWN)
             if named.type and not c.teeth and self._is_tooth(c, named.type, combs):
                 continue
             if not c.teeth and named.certainty < Certainty.DECODED and self._is_hop(own):

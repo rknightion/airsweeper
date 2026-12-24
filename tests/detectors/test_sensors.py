@@ -190,3 +190,23 @@ def test_noise_between_the_pulses_does_not_hide_a_meter() -> None:
         one("sensor-meter", 20.0, seed=seed, detectors=MINE)[0] for seed in range(20_001, 20_013)
     ]
     assert [n is not None and n.named.type == "sensor-meter" for n in named] == [True] * 12
+
+
+@real
+@pytest.mark.parametrize("seed", [10001, 10002, 10003, 10004])
+def test_weak_narrow_sensor_has_one_checked_name(seed: int) -> None:
+    near, seen = one("sensor-other", 10, seed=seed, detectors=["sensors", "srd"])
+    assert near and near.named.certainty >= Certainty.MEASURED
+    assert [o.named.type for o in seen if o.named.type] == ["sensor-other"]
+
+
+@real
+def test_wide_tyre_sensor_keeps_its_specific_name() -> None:
+    near, seen = one("sensor-tyre", 20, seed=20001, detectors=["sensors", "srd", "srd-split"])
+    assert near and near.named.type == "sensor-tyre"
+    assert not any(o.named.type == "fsk-device" for o in seen)
+
+
+@real
+def test_faster_alarm_keeps_its_short_pulses() -> None:
+    harness.assert_named("sensor-alarm", Certainty.MEASURED, 10, seed=10002, detectors=MINE)

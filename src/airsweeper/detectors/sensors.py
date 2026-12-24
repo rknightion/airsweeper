@@ -48,6 +48,7 @@ WINDOWS = 8
 WINDOW_S = 6.0
 STRETCH_S = 1.5
 PAD_S = 0.05
+NARROW_HZ = 5_000  # width of the main lobe of a slow keyed carrier
 ROOM_HZ = 6_000  # kept on each side of a candidate
 LEAD_S = 0.6  # rtl_433 sets its level on blocks of 65,536 samples that hold only noise
 NOISE = 0.01  # of full scale, about 30 dB below the lowest level that rtl_433 insists on
@@ -74,7 +75,7 @@ def table() -> Mapping[str, tuple[str, int]]:
 
 class Sensors:
     name = "sensors"
-    version = 2
+    version = 3
     scope: Literal["slice"] = "slice"
     types = tuple(f"sensor-{group}" for group in GROUPS)
     needs = ("rtl_433",)
@@ -218,6 +219,19 @@ def _narrowed(
     """Keep only the frequencies around the candidates, and say what share of all that is."""
     size = fft.next_fast_len(iq.size)
     offsets = np.fft.fftfreq(size, 1 / rate_hz)
+    strongest = max(on_air, key=lambda c: c.snr_db, default=None)
+    if (
+        strongest
+        and strongest.width_hz <= NARROW_HZ
+        and max(c.high_hz for c in on_air) - min(c.low_hz for c in on_air) <= 2 * NARROW_HZ
+    ):
+        # Smooth a lone narrow carrier over 40 µs. A sharp cut rings at
+        # each pulse edge and the usual extra room lets noise split pulses.
+        # The second pass still has the full width for faster signals.
+        carrier = strongest.centre_hz - centre_hz
+        gain = np.exp(-0.5 * (2 * np.pi * 40e-6 * (offsets - carrier)) ** 2)
+        narrow = fft.ifft(fft.fft(iq, size) * gain)[: iq.size]
+        return narrow.astype(np.complex64), float(np.mean(gain**2))
     keep = np.zeros(size, bool)
     bands: list[list[float]] = []
     for c in sorted(on_air, key=lambda c: c.low_hz):
@@ -301,6 +315,9 @@ def _evidence(candidate: Candidate, model: str, events: Sequence[Event]) -> Evid
         score_count(len(events), 1),
         facts,
         candidate=candidate,
+        covers=(candidate.low_hz, candidate.high_hz)
+        if candidate.width_hz <= 2 * NARROW_HZ
+        else None,
         content=tuple(json.dumps(e, sort_keys=True) for e in events[:CONTENT]),
     )
 

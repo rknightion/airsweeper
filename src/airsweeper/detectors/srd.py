@@ -711,7 +711,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -726,7 +726,13 @@ class ShortRange:
             return [named]
         if _only_lines(subject):
             return []
-        found = _ook(subject) or self._plain(subject, bursts)
+        found = _ook(subject)
+        # A smoothing filter can turn shifts in frequency into apparent pulses.
+        # Repeated bits at a measured clock outweigh a guess from pulse lengths.
+        if not found or found.certainty < Certainty.MEASURED:
+            plain = self.plain(subject, bursts)
+            if not found or (plain and plain.certainty > found.certainty):
+                found = plain
         return [found] if found else []
 
     @staticmethod
@@ -802,7 +808,7 @@ class ShortRange:
         covers = (c.low_hz - aside, c.high_hz + aside)
         return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
 
-    def _plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
+    def plain(self, subject: Channel, bursts: Sequence[_Burst]) -> Evidence | None:
 
         if not bursts:
             shifted = _phase_keyed(subject) if subject.candidate.longest_s >= BURST_S else None
@@ -851,9 +857,9 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 2
+    version = 3
     scope: Literal["slice"] = "slice"
-    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz")
+    types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()
     facts = FACTS
 
@@ -866,9 +872,9 @@ class SplitShortRange:
         )
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
-        joined = sorted(self._joined(subject.candidates), key=lambda c: -c.snr_db)
+        joined = sorted(self._joined(subject.candidates), key=lambda pair: -pair[0].snr_db)
         done: list[Candidate] = []
-        for whole in joined[:12]:
+        for whole, adjacent in joined[:12]:
             if any(whole.low_hz < c.high_hz and c.low_hz < whole.high_hz for c in done):
                 continue
             rate = min(500_000, context.rate_hz)
@@ -883,16 +889,23 @@ class SplitShortRange:
                 times.append(Span(start, start + iq.size / rate))
             noise = subject.survey.noise_density(whole.low_hz, whole.high_hz) * width
             channel = Channel(whole, rate, np.concatenate(parts), tuple(times), noise)
-            if named := ShortRange.named(channel, _bursts(channel)):
+            bursts = _bursts(channel)
+            named = ShortRange.named(channel, bursts)
+            if not named and adjacent:
+                # Only repeated two-tone packets justify joining unknown signals.
+                plain = ShortRange().plain(channel, bursts)
+                if plain and plain.type == "fsk-device" and plain.certainty == Certainty.MEASURED:
+                    named = replace(plain, covers=(whole.low_hz, whole.high_hz))
+            if named:
                 done.append(whole)
                 yield replace(named, candidate=whole)
 
     @staticmethod
-    def _joined(candidates: Sequence[Candidate]) -> Iterator[Candidate]:
+    def _joined(candidates: Sequence[Candidate]) -> Iterator[tuple[Candidate, bool]]:
         """Neighbours that are on air at the same times, as one candidate."""
         for first, second in itertools.combinations(sorted(candidates, key=lambda c: c.low_hz), 2):
             low, high = first.low_hz, max(first.high_hz, second.high_hz)
-            if not 60_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > GAP_HZ:
+            if not 40_000 <= high - low <= 260_000 or second.low_hz - first.high_hz > GAP_HZ:
                 continue
             if any(
                 min(c.high_hz, high) - max(c.low_hz, low) > 0.85 * (high - low) for c in candidates
@@ -906,7 +919,15 @@ class SplitShortRange:
             if shared < 0.5 * min(first.on_air_s, second.on_air_s):
                 continue
             strong = max(first, second, key=lambda c: c.snr_db)
-            yield replace(strong, id=-1, low_hz=low, high_hz=high, centre_hz=(low + high) // 2)
+            # A generic FSK measurement can bridge a narrow dip between
+            # two similar lobes. A thin side lobe needs a known frame.
+            adjacent = (
+                0 <= second.low_hz - first.high_hz <= 0.1 * (high - low)
+                and 0.5 <= first.width_hz / second.width_hz <= 2
+                and shared >= 0.9 * max(first.on_air_s, second.on_air_s)
+            )
+            whole = replace(strong, id=-1, low_hz=low, high_hz=high, centre_hz=(low + high) // 2)
+            yield whole, adjacent
 
 
 # Sigfox

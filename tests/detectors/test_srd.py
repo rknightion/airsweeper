@@ -320,3 +320,17 @@ def test_telemetry_keeps_only_counter_continuity(step: int) -> None:
     assert packets and packets[0]["frames"] == 2
     assert packets[0]["sequence_continues"] is (step == 1)
     assert set(packets[0]) == {"rate", "frames", "bytes", "mode", "carries", "sequence_continues"}
+
+
+def test_tones_of_checked_telemetry_get_no_separate_name() -> None:
+    near, seen = harness.one("telemetry-crc8", 20, seed=20001, detectors=MINE)
+    assert near and near.named.type == "telemetry-crc8"
+    assert near.named.certainty == Certainty.DECODED
+    assert [o.named.type for o in seen if o.named.type] == ["telemetry-crc8"]
+
+
+@pytest.mark.parametrize("seed", [20001, 20003])
+def test_repeated_fsk_with_apparent_pulses_or_split_tones(seed: int) -> None:
+    seen = harness.assert_named("fsk-device", Certainty.MEASURED, seed=seed, detectors=MINE)
+    hit = harness.evidence(seen, "fsk-device")
+    assert hit and hit.facts["rate"] == pytest.approx(19_200, rel=0.005)
