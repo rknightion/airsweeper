@@ -138,6 +138,11 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--channel", action="append", required=True, metavar="HZ:WIDTH:DETECTOR")
     command.add_argument("--jobs", type=int, default=1, help="parallel recordings")
     command.add_argument(
+        "--checkpoint",
+        action="store_true",
+        help="save completed decoder batches in private staging until commit",
+    )
+    command.add_argument(
         "--worker-timeout",
         type=int,
         metavar="SECONDS",
@@ -465,6 +470,7 @@ class App:
                 tuple(args.cache_type),
                 args.cache_mb * 1_000_000,
                 worker_timeout=args.worker_timeout,
+                checkpoint=args.checkpoint,
             )
         except BlockingIOError as exc:
             raise Failure("a harvest is already running") from exc

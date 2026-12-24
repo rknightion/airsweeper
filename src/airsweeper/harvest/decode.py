@@ -7,7 +7,6 @@ import inspect
 import json
 import multiprocessing as mp
 import os
-import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -25,7 +24,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, events, slices
+from . import amateur, amateur_policy, checkpoint, events, progress, slices
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -213,6 +212,7 @@ class Work:
     protected: tuple[tuple[int, int, int, int], ...] = ()
     # Construct inside the worker. A saved window has no full-band source.
     observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
+    checkpoint: bool = False
 
 
 @dataclass
@@ -268,7 +268,20 @@ type Errors = dict[Request, str]
 type Results = dict[tuple[Request, int], Result]
 
 
-def init_worker() -> None:
+_clock = None
+
+
+def completed(*, window: bool = True) -> None:
+    """Report a finished window or input block. A running thread alone is insufficient."""
+    if _clock is not None:
+        _clock[0] = progress.now()
+        if window:
+            _clock[1] += 1
+
+
+def init_worker(clock=None) -> None:
+    global _clock
+    _clock = clock
     role = mp.current_process().name.rsplit("-", 1)[-1]
     telemetry.init(
         "radio-harvest",
@@ -288,6 +301,12 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
     if not work.saved:
         minimum = {r.tuning: 2_000_000 for r in work.requests if r.decoder == "packet-dme"}
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
+
+            def observed(block):
+                assert observe is not None
+                observe(block)
+                completed(window=False)
+
             yield from windows(
                 work.path,
                 work.meta,
@@ -295,7 +314,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
                 on_bytes,
                 minimum=minimum,
                 on_disk=on_disk,
-                on_iq=observe,
+                on_iq=observed if observe is not None else None,
             )
         return
     for saved in work.saved:
@@ -312,8 +331,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
-    with tempfile.TemporaryDirectory(dir=work.folder) as temporary:
-        staging = Path(temporary)
+    with checkpoint.staging(work) as staging:
         rows, errors, elapsed, digest = _scan(work, parent, staging)
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
@@ -736,6 +754,7 @@ def _scan(
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
                     errors[request] = type(exc).__name__
                 timings[request.decoder] += time.monotonic() - before
+            completed()
             started = time.monotonic()
         for req, collector in joins.items():
             if req not in errors:

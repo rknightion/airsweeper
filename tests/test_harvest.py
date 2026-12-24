@@ -1908,7 +1908,10 @@ def test_call_matches_whole_and_restart(
     path = tmp_path / "continuous.sigmf-meta"
     plan = parse([f"{CENTRE}:8000:listen-{mode}"])
 
+    reads = []
+
     def reader(cut, hz, iq, mode, *, work, codec="mp3"):
+        reads.append((cut.first, cut.stop))
         first = max(cut.first, onset * rate)
         end = min(cut.stop, (onset + length) * rate)
         if first >= end:
@@ -1931,11 +1934,15 @@ def test_call_matches_whole_and_restart(
         )
 
     def run(name, step, interrupt):
+        from dataclasses import replace
+
+        reads.clear()
         dest = tmp_path / name
         with store.connect(dest, {}) as (db, ident), patch.object(Filter, "seconds", step):
             job = store.claim(db, path, plan, 0, False, False, dest, True, False)
             assert job
             if interrupt:
+                job = replace(job, checkpoint=True)
                 from airsweeper.harvest.calls import Calls
 
                 original = Calls.feed
@@ -1952,8 +1959,11 @@ def test_call_matches_whole_and_restart(
                 assert not list((dest / "audio").glob("*.mp3"))
                 job = store.claim(db, path, plan, 0, False, False, dest, True, False)
                 assert job
+                job = replace(job, checkpoint=True)
             result = decode.scan(job, None)
             assert not result[1]
+            assert len(reads) == len(set(reads))
+
             calls = [
                 (r["sample_offset"], r["seconds"])
                 for row in result[0].values()
@@ -1963,6 +1973,8 @@ def test_call_matches_whole_and_restart(
             store.finish(db, ident, job, *result)
             assert db.execute("select count(*) from calls").fetchone()[0] == 1
             assert store.claim(db, path, plan, 0, False, False, dest, True, False) is None
+            if interrupt:
+                assert not any((dest / ".unfinished").iterdir())
             (file,) = (dest / "audio").glob("*.mp3")
             return calls, call_codec(file)
 

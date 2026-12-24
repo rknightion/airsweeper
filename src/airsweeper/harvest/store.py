@@ -12,6 +12,7 @@ from pathlib import Path
 from airsweeper import listen_store
 from airsweeper.sigmf import Meta, read_meta
 
+from . import checkpoint
 from .decode import Errors, Request, Results, Work, build
 
 SCHEMA = """
@@ -535,3 +536,5 @@ def finish(
                    and sample_offset<? and round(json_extract(cut,'$.stop')*?)>?""",
                 (path, hz, width, stop, m.rate_hz, first),
             )
+    # Only a committed recording releases the private restart material.
+    checkpoint.discard(work)

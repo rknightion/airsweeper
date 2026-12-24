@@ -77,11 +77,32 @@ The worker opens the input once and shares the FFT across readers. Give each
 frequency and decoder a single width. Use a new private output folder
 (mode 0700) for the shared listen and harvest database.
 
-Each recording has an hour from submission to return its results. Set
-`--worker-timeout SECONDS` for unusually long captures. A missed deadline
-stops the pool and fails the run. Workers also have 15 seconds to exit after
+Each worker has 25 minutes to complete a window or observer block and an hour
+from submission to return a recording. Set `--worker-timeout SECONDS` to
+change the total time for unusually long captures. A missed deadline stops
+only that worker and fails the run after the others finish.
+Workers also have 15 seconds to exit after
 the last result. Repeat the command with the same output folder to retry
 unfinished recordings. The writer keeps already committed results.
+
+Add `--checkpoint` to keep completed voice batches, including PCM for calls
+in progress, and independent packet batches under `.unfinished` in the
+private output directory. A restart reads the input again, rebuilds the
+channel bank and stateful histories, and reuses matching batches. An
+unindexed compressed source can require a full prefix read. The writer
+removes the restart files after committing the recording. Keep this
+directory private, including during an interruption.
+
+The parent writes counts, active slots, idle times and the most recent
+error class to `progress.json`. The optional Linux service wrapper
+`airsweeper.harvest.service.control` takes an output folder, a unique user
+unit name, an action, the launch command and its settings. Use `start`
+once and `status` to inspect progress. Use `pause` to freeze the whole
+control group, including input copies. Frozen time does not count towards
+worker deadlines. Use `stop` to release workers or `resume` to thaw or
+restart. Restore the original settings and reader code before resuming
+after a change. The wrapper records their digest in `launch.json` and
+refuses to mix builds.
 
 Start each survey with an empty data folder. The harvest checks the
 database format and requested reader builds before recording a run.

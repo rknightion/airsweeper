@@ -644,6 +644,15 @@ transform and reuses the candidate channel filter. Every requested detector on t
 same centre and width receives the same cut. The detector registry, evidence rules
 and optional process telemetry are shared with the rest of the application.
 
+Each harvest worker has its own result pipe and reports completed windows
+on a shared monotonic clock. This lets the parent stop a stalled worker
+while other recordings finish. A managed pause freezes all of the unit's
+processes and the run clock. With checkpointing enabled, a private SQLite
+journal holds completed batches until the main transaction commits.
+Replaying the bank reconstructs ownership and joins any open calls from
+their original PCM. The reader build, input, tuning and guard samples
+determine whether a saved batch can be reused.
+
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file
 uses the listen schema alongside the queue. The writer claims outstanding

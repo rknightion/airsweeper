@@ -17,6 +17,7 @@ from airsweeper.channel import Channel
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
 
+from . import checkpoint
 from .calls import Calls
 
 type Event = tuple[str, dict]
@@ -217,6 +218,17 @@ class PageJoin:
 
 
 def packets(
+    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
+) -> tuple[list[Event], tuple[int, int] | None]:
+    def run():
+        return _packets(meta, channel, decoder, retain, history=history, extra=extra)
+
+    if history is not None:
+        return run()
+    return checkpoint.capture(channel, ("packet", decoder, retain), run, extra=extra)
+
+
+def _packets(
     meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
@@ -441,6 +453,16 @@ def picture_mode(mode: str) -> bool:
 
 
 def voice(
+    meta: Meta, channel: Channel, mode: str, folder: Path, path: Path, *, pcm: bool = False
+) -> Iterator[Event]:
+    def run():
+        return list(_voice(meta, channel, mode, folder, path, pcm=pcm)), None
+
+    rows, _ = checkpoint.capture(channel, ("voice", mode, pcm), run)
+    yield from rows
+
+
+def _voice(
     meta: Meta, channel: Channel, mode: str, folder: Path, path: Path, *, pcm: bool = False
 ) -> Iterator[Event]:
     """Share the standalone reader. Only publish clear calls after a complete batch."""
