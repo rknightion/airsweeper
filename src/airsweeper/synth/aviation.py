@@ -263,6 +263,24 @@ def dme(rng: np.random.Generator, seconds: float) -> IQ:
     return unit(out.astype(np.complex64))
 
 
+def keyed_pairs(start: float, period: float = 40, cadence: int = 1350) -> np.ndarray:
+    # Synthetic ET. A 120 ms dot, three units of silence and a dash.
+    times = np.arange(0, 0.25, 1 / cadence)
+    at = (start + times) % period
+    first = times[((at >= 1) & (at < 1.12)) | ((at >= 1.48) & (at < 1.84))]
+    return np.sort(np.r_[first, first + 12e-6])
+
+
+def keyed_reply(rng: np.random.Generator, rate: int, start: float, period: float) -> IQ:
+    """One quarter second of a keyed X-channel station in noise."""
+    pulses = keyed_pairs(start, period)
+    iq = rng.standard_normal(rate // 2, dtype="f4").view("c8") * 0.005
+    offsets = np.arange(-10, 11)
+    indices = np.rint(pulses * rate).astype(int)[:, None] + offsets
+    iq[indices % len(iq)] += np.exp(-0.5 * (offsets / 3) ** 2)
+    return iq
+
+
 # UAT ----------------------------------------------------------------------------------------------
 
 UAT_BAUD = 25e6 / 24

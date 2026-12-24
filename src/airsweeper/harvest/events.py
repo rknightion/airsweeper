@@ -141,11 +141,11 @@ def short_packets(channel: Channel, mode: str, reader):
 
 
 def packets(
-    meta: Meta, channel: Channel, decoder: str, retain: bool
+    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
 
-    from airsweeper import listen_fields
+    from airsweeper import listen_fields, listen_store
 
     from .decode import MODULES
 
@@ -167,7 +167,11 @@ def packets(
             if target == channel.rate_hz
             else resample_poly(channel.iq, target // common, channel.rate_hz // common)
         )
-        raw = import_module("airsweeper." + MODULES[mode]).read(samples, target, mode)
+        read = import_module("airsweeper." + MODULES[mode]).read
+        if history is None:
+            raw = read(samples, target, mode)
+        else:
+            raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode)
     else:
@@ -183,6 +187,7 @@ def packets(
             else reader(channel.iq, channel.rate_hz, mode)
         )
     output: list[Event] = []
+    copies: dict[tuple[int, str], int] = {}
     for index, (delay, check, decoded) in enumerate(raw):
         item = stamp(meta, channel, mode, decoder, delay)
         if decoded.get("encrypted") or decoded.get("protected"):
@@ -219,8 +224,19 @@ def packets(
         if not check:
             continue
         if "time_window_s" in decoded:
-            # Multimon reports pages within a time window, with no per-page clock.
-            item.update(timing="window", duration_s=decoded["time_window_s"], event_index=index)
+            basis = decoded.get("time_basis", "range")
+            item.update(
+                timing="window" if basis == "range" else basis,
+                time_basis=basis,
+                duration_s=decoded["time_window_s"],
+                event_index=index,
+            )
+            if mode in {"pocsag", "flex"}:
+                identity = listen_store.page_identity(decoded)
+                key = item["sample_offset"], identity
+                ordinal = copies.get(key, 0)
+                item["event_index"] = f"{identity}:{ordinal}"
+                copies[key] = ordinal + 1
         item.update(passed=True, check=check, decoded=decoded if retain else {})
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
             if isinstance(decoded.get(field), (int, float)):
@@ -342,6 +358,10 @@ def pack(root: Path, meta: Meta, channel: Channel, encoded: tuple, limit: int) -
     }
 
 
+def picture_mode(mode: str) -> bool:
+    return mode in {"sstv", "feldhell"} or mode.startswith(("atv-", "datv-"))
+
+
 def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> Iterator[Event]:
     """Share the standalone reader. Only publish clear calls after a complete batch."""
     from scipy.signal import resample_poly
@@ -349,8 +369,10 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
     from airsweeper import listen, listen_store
     from airsweeper.listen.bank import RATE
     from airsweeper.listen.recordings import Cut
+    from airsweeper.listen_devices import DEVICES
 
-    rate = RATE
+    family, registered = DEVICES.get(mode, ("", RATE))
+    rate = registered if family == "amateur" else RATE
     if mode == "broadcast-fm":
         raise ValueError("broadcast FM is metadata only")
     root = folder / "audio"
@@ -388,11 +410,43 @@ def voice(meta: Meta, channel: Channel, mode: str, folder: Path, path: Path) -> 
             ("calls", batch.calls),
             ("messages", batch.messages),
             ("positions", batch.positions),
+            ("observations", getattr(batch, "observations", ())),
         ):
             for row in rows:
                 if row.get("encrypted") or row.get("status") == "encrypted-skip":
                     continue
-                if kind == "positions":
+                if (
+                    kind in {"observations", "messages"}
+                    and picture_mode(mode)
+                    and "file" in row.get("decoded", {})
+                ):
+                    picture = row["decoded"]
+                    digest = picture["sha256"]
+                    name = picture["file"]
+                    if (
+                        not isinstance(digest, str)
+                        or len(digest) != 64
+                        or name != digest + ".ppm"
+                        or Path(name).name != name
+                    ):
+                        raise ValueError("invalid picture name")
+                    source = Path(staging) / name
+                    if (
+                        source.is_symlink()
+                        or hashlib.sha256(source.read_bytes()).hexdigest() != digest
+                    ):
+                        raise ValueError("invalid picture digest")
+                    source.chmod(0o600)
+                    try:
+                        os.link(source, root / name)
+                    except FileExistsError:
+                        if (root / name).is_symlink() or (
+                            root / name
+                        ).read_bytes() != source.read_bytes():
+                            raise ValueError("conflicting picture") from None
+                if kind == "observations":
+                    row.update(timing="measurement", group_id=f"{mode}:{hz}")
+                elif kind == "positions":
                     row.update(passed=True, check=listen_store.POSITION_CHECKS[row["format"]])
                 elif kind == "calls":
                     name = row["file"]

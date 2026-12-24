@@ -23,7 +23,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import events, slices
+from . import amateur, events, slices
 from .stream import Tuning, windows
 
 
@@ -85,7 +85,12 @@ SIGNALLING = {
     "dpmr-data",
     "nxdn-data",
 }
-EXTRA = PACKETS | DECLARED | {"observe"} | {f"listen-{mode}" for mode in AUDIO | SIGNALLING}
+EXTRA = (
+    PACKETS
+    | DECLARED
+    | {"observe"}
+    | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
+)
 
 
 @cache
@@ -132,6 +137,15 @@ def build(name: str) -> str:
                 files.append(module)
     elif name.startswith("listen-"):
         files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
+        if name[7:] in amateur.AMATEUR:
+            files.extend(
+                (
+                    Path(amateur.__file__),
+                    Path(listen_fields.__file__).with_name("listen_amateur.py"),
+                )
+            )
+        if name in {"listen-dmr", "listen-auto"}:
+            files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(type(registry()[name]))))
     digest = hashlib.sha256()
@@ -285,6 +299,12 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
             for kind, item in row.output:
                 if kind == "calls":
                     publish(staging, work.folder, "audio", item["file"])
+                elif kind in {"messages", "observations"} and events.picture_mode(
+                    request.decoder.removeprefix("listen-")
+                ):
+                    pic = item.get("decoded", {})
+                    if pic.get("file"):
+                        publish(staging, work.folder, "audio", pic["file"])
             for cut in row.cuts:
                 if cut.get("sigmf"):
                     publish_pair(staging, work, cut)
@@ -324,7 +344,15 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
     try:
         os.link(staging / group / name, target)
     except FileExistsError:
-        if target.is_symlink() or not target.is_file() or not target.stat().st_size:
+        if (
+            target.is_symlink()
+            or not target.is_file()
+            or not target.stat().st_size
+            or (
+                target.suffix == ".ppm"
+                and target.read_bytes() != (staging / group / name).read_bytes()
+            )
+        ):
             raise ValueError("invalid retained file") from None
 
 
@@ -366,9 +394,21 @@ def _scan(
         )
         disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
-        for minute, tune, channel, stop in source(
+        histories = {
+            request: import_module("airsweeper." + MODULES[request.decoder[7:]]).History()
+            for request in work.requests
+            if request.decoder in ("packet-dme", "packet-nav-ident")
+        }
+        frames = source(
             work, set(by_tune), digest.update if digest else None, disk.update if disk else None
-        ):
+        )
+        future = {}
+        for req in work.requests:
+            if req.decoder.startswith("listen-") and req.decoder[7:] in amateur.FUTURE:
+                future[req.tuning] = max(
+                    future.get(req.tuning, 0.0), amateur.FUTURE[req.decoder[7:]]
+                )
+        for (minute, tune, channel, stop), extra in amateur.extended(frames, future):
             candidate = channel.candidate
             elapsed = elapsed + channel.seconds if work.saved else max(elapsed, stop / meta.rate_hz)
             transform += time.monotonic() - started
@@ -434,12 +474,28 @@ def _scan(
                     out = []
                     best = None
                     if name in PACKETS:
-                        out, counts = events.packets(meta, channel, name, work.retain)
+                        out, counts = events.packets(
+                            meta, channel, name, work.retain, history=histories.get(request)
+                        )
                         if counts is not None:
                             row.checked_words += counts[0]
                             row.failures = (row.failures or 0) + counts[1]
                     elif name.startswith("listen-"):
-                        out = list(events.voice(meta, channel, name[7:], staging, work.path))
+                        mode = name[7:]
+                        if mode in amateur.FUTURE:
+                            if saved and saved.get("warm_up"):
+                                continue
+                            aligned = amateur.slots(extra, meta.start, mode, stop / meta.rate_hz)
+                            if aligned is not None:
+                                out = [
+                                    event
+                                    for event in events.voice(
+                                        meta, aligned, mode, staging, work.path
+                                    )
+                                    if first <= event[1]["sample_offset"] < stop
+                                ]
+                        else:
+                            out = list(events.voice(meta, channel, mode, staging, work.path))
                     elif name != "observe" and name not in DECLARED:
                         detector = readers[name]
                         for item in detector.examine(channel, context):
@@ -459,9 +515,18 @@ def _scan(
                                 out.extend(
                                     events.messages(meta, channel, name, evidence, work.retain)
                                 )
+                    # A stateful reader may require earlier input to verify a
+                    # selected event. Never publish or checkpoint this prefix.
+                    if saved and saved.get("warm_up"):
+                        timings[request.decoder] += time.monotonic() - before
+                        continue
                     if out and name in EXTRA:
                         row.state = "found"
-                        row.protocol = name.removeprefix("listen-").removeprefix("packet-")
+                        row.protocol = (
+                            name.removeprefix("listen-")
+                            if name.startswith("listen-")
+                            else name.removeprefix("packet-")
+                        )
                         row.frames += len(out)
                         row.certainty = (
                             Certainty.MEASURED

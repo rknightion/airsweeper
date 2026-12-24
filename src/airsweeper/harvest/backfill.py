@@ -9,38 +9,39 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from typing import LiteralString
 
 from airsweeper import listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
-from . import Incomplete, parse, slices, store
+from . import Incomplete, amateur, parse, slices, store
 from .decode import Work, build, scan
 
 
-def where(args: argparse.Namespace) -> tuple[str, list]:
-    terms = []
+def where(args: argparse.Namespace) -> tuple[LiteralString, list]:
+    terms: list[LiteralString] = []
     values = []
-    for field, arg in (
-        ("origin", args.decoder),
-        ("build_id", args.version),
-        ("protocol", args.protocol),
-        ("kind", args.kind),
-        ("group_id", args.group),
-        ("hz", args.frequency_hz),
+    for clause, arg in (
+        ("origin=?", args.decoder),
+        ("build_id=?", args.version),
+        ("protocol=?", args.protocol),
+        ("kind=?", args.kind),
+        ("group_id=?", args.group),
+        ("hz=?", args.frequency_hz),
     ):
         if arg is not None:
-            terms.append(f"{field}=?")
+            terms.append(clause)
             values.append(arg)
-    for op, stamp in ((">=", args.after), ("<", args.before)):
+    for clause, stamp in (("at_utc>=?", args.after), ("at_utc<?", args.before)):
         if stamp:
             dt = datetime.fromisoformat(stamp)
             if dt.utcoffset() is None:
                 raise ValueError("time needs a UTC offset")
-            terms.append(f"at_utc{op}?")
+            terms.append(clause)
             values.append(
                 dt.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
             )
@@ -143,6 +144,117 @@ def metadata_paths(db: sqlite3.Connection) -> dict[str, list[str]]:
     return result
 
 
+def locate(
+    args: argparse.Namespace, folder: Path, plan: Plan, meta_path: str, meta: Meta, cut: dict
+) -> bool:
+    name = cut["name"]
+    file = folder / "intervals" / (name + (".sigmf-data.zst" if cut.get("sigmf") else ""))
+    if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
+        raise ValueError("invalid interval name")
+    sidecar = folder / "intervals" / (name + ".sigmf-meta")
+    if (
+        args.read_from in ("cache", "auto")
+        and not file.is_symlink()
+        and file.is_file()
+        and (not cut.get("sigmf") or (sidecar.is_file() and not sidecar.is_symlink()))
+    ):
+        plan.size += file.stat().st_size
+    else:
+        other = (
+            slices.external(args.slices, meta, cut)
+            if args.slices and args.read_from in ("auto", "slice")
+            else None
+        )
+        if other is None and args.read_from in ("auto", "original"):
+            other = (Path(meta_path), meta)
+        if other is None or not (other[0].parent / other[1].file).is_file():
+            return False
+        source, raw = other
+        cut.update(source_path=str(source), input_meta=asdict(raw))
+        plan.size += slices.bytes_needed(source, raw, cut)
+        if raw.file.endswith(".zst") and not raw.frames:
+            plan.prefix += 1
+    plan.seconds += cut["stop"] - cut["start"]
+    return True
+
+
+def following(
+    work: Work, db: sqlite3.Connection, args: argparse.Namespace, plan: Plan, seconds: float
+) -> Work | None:
+    """Fetch lookahead along the same passband. Leave future windows unclaimed."""
+    rate = work.meta.rate_hz
+    path = str(work.path)
+    targets = {round(c["start"] * rate): c for c in work.saved}
+    cuts = targets.copy()
+    for first, cut in reversed(targets.items()):
+        stop = round(cut["stop"] * rate)
+        end = stop + round(seconds * rate)
+        for offset, meta_text, text in db.execute(
+            """select sample_offset,meta,cut from intervals
+            where path=? and hz=? and width=? and sample_offset>?
+            order by sample_offset""",
+            (path, cut["hz"], cut["width"], first),
+        ):
+            if offset > stop or stop >= end or offset in cuts:
+                break
+            item = json.loads(text)
+            if capture_id(path, Meta(**json.loads(meta_text)), item) != capture_id(
+                path, work.meta, cut
+            ):
+                break
+            if not locate(args, work.folder, plan, path, work.meta, item):
+                plan.missing += 1
+                return None
+            item["warm_up"] = True
+            cuts[offset] = item
+            stop = round(item["stop"] * rate)
+    return replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
+
+
+def history(
+    work: Work, db: sqlite3.Connection, args: argparse.Namespace, plan: Plan
+) -> Work | None:
+    """Load contiguous context once. Only the requested windows may be replaced."""
+    if args.reader.startswith("listen-") and args.reader[7:] in amateur.FUTURE:
+        return following(work, db, args, plan, amateur.FUTURE[args.reader[7:]])
+    if args.reader not in ("packet-dme", "packet-nav-ident"):
+        return work
+    module = import_module("airsweeper.listen_" + args.reader[7:].replace("-", "_"))
+    seconds = getattr(module, "HISTORY_SECONDS", 0)
+    if not seconds:
+        return work
+    rate = work.meta.rate_hz
+    path = str(work.path)
+    targets = {round(c["start"] * rate): c for c in work.saved}
+    cuts = targets.copy()
+    # Process targets in order. A previously loaded window already has
+    # enough earlier context for every later verification point.
+    for first, cut in targets.items():
+        start = first
+        for offset, meta_text, prior in db.execute(
+            """select sample_offset,meta,cut from intervals
+            where path=? and hz=? and width=? and sample_offset<?
+            order by sample_offset desc""",
+            (path, cut["hz"], cut["width"], first),
+        ):
+            if first - start >= seconds * rate or offset in cuts:
+                break
+            previous = json.loads(prior)
+            if round(previous["stop"] * rate) < start:
+                break
+            if capture_id(path, Meta(**json.loads(meta_text)), previous) != capture_id(
+                path, work.meta, cut
+            ):
+                break
+            if not locate(args, work.folder, plan, path, work.meta, previous):
+                plan.missing += 1
+                return None
+            previous["warm_up"] = True
+            cuts[offset] = previous
+            start = offset
+    return replace(work, saved=tuple(cuts[k] for k in sorted(cuts)))
+
+
 def select(
     db: sqlite3.Connection, args: argparse.Namespace, folder: Path, plan: Plan
 ) -> list[Work]:
@@ -199,37 +311,11 @@ def select(
             ).fetchone()
         ):
             continue
-        name = cut["name"]
-        file = folder / "intervals" / (name + (".sigmf-data.zst" if cut.get("sigmf") else ""))
-        if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
-            raise ValueError("invalid interval name")
-        sidecar = folder / "intervals" / (name + ".sigmf-meta")
-        if (
-            args.read_from in ("cache", "auto")
-            and not file.is_symlink()
-            and file.is_file()
-            and (not cut.get("sigmf") or (sidecar.is_file() and not sidecar.is_symlink()))
-        ):
-            plan.size += file.stat().st_size
-        else:
-            other = (
-                slices.external(args.slices, meta, cut)
-                if args.slices and args.read_from in ("auto", "slice")
-                else None
-            )
-            if other is None and args.read_from in ("auto", "original"):
-                other = (Path(meta_path), meta)
-            if other is None or not (other[0].parent / other[1].file).is_file():
-                plan.missing += nrows
-                continue
-            source, raw = other
-            cut.update(source_path=str(source), input_meta=asdict(raw))
-            plan.size += slices.bytes_needed(source, raw, cut)
-            if raw.file.endswith(".zst") and not raw.frames:
-                plan.prefix += 1
-        plan.seconds += cut["stop"] - cut["start"]
+        if not locate(args, folder, plan, meta_path, meta, cut):
+            plan.missing += nrows
+            continue
         selected.setdefault((meta_path, request, meta_text, cut.get("checksum")), []).append(cut)
-    return [
+    jobs = [
         Work(
             Path(path),
             Meta(**json.loads(meta)),
@@ -242,6 +328,7 @@ def select(
         )
         for (path, request, meta, _), cuts in selected.items()
     ]
+    return [expanded for w in jobs if (expanded := history(w, db, args, plan)) is not None]
 
 
 def verify_generation(db: sqlite3.Connection, work: Work) -> None:
@@ -294,7 +381,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                 (args.reader, build(args.reader)),
             ).fetchone()[0]
     speed = args.speed or rate or 1
-    count = sum(len(w.saved) for w in jobs)
+    count = sum(not c.get("warm_up") for w in jobs for c in w.saved)
     print(
         f"{info.matches} matched rows, {count} outstanding cuts, {info.missing} unavailable, "
         f"{info.seconds:.3f} recorded seconds, {info.size} bytes, "
@@ -313,6 +400,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
             ) without rowid""")
             failed = 0
             for work in jobs:
+                targets = tuple(c for c in work.saved if not c.get("warm_up"))
                 keys = [
                     (
                         str(work.path),
@@ -322,7 +410,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                         build(args.reader),
                         round(c["start"] * work.meta.rate_hz),
                     )
-                    for c in work.saved
+                    for c in targets
                 ]
                 error = None
                 start = time.monotonic()
@@ -331,8 +419,6 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                     job.phase("load")
                     # Re-read the restrictions under the writer lock. A prior job
                     # may have just recognised a protected service on this input.
-                    from dataclasses import replace
-
                     verify_generation(db, work)
                     work = replace(work, protected=store.restrictions(db, work.path))
                     uses_original = any(c.get("source_path") == str(work.path) for c in work.saved)
@@ -346,7 +432,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                         raise Incomplete
                     job.phase("write")
                     writing = time.monotonic()
-                    store.finish(db, ident, work, *output)
+                    store.finish(db, ident, replace(work, saved=targets), *output)
                     job.stage("write", time.monotonic() - writing)
                     seconds = sum(c["stop"] - c["start"] for c in work.saved)
                     with db:

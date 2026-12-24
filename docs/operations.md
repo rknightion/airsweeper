@@ -77,6 +77,14 @@ The worker opens the input once and shares the FFT across readers. Give each
 frequency and decoder a single width. Use a new private output folder
 (mode 0700) for the shared listen and harvest database.
 
+Start each survey with an empty data folder. The harvest checks the
+database format and requested reader builds before recording a run.
+An older database or a different build of the same reader requires
+a fresh output folder. Repeating the command cannot override this check.
+Use `backfill` to upgrade selected windows in a compatible interval index.
+A partial upgrade can leave other windows on the old build. Keep those
+generations separate when exporting a complete survey.
+
 The `harvest` view in `results/harvest.db` has a row per recording, passband,
 detector and minute from the start of the recording. The strongest reported type
 and its certainty describe the evidence. Narrow detectors read a minute at
@@ -113,6 +121,27 @@ Use the canonical names `ysf`, `p25-1`, `p25-2` and `x2-tdma` for
 the listen aliases `fusion`, `p25`, `p25p2` and `x2`. These are the same
 readers. The harvest excludes broadcast FM audio by design. Use
 `broadcast-fm` for metadata and declare known protected services below.
+
+### Amateur slots and pictures
+
+With the amateur listen family installed, prefix its mode with `listen-`.
+Use the USB dial frequency for WSJT-X modes. A channel of up to 25 kHz
+can read complete UTC slots across decoder boundaries. SSTV takes up to
+296 seconds of following samples to finish a picture whose header starts
+in the window. Each job releases the extra samples after processing them.
+Replay uses only contiguous intervals of the same capture. A missing
+interval can truncate a slot or picture.
+
+The reader receives its registered sample rate. Allow at least 48 and
+96 kHz for 19,200 and 38,400 baud packet channels respectively. DVB-S
+needs at least 1.35 times the symbol rate in usable bandwidth. Use the
+available 8 MHz for 625-line television. These wide channels use short
+windows. JS8 uses the UTC period of its selected speed.
+
+An unverified result is an observation. A picture from SSTV, Feld Hell,
+analogue television or a checked digital television message is listed under `decoded.file` and `decoded.sha256`. A table check does not verify video.
+The PPM file lives in the private audio folder. It is published after the same passband
+checks as a call.
 
 ### Private output and replay
 
@@ -157,8 +186,9 @@ Use `packet-pocsag`, `packet-flex` and `packet-dmr` when the checked packet
 readers are installed. They report separate counts in `packet_checks`.
 For paging these are BCH words, for DMR they are CRC checks on data.
 Read `frames` for recovered messages and filter `from_cache` to zero for
-the original capture or one for replay. Two pages in a single receiver
-window keep the same window time and different event indices. The
+the original capture or one for replay. A reader can supply an address or frame time. Otherwise pages share the
+receiver window time. The event key uses stable page fields and an
+ordinal for identical events at the same sample. The
 `pocsag` and `flex` detectors have different acceptance rules.
 
 Short E9CA and hopping FSK packets use 100 kS/s, and telemetry with
@@ -232,6 +262,13 @@ identity against the interval index before checking replay history. The
 search replica stores the first 128 bits of that identity. A stale event
 reports `original no longer available` and leaves the new recording alone.
 A matching slice can still supply samples after the original is offline.
+
+When a navigation or DME reader declares `HISTORY_SECONDS`, replay first
+feeds it the preceding contiguous indexed windows up to that limit.
+A gap or capture boundary starts a fresh history. These windows count
+towards the estimated time and bytes. They cannot replace earlier results
+or mark earlier intervals complete. Missing required files leave the
+affected selection unavailable.
 
 The default tries an optional cached pair, then a covering version 3 SigMF slice
 under `--slices DIRECTORY` if given, then the source. Use `--read-from cache`,

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_dme, listen_store
-from airsweeper.synth.aviation import DME_RATE, dme
+from airsweeper.synth.aviation import DME_RATE, dme, keyed_pairs, keyed_reply
 
 
 @pytest.mark.parametrize(("seed", "variant", "spacing"), [(2, "X", 12), (4, "Y", 30)])
@@ -40,3 +40,55 @@ def test_pairs(tmp_path, seed, variant, spacing):
 def test_narrow_channel_rejected():
     with pytest.raises(ValueError, match="DME"):
         list(listen_dme.read(np.zeros(48000, "c8"), 48000, "dme"))
+
+
+@pytest.mark.parametrize(
+    "period,cadence,gap",
+    [(40, 1350, False), (42, 1350, False), (40, 1150, False), (40, 1350, True)],
+)
+def test_ident_history(period, cadence, gap):
+    history = listen_dme.History()
+    hits = []
+    for tick in range(0, 4700, 25):
+        if gap and tick == 1000:
+            continue
+        pulses = keyed_pairs(tick / 100, period, cadence)
+        result = history.identify(tick, pulses)
+        if result:
+            hits.append(result)
+        assert history.identify(tick, pulses) is None
+    if period == 40 and cadence == 1350 and not gap:
+        assert len(hits) == 1
+        assert hits[0][:2] == ("ET", pytest.approx(40))
+    else:
+        assert not hits
+
+
+def test_keyed_reply_iq(tmp_path):
+    rate = 2_000_000
+    history = listen_dme.History()
+    rng = np.random.default_rng(45)
+    rows = []
+    for tick in range(0, 800, 25):
+        iq = keyed_reply(rng, rate, tick / 100, period=5)
+        for delay, check, row in listen_dme.read(
+            iq, rate, "dme", history=history, origin=tick / 100
+        ):
+            if "text" in row:
+                assert check is None and 0 <= delay < 0.25
+                rows.append(row)
+    assert len(rows) == 1
+    assert rows[0]["parties"] == [{"scheme": "nav-ident", "role": "sender", "value": "ET"}]
+    assert rows[0]["certainty"] == "measured"
+    row = dict(rows[0], sample_offset=0, frequency_hz=1003000000, mode="dme")
+    with listen_store.run(tmp_path / "ident.db", {}) as (db, run):
+        listen_store.insert(
+            db,
+            run,
+            tmp_path,
+            [("observations", row)],
+            {"path": "generated", "start": "2026-01-01T00:00:00Z"},
+        )
+        (saved,) = db.execute("SELECT json_extract(fields, '$.text') FROM observations")
+        assert saved[0] == "ET"
+        assert not db.execute("SELECT 1 FROM messages").fetchall()

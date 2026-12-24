@@ -40,3 +40,29 @@ def test_short_ident_and_controls():
     assert not read(x[: aviation.NAV_RATE * 6])
     assert not read(rng.permutation(x))
     assert not read(aviation.ils_tones(rng, 20, 0.2, 0.03, 0))
+
+
+@pytest.mark.parametrize("make", [aviation.vor, aviation.ils])
+def test_busy_bank_context(make):
+    rate = aviation.NAV_RATE
+    iq = make(np.random.default_rng(5), 20)
+    history = listen_nav_ident.History()
+
+    def window(start, stop):
+        return list(
+            listen_nav_ident.read(
+                iq[round(start * rate) : stop * rate],
+                rate,
+                "nav-ident",
+                history=history,
+                origin=start,
+            )
+        )
+
+    assert not window(0, 4)
+    assert not window(3.5, 8)
+    result = window(7.5, 12) + window(11.5, 16)
+    assert result and all(0 <= delay < 4.5 and row["text"] == "TST" for delay, _, row in result)
+    assert not window(11.5, 16)
+    assert not window(17, 20)
+    assert len(history.iq) == 3 * rate

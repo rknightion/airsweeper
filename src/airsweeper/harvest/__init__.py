@@ -11,7 +11,7 @@ from pathlib import Path
 from airsweeper import telemetry
 from airsweeper.sigmf import RecordingError
 
-from . import store
+from . import amateur, store
 from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
 from .stream import Tuning
 
@@ -32,6 +32,8 @@ def parse(channels: Sequence[str]) -> tuple[Request, ...]:
             and tune.width > 25000
         ):
             raise ValueError("word counts require a narrow channel up to 25000 Hz")
+        if name.startswith("listen-") and name[7:] in amateur.FUTURE and tune.width > 25000:
+            raise ValueError("long slots require a narrow channel up to 25000 Hz")
         plan.append(Request(tune, name, reader_version(name)))
     requests = tuple(dict.fromkeys(plan))
     if len({(r.tuning.centre, r.decoder) for r in requests}) != len(requests):
@@ -83,7 +85,9 @@ def run(
     try:
         with (
             store.connect(
-                folder, {"gated": gated, "audit": audit, "retain": retain, "from_cache": from_cache}
+                folder,
+                {"gated": gated, "audit": audit, "retain": retain, "from_cache": from_cache},
+                {r.decoder for r in requests},
             ) as (db, run_id),
             futures.ProcessPoolExecutor(
                 jobs, mp_context=mp.get_context("spawn"), initializer=init_worker
