@@ -107,6 +107,7 @@ def _parser() -> argparse.ArgumentParser:
             "p25p2",
             "x2",
             "aprs",
+            "dcs",
             "mpt",
             "telemetry-4fsk",
         ),

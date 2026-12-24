@@ -47,6 +47,16 @@ dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
 audio. This estimates signal to noise after demodulation and before de-emphasis,
 using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
 
+## Keep a digital squelch code without speech
+
+Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.
+This stores signalling alone, even where squelch rejects the audio. Each run
+needs four matching 23-bit words out of five and a valid Golay check. The
+reader measures the bit rate and frequency offset. A continuous code has no
+start marker. Other rotations or the opposite polarity can represent the
+same waveform. The row keeps alternative readings alongside the preferred
+three-digit octal code. No station identity can be inferred from that code.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.

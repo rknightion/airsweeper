@@ -65,3 +65,14 @@ GENERATORS = (
     Generator("am-voice", RATE, 6000, (118_000_000, 136_900_000), am, 2.0),
     Generator("ssb-voice", RATE, 2700, (144_200_000, 144_390_000), ssb, 3.0),
 )
+
+
+def squelch(seconds: float, clock: float = 1.0, *, broken: bool = False) -> IQ:
+    """A repeated digital access code with no voice and a small tuning offset."""
+    bits = np.array(dcs_bits("023"))
+    if broken:
+        bits[3] ^= 1
+    t = np.arange(round(seconds * RATE)) / RATE
+    base = bits[(134.4 * clock * t).astype(int) % 23] * 2.0 - 1
+    low = signal.sosfilt(signal.butter(2, 250, fs=RATE, output="sos"), base)
+    return fm(180 + 420 * low, RATE)

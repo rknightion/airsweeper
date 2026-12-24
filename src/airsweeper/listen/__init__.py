@@ -265,7 +265,7 @@ def decode_channel(
     if (
         mode not in analogue.PROFILES
         and mode not in FLAGS
-        and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk")
+        and mode not in ("auto", "aprs", "mpt", "telemetry-4fsk", "dcs")
     ):
         raise ValueError("unknown channel mode")
     if codec not in ("mp3", "aac") or hz <= 0 or cut.start.utcoffset() is None:
@@ -279,12 +279,26 @@ def decode_channel(
     if not iq.size or (previous is not None and not previous.retry and not upgrade):
         return batch
 
-    if mode in ("mpt", "telemetry-4fsk"):
+    if mode in ("mpt", "telemetry-4fsk", "dcs"):
         from airsweeper.listen_fields import narrow
 
-        for delay, check, fields in narrow(iq, RATE, mode):
+        if mode == "dcs":
+            from airsweeper import listen_squelch
+
+            events = listen_squelch.read(iq, RATE)[0]
+        else:
+            events = narrow(iq, RATE, mode)
+        for delay, check, fields in events:
+            metadata = {}
+            if mode == "dcs":
+                metadata = {
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "decoder": fields["decoder"],
+                    "decoder_version": fields["decoder_version"],
+                }
             batch.messages.append(
                 {
+                    **metadata,
                     "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                     "frequency_hz": hz,
                     "mode": mode,
@@ -520,7 +534,7 @@ def listen(
     database: Path | None = None,
     save_data: bool = False,
 ) -> tuple[int, int, int, int]:
-    if mode in ("mpt", "telemetry-4fsk") and not save_data:
+    if mode in ("mpt", "telemetry-4fsk", "dcs") and not save_data:
         raise ValueError("packet mode needs --save-data and --database")
     if save_data and database is None:
         raise ValueError("--save-data needs --database")
@@ -536,7 +550,7 @@ def listen(
         ThreadPoolExecutor(workers) as pool,
         ExitStack() as stack,
     ):
-        if mode not in ("aprs", "mpt", "telemetry-4fsk"):
+        if mode not in ("aprs", "mpt", "telemetry-4fsk", "dcs"):
             for program in (
                 ("dsd-fme", "ffmpeg")
                 if decoder is None and mode not in analogue.PROFILES
