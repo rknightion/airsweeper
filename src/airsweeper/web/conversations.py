@@ -1,0 +1,257 @@
+"""An explicitly configured, read-only view of the private call store."""
+
+import importlib
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from starlette.background import BackgroundTask
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Route
+
+from airsweeper import listen_conversations, listen_search, listen_store
+
+PAGE = 12
+
+# Both backends expose the same columns. Keep the optional transcript reader
+# independent of the call schema so a store without speech recognition works.
+_LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol AS mode,
+    c.slot,c.seconds,c.source AS sender,c.recording AS rec,
+    CASE WHEN json_extract(c.fields,'$.group')=0 THEN c.destination END AS recipient,
+    coalesce(c.fields->>'talkgroup',CASE WHEN json_extract(c.fields,'$.group')=1
+        THEN c.destination END) AS tg,
+    CASE WHEN NOT c.encrypted THEN c.mp3 END AS audio,
+    CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,
+    {speaker} AS speaker,m.conversation,m.ordinal,m.copy_of
+    FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
+_REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
+    c.slot,c.audio_seconds AS seconds,e.fields->>'source' AS sender,e.recording_id AS rec,
+    CASE WHEN e.fields->>'group'='false' THEN e.fields->>'destination' END AS recipient,
+    coalesce(e.fields->>'talkgroup',CASE WHEN e.fields->>'group'='true'
+        THEN e.fields->>'destination' END) AS tg,
+    CASE WHEN NOT e.encrypted THEN c.mp3 END AS audio,
+    CASE WHEN NOT e.encrypted THEN t.text END AS transcript,
+    m.speaker,m.conversation,m.ordinal,m.copy_of
+    FROM call c JOIN event e ON e.id=c.event_id JOIN protocol p ON p.id=e.protocol_id
+    JOIN conversation_members m ON m.call=e.id
+    LEFT JOIN document t ON t.event_id=e.id AND t.part='transcript'"""
+_LOCAL_MESSAGES = """SELECT id AS mid,recording AS rec,utc AS sent,frequency_hz AS hz,
+    protocol AS mode,text,coalesce(fields->>'slot',fields->'decoded'->>'slot') AS slot
+    FROM messages WHERE passed=1 AND NOT encrypted AND text IS NOT NULL"""
+_PG_MESSAGES = """SELECT e.id AS mid,e.recording_id AS rec,e.t AS sent,e.freq_hz AS hz,
+    p.name AS mode,d.text,coalesce(e.fields->>'slot',e.fields->'decoded'->>'slot') AS slot
+    FROM event e JOIN document d ON d.event_id=e.id AND d.part='message'
+    JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='message' AND e.checked='passed' AND NOT e.encrypted"""
+
+
+def _parts(db, pg):
+    if pg:
+        return _REPLICA
+    views = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='view'")}
+    joins = ""
+    speaker = "m.speaker"
+    text = "NULL"
+    if "transcript_document" in views:
+        joins += " LEFT JOIN transcript_document t ON t.call=c.id"
+        text = "t.text"
+    if "transcript_speakers" in views:
+        joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
+        speaker = "coalesce(s.label,m.speaker)"
+    return _LOCAL.format(joins=joins, speaker=speaker, transcript=text)
+
+
+def _stamp(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if not value.tzinfo:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _filters(query, pg, related):
+    tests = []
+    params = []
+    for name, condition in (
+        ("from", "p.at_utc >= ?"),
+        ("to", "p.at_utc < ?"),
+        ("low", "p.hz >= ?"),
+        ("high", "p.hz <= ?"),
+        ("type", "lower(p.mode)=lower(?)"),
+        ("group", "cast(p.tg as text)=?"),
+        ("radio", "(p.sender=? OR p.recipient=?)"),
+    ):
+        if value := query.get(name, "").strip():
+            if name in ("from", "to"):
+                value = _stamp(value)
+            if name in ("low", "high"):
+                value = int(value)
+                if not 0 <= value <= 10**13:
+                    raise ValueError
+            tests.append(condition)
+            params.extend([value] * condition.count("?"))
+    if words := query.get("words", "").strip():
+        contains = "strpos" if pg else "instr"
+        tests.append(f"""({contains}(lower(p.transcript),lower(?))>0 OR EXISTS
+            (SELECT 1 FROM notes n WHERE {related} AND {contains}(lower(n.text),lower(?))>0))""")
+        params.extend((words, words))
+    offset = int(query.get("offset", 0))
+    if not 0 <= offset <= 10000000:
+        raise ValueError
+    return " AND ".join(tests) or "TRUE", [*params, PAGE + 1, offset]
+
+
+def _search(db, pg, query, root):
+    mark = "%s" if pg else "?"
+    end = (
+        "p.at_utc + coalesce(p.seconds,0)*interval '1 second'"
+        if pg
+        else "julianday(p.at_utc)+coalesce(p.seconds,0)/86400.0"
+    )
+    sent = "n.sent" if pg else "julianday(n.sent)"
+    related = f"""n.rec=p.rec AND n.hz=p.hz AND n.sent>=p.at_utc AND {sent}<={end}
+        AND (n.slot IS NULL OR p.slot IS NULL OR cast(n.slot AS text)=cast(p.slot AS text))"""
+    tests, params = _filters(query, pg, related)
+    source = (
+        f"""WITH parts AS ({_parts(db, pg)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
+    )
+    sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
+        WHERE g.id IN (SELECT p.conversation FROM parts p WHERE {tests})
+        ORDER BY g.start_utc DESC,g.id LIMIT ? OFFSET ?"""
+    hits = db.execute(sql.replace("?", mark), params).fetchall()
+    items = []
+    for key, start, stop, reason, uncertain in hits[:PAGE]:
+        parts = []
+        for row in db.execute(
+            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of
+            FROM parts WHERE conversation={mark} ORDER BY ordinal""",
+            (key,),
+        ):
+            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy = row
+            parts.append(
+                {
+                    "utc": _stamp(utc),
+                    "hz": hz,
+                    "mode": mode,
+                    "slot": slot,
+                    "seconds": seconds,
+                    "speaker": speaker,
+                    "group": tg,
+                    "transcript": text,
+                    "copy": copy is not None,
+                    "playable": bool(root and audio and copy is None),
+                }
+            )
+        messages = [
+            {"utc": _stamp(t), "mode": mode, "text": text}
+            for _, t, mode, text in db.execute(
+                f"""{source} SELECT DISTINCT n.mid,n.sent,n.mode,n.text FROM notes n
+            JOIN parts p ON {related} WHERE p.conversation={mark} ORDER BY n.sent,n.mid LIMIT 101""",
+                (key,),
+            )
+        ]
+        items.append(
+            {
+                "id": key,
+                "start": _stamp(start),
+                "end": _stamp(stop),
+                "reason": reason,
+                "uncertain": bool(uncertain),
+                "parts": parts,
+                "messages": messages[:100],
+                "more_messages": len(messages) > 100,
+            }
+        )
+    return {"items": items, "more": len(hits) > PAGE}
+
+
+@contextmanager
+def _store(folder, web):
+    root = folder.root / web.conversation_audio if web.conversation_audio else None
+    if web.conversation_dsn_file:
+        pg = importlib.import_module("psycopg")
+        try:
+            with pg.connect(
+                listen_search.private(folder.root / web.conversation_dsn_file), connect_timeout=5
+            ) as db:
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                db.execute("SET LOCAL search_path=radio,public")
+                db.execute("SET LOCAL statement_timeout='20s'")
+                yield db, True, root
+        except pg.Error as error:
+            raise OSError from error
+    else:
+        path = folder.root / web.conversation_database
+        if not path.is_file():
+            raise OSError
+        with closing(listen_store._open(path, read_only=True)) as db:
+            db.execute("BEGIN")
+            yield db, False, root or path.parent
+
+
+def _files(db, pg, key, root):
+    if not root or not re.fullmatch("[0-9a-f]{64}", key):
+        raise FileNotFoundError
+    mark = "%s" if pg else "?"
+    rows = db.execute(
+        f"""WITH parts AS ({_parts(db, pg)})
+        SELECT audio,at_utc,seconds FROM parts WHERE conversation={mark}
+        AND copy_of IS NULL AND audio IS NOT NULL ORDER BY ordinal""",
+        (key,),
+    )
+    result = []
+    for name, start, seconds in rows:
+        path = Path(name).resolve(strict=True)
+        if path.suffix != ".mp3" or not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise FileNotFoundError
+        result.append((path, _stamp(start), seconds))
+    if not result:
+        raise FileNotFoundError
+    return result
+
+
+def routes(folder, web):
+    """Search and play only when the operator explicitly selected a private store."""
+    rendering = threading.Lock()
+
+    def handle(request):
+        if not (web.conversation_database or web.conversation_dsn_file):
+            return JSONResponse(
+                {
+                    "error": "Set conversation_database or conversation_dsn_file under [web] to search calls."
+                },
+                404,
+            )
+        try:
+            with _store(folder, web) as (db, pg, root):
+                if "key" not in request.path_params:
+                    return JSONResponse(_search(db, pg, request.query_params, root))
+                files = _files(db, pg, request.path_params["key"], root)
+        except FileNotFoundError:
+            return JSONResponse({"error": "Audio unavailable"}, 404)
+        except ValueError, OverflowError:
+            return JSONResponse({"error": "Check the dates and frequencies."}, 400)
+        except ImportError, OSError, sqlite3.Error:
+            return JSONResponse(
+                {"error": "Conversation store unavailable. Check the settings and grouping."}, 503
+            )
+        if not rendering.acquire(blocking=False):
+            return JSONResponse({"error": "Another conversation is being prepared."}, 409)
+        work = tempfile.TemporaryDirectory()
+        output = Path(work.name) / "conversation.mp3"
+        try:
+            listen_conversations.render_parts(files, output)
+        except OSError, ValueError, subprocess.SubprocessError:
+            work.cleanup()
+            return JSONResponse({"error": "Could not prepare audio."}, 503)
+        finally:
+            rendering.release()
+        return FileResponse(
+            output, media_type="audio/mpeg", background=BackgroundTask(work.cleanup)
+        )
+
+    return [Route("/api/conversations", handle), Route("/api/conversations/{key}.mp3", handle)]

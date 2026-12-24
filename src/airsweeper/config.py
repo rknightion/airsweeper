@@ -33,6 +33,9 @@ class Web:
     port: int = 8080
     hosts: tuple[str, ...] = ()
     share_samples: bool = False
+    conversation_database: str = ""
+    conversation_dsn_file: str = ""
+    conversation_audio: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +139,8 @@ def _build(cls: Any, raw: dict[str, Any], where: str) -> Any:
 
 
 def _check(config: Config) -> None:
+    if config.web.conversation_database and config.web.conversation_dsn_file:
+        raise ConfigError("choose one conversation database")
     labels = [radio.label for radio in config.radios]
     if len(set(labels)) != len(labels):
         raise ConfigError("two radios have the same label")

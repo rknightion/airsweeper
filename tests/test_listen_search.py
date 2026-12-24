@@ -349,3 +349,27 @@ def test_dmr_colour(postgres, tmp_path):
         (None,),
         (None,),
     ]
+
+
+def test_web_conversation_search(postgres, tmp_path):
+    from tests.test_web_conversations import API, _client, _store
+
+    pg, dsn = postgres
+    path = _store(tmp_path)
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    pg.execute("""INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,'Hello',uid FROM radio.event
+        WHERE kind='call' AND fields->>'source'='beta'""")
+    with _client(tmp_path, conversation_dsn_file=str(dsn)) as client:
+        response = client.get(
+            API, params={"words": "blue", "radio": "alpha", "group": "42", "type": "dmr"}
+        )
+        assert response.status_code == 200
+        [item] = response.json()["items"]
+        assert [p["speaker"] for p in item["parts"]] == ["alpha", "beta"]
+        assert [m["text"] for m in item["messages"]] == ["<img src=x> blue"]
+        assert client.get(API, params={"words": "hello", "from": "2025-01-01T09:00"}).json()[
+            "items"
+        ] == [item]
+        assert not any(p["playable"] for p in item["parts"])

@@ -31,7 +31,7 @@ They run squelch, demodulation and tone measurements in process. The command pas
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
-Only an explicit data export stores messages and fixes. The catalogue and web process never open it.
+Only an explicit data export stores messages and fixes. The web server opens it only when configured for conversation search.
 The same store accepts harvest rows from any band inside the queue writer's transaction.
 An observation keeps the recording path, absolute sample offset and available measurements even
 after a reader recognises it. This allows another reader to replay that interval. A successful
@@ -42,7 +42,7 @@ items a stable event index. Imports without sample offsets retain their original
 
 ### Conversations
 
-A successful `listen import`, harvest or backfill rebuilds conversations before releasing
+A successful `listen`, `listen import`, harvest or backfill rebuilds conversations before releasing
 the writer. Resuming an interrupted run also picks up earlier committed batches. Search sync
 updates membership in its import transaction. An unchanged sync can skip an up-to-date index.
 To regroup without decoding, run `airsweeper listen conversations --database PATH` locally or
@@ -68,6 +68,33 @@ tones partition every match. DCS readings must agree on the complete set of equi
 code and polarity pairs. Unclassified destinations stay separate. Without a network reference,
 the result is an estimate. The gap limits are provisional and run from the previous end.
 A control message on the same frequency alone cannot supply a missing identity.
+
+Each rebuild counts positive pauses before applying the limits. Counts cover consecutive
+transmissions on the same route, recording and channel. Overlaps and recording boundaries
+cannot establish silence. Use `airsweeper listen conversations --database PATH --gaps`
+to inspect half-second bins by mode and reason. Each upper bound is inclusive. A null bound
+counts gaps above one minute. Rebuilding replaces the histogram so retries do not inflate it.
+Once there are enough short exchanges and long pauses to distinguish them, use
+`--gap dmr=5` (an example in seconds) in place of `--gaps` to save a limit and regroup.
+Repeat the option for more modes. The search copy keeps its own settings, so repeat with
+`--dsn-file FILE` in place of `--database PATH` there.
+
+### Listening in the browser
+
+Set `conversation_database` under `[web]` to the private SQLite file, or set
+`conversation_dsn_file` to a private connection file for ParadeDB with the search extra
+installed. Paths are absolute or relative to the data folder. Set `conversation_audio` to
+the directory containing the original MP3 files. It defaults to the database directory for
+SQLite and is required for playback with ParadeDB. Keep the default loopback address.
+The server has no login and anyone who can reach it can read the enabled store.
+
+Open Conversations in `airsweeper web`. All filters apply to the same transmission.
+From includes its UTC start and Until excludes it. A phrase in a transcript or a checked
+message returns the whole conversation. Messages must fall within a transmission on the
+same recording and frequency, with matching slots when known. The page shows the first
+100 messages. SQLite uses accepted transcripts when available. The search copy can show
+transcript documents already present there. Grouping does not copy transcripts.
+The player joins clear clips on demand with FFmpeg and omits duplicate receptions.
 
 ## Optional private search
 
