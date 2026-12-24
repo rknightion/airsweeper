@@ -144,6 +144,9 @@ def run(
     checkpoint: bool = False,
     plans: Mapping[Path, Sequence[str]] | None = None,
     processor=None,
+    *,
+    memory_mib: Mapping[Path, int] | None = None,
+    budget_mib: int | None = None,
 ) -> bool:
     """Process captures in input order. A later run reclaims incomplete channel attempts."""
     if not 1 <= jobs <= 64 or not 0 <= audit <= 100:
@@ -177,6 +180,13 @@ def run(
         raise ValueError("no recording metadata")
     if selections and set(selections) != set(files):
         raise ValueError("each recording needs its own plan")
+    costs = {p.absolute(): amount for p, amount in (memory_mib or {}).items()}
+    if (memory_mib is not None or budget_mib is not None) and (
+        type(budget_mib) is not int
+        or set(costs) != set(files)
+        or any(type(n) is not int or not 1 <= n <= budget_mib for n in costs.values())
+    ):
+        raise ValueError("expected a positive memory estimate within the budget for every input")
     telemetry.init(
         "radio-harvest", instance="main", source=__file__, decoders=set(registry()) | EXTRA
     )
@@ -272,7 +282,16 @@ def run(
 
             try:
                 for path in files:
-                    if len(pending) >= jobs:
+                    # A lower limit after a thaw drains in-flight work. Never
+                    # stop an active recording or charge an idle slot for it.
+                    while pending and (
+                        len(pending) >= progress.worker_limit(jobs)
+                        or (
+                            budget_mib is not None
+                            and costs[path] + sum(costs[item[0].path] for item in pending.values())
+                            > budget_mib
+                        )
+                    ):
                         collect()
                     try:
                         work = store.claim(

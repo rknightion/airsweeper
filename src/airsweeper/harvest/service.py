@@ -36,10 +36,27 @@ def stopped(state):
     state.update(state="stopped", open=0, workers=[])
 
 
-def control(folder, unit, action, command, settings, *, sources=(), env=None, properties=()):
+def control(
+    folder,
+    unit,
+    action,
+    command,
+    settings,
+    *,
+    sources=(),
+    env=None,
+    properties=(),
+    worker_limit=None,
+):
     """Pin a launch, or resume exactly the same arguments, code and settings."""
     if action not in {"start", "pause", "stop", "resume", "status"}:
         raise ValueError("unknown service action")
+    if worker_limit is not None and (
+        action not in {"start", "resume"}
+        or type(worker_limit) is not int
+        or not 1 <= worker_limit <= settings.get("workers", 0)
+    ):
+        raise ValueError("expected a worker limit within the pinned worker count")
     if action == "status" and not folder.exists():
         return {"state": "new"}
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -89,6 +106,10 @@ def control(folder, unit, action, command, settings, *, sources=(), env=None, pr
                 raise ValueError(
                     "reader code or settings changed, restore the pinned version or use a fresh folder"
                 )
+            if worker_limit is not None:
+                if active and not frozen:
+                    raise ValueError("pause before changing the worker limit")
+                snapshot["worker_limit"] = worker_limit
             if active:
                 if frozen:
                     snapshot["offset"] = (
@@ -98,7 +119,11 @@ def control(folder, unit, action, command, settings, *, sources=(), env=None, pr
                     system("thaw", unit)
                 return {**state, "state": "running"}
             write(manifest, {"sha256": pin})
-            write(clock, {"offset": 0})
+            # Keep a lowered limit over a stop, but reset the monotonic clock.
+            fresh = {"offset": 0}
+            if "worker_limit" in snapshot:
+                fresh["worker_limit"] = snapshot["worker_limit"]
+            write(clock, fresh)
             write(folder / "progress.json", {**state, "state": "starting"})
             options = [
                 "systemd-run",
