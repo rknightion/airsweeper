@@ -644,6 +644,16 @@ transform and reuses the candidate channel filter. Every requested detector on t
 same centre and width receives the same cut. The detector registry, evidence rules
 and optional process telemetry are shared with the rest of the application.
 
+For recordings with many independent sensor channels, set
+`AIRSWEEPER_SENSOR_WORKERS` to the number of concurrent `rtl_433` readers
+per recording (one by default, up to eight). Budget for these readers
+across all active recordings. They share the same forward transform and
+staged input. Only a standalone sensor tuning can run ahead, with a
+bounded queue. Shared tunings, protected bands, gated passes and saved
+cuts keep their usual handling. Each thread uses its own connection to
+the same checkpoint journal. The writer consumes results in bank order,
+so a restart may use a different number of readers.
+
 Each harvest worker has its own result pipe and reports completed windows
 on a shared monotonic clock. This lets the parent stop a stalled worker
 while other recordings finish. A managed pause freezes all of the unit's
