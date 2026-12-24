@@ -159,6 +159,26 @@ def _parser() -> argparse.ArgumentParser:
         "--audit", type=int, default=2, help="percentage of quiet channel minutes to test"
     )
     command.add_argument("--repeat", action="store_true", help="repeat completed checks")
+    command = add("backfill", "preview or apply a new reader to selected private intervals")
+    command.add_argument(
+        "--read-from", choices=["auto", "cache", "original", "slice"], default="auto"
+    )
+    command.add_argument("--slices", type=Path, help="root of full-length SigMF slices")
+    command.add_argument("--reader", required=True, help="new channel reader")
+    command.add_argument("--source", choices=["sqlite", "postgresql"], default="sqlite")
+    command.add_argument("--dsn-file", type=Path, help="private PostgreSQL settings file")
+    command.add_argument("--decoder", help="name of previous reader")
+    command.add_argument("--version", help="previous reader build")
+    command.add_argument("--protocol")
+    command.add_argument("--kind", choices=["signal", "message", "frame", "call"])
+    command.add_argument("--group")
+    command.add_argument("--frequency-hz", type=int)
+    command.add_argument("--from", dest="after")
+    command.add_argument("--to", dest="before")
+    command.add_argument("--speed", type=float, help="input seconds processed per second")
+    command.add_argument(
+        "--apply", action="store_true", help="save private results, otherwise estimate only"
+    )
     add("web", "only serve the page")
     command = add("demo", "try it with invented signals and no radio")
     command.add_argument("--seconds", type=float, default=6.0, help="length of each recording")
@@ -410,6 +430,16 @@ class App:
         finally:
             analyser.close()
         return OK
+
+    def backfill(self) -> int:
+        import sqlite3
+
+        from airsweeper.harvest.backfill import run
+
+        try:
+            return OK if run(self.folder.root, self.args) else FAILED
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise Failure(f"backfill failed ({type(exc).__name__})") from exc
 
     def harvest(self) -> int:
         from airsweeper.harvest import run

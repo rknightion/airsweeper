@@ -354,6 +354,125 @@ def test_retained_call_identity(tmp_path: Path) -> None:
     assert (tmp_path / "audio" / names[0]).read_bytes() == b"first"
 
 
+def test_backfill(tmp_path: Path, capsys) -> None:
+    """Filter by original evidence, add one decoder, compare to full, repeat idempotently."""
+    meta, reader = record(
+        tmp_path,
+        [Placement(generators()["pocsag"], ACTIVE, 24)],
+        seconds=5,
+        centre_hz=CENTRE,
+        rate_hz=200_000,
+    )
+    reader.close()
+    name = str((tmp_path / meta.file).with_suffix(".sigmf-meta"))
+
+    def harvest(folder, reader):
+        assert (
+            main(
+                [
+                    "harvest",
+                    "--retain",
+                    "--data",
+                    str(folder),
+                    "--channel",
+                    f"{ACTIVE}:15000:{reader}",
+                    name,
+                ]
+            )
+            == 0
+        )
+
+    def results(folder):
+        with closing(sqlite3.connect(folder / "harvest.db")) as db:
+            return db.execute("select event_key,fields from messages order by event_key").fetchall()
+
+    direct = tmp_path / "direct"
+    later = tmp_path / "later"
+    harvest(direct, "pocsag")
+    harvest(later, "observe")
+    args = [
+        "backfill",
+        "--data",
+        str(later),
+        "--reader",
+        "pocsag",
+        "--kind",
+        "signal",
+        "--frequency-hz",
+        str(ACTIVE),
+    ]
+    assert main(args) == 0
+    assert "1 outstanding cuts" in capsys.readouterr().out
+    assert main([*args, "--decoder", "untried", "--apply"]) == 0
+    assert not results(later)
+    assert main([*args, "--apply"]) == 0
+    assert results(direct) == results(later) and results(later)
+    before = (later / "harvest.db").read_bytes()
+    assert main([*args, "--apply"]) == 0
+    assert "0 outstanding cuts" in capsys.readouterr().out
+    assert before == (later / "harvest.db").read_bytes()
+
+
+def test_raw_backfill(tmp_path: Path) -> None:
+    meta, reader = record(
+        tmp_path,
+        [Placement(generators()["pocsag"], ACTIVE, 24)],
+        seconds=4,
+        centre_hz=CENTRE,
+        rate_hz=200_000,
+    )
+    reader.close()
+    data = tmp_path / meta.file
+    name = data.with_suffix(".sigmf-meta")
+    samples = data.read_bytes()
+    data.with_suffix(".sigmf-data.zst").write_bytes(zstd.compress(samples))
+    data.unlink()
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                "--retain",
+                str(name),
+            ]
+        )
+        == 0
+    )
+    import hashlib
+    import json
+
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        digest = hashlib.sha256(data.with_suffix(".sigmf-data.zst").read_bytes()).hexdigest()
+        assert (
+            json.loads(db.execute("select cut from intervals").fetchone()[0])["source_sha256"]
+            == digest
+        )
+    args = [
+        "backfill",
+        "--reader",
+        "pocsag",
+        "--kind",
+        "signal",
+        "--read-from",
+        "original",
+        "--data",
+        str(tmp_path),
+    ]
+    assert main([*args, "--apply"]) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select count(*) from messages").fetchone()[0] > 0
+        assert db.execute(
+            "select count(*) from interval_work where decoder='pocsag' and state='found'"
+        ).fetchone() == (1,)
+        assert main([*args, "--reader", "flex", "--apply"]) == 0
+        assert db.execute(
+            "select count(*) from interval_work where decoder='flex' and state='empty'"
+        ).fetchone() == (1,)
+
+
 def test_signal_only_capture(tmp_path: Path) -> None:
     """Detect the broadcast before the general observer. No hold, audio or IQ."""
     meta, reader = record(
@@ -388,6 +507,80 @@ def test_signal_only_capture(tmp_path: Path) -> None:
         assert db.execute("select count(*) from intervals").fetchone() == (0,)
     assert not (tmp_path / "audio").exists()
     assert not (tmp_path / "intervals").exists()
+
+
+def test_slice_backfill(tmp_path: Path) -> None:
+    import json
+
+    from airsweeper.synth.scene import write_scene
+
+    meta, reader = record(
+        tmp_path,
+        [Placement(generators()["pocsag"], ACTIVE, 24)],
+        seconds=4,
+        centre_hz=CENTRE,
+        rate_hz=200_000,
+    )
+    name = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                str(name),
+            ]
+        )
+        == 0
+    )
+    import hashlib
+
+    expected = hashlib.sha256((tmp_path / meta.file).read_bytes()).hexdigest()
+    assert not (tmp_path / "intervals").exists()
+    root = tmp_path / "slices"
+    piece = write_scene(root, "slice", reader.read(0, meta.samples), meta.centre_hz, meta.rate_hz)
+    reader.close()
+    (tmp_path / meta.file).unlink()
+    name.unlink()
+    doc = (root / piece.file).with_suffix(".sigmf-meta")
+    obj = json.loads(doc.read_bytes())
+    obj["global"].update(
+        {
+            "example:slicer_version": 3,
+            "example:source": meta.file,
+            "example:source_rate": meta.rate_hz,
+            "example:step": 1,
+            "example:source_centre_hz": meta.centre_hz,
+            "example:scale": 1,
+            "example:flat_width_hz": 60_000,
+        }
+    )
+    doc.write_text(json.dumps(obj))
+    args = [
+        "backfill",
+        "--reader",
+        "pocsag",
+        "--read-from",
+        "auto",
+        "--slices",
+        str(root),
+        "--data",
+        str(tmp_path),
+        "--apply",
+    ]
+    assert main(args) != 0
+    obj["global"]["example:flat_width_hz"] = 100_000
+    obj["global"]["example:source_sha256"] = "f" * 64
+    doc.write_text(json.dumps(obj))
+    assert main(args) != 0
+    obj["global"]["example:source_sha256"] = expected
+    doc.write_text(json.dumps(obj))
+    assert main(args) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select count(*) from messages").fetchone()[0] > 0
 
 
 def test_uncertain_measurement(tmp_path: Path) -> None:
@@ -690,6 +883,77 @@ def test_two_workers_resume_cannot_publish_protected_audio(tmp_path: Path) -> No
     assert not (tmp_path / "intervals").exists()
 
 
+def test_backfill_continues_past_corrupt_recording(tmp_path: Path) -> None:
+    import json
+
+    paths = []
+    for seed in (11, 12):
+        meta, reader = record(
+            tmp_path,
+            [Placement(generators()["pocsag"], ACTIVE, 24)],
+            seconds=4,
+            centre_hz=CENTRE,
+            rate_hz=200000,
+            seed=seed,
+            name=f"case{seed}",
+        )
+        reader.close()
+        paths.append(str((tmp_path / meta.file).with_suffix(".sigmf-meta")))
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--cache-type",
+                "observe",
+                "--cache-mb",
+                "5",
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                *paths,
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        first = db.execute("select cut from intervals order by path limit 1").fetchone()
+        damaged = tmp_path / "intervals" / (json.loads(first[0])["name"] + ".sigmf-data.zst")
+        saved = damaged.read_bytes()
+        damaged.write_bytes(b"broken")
+        args = [
+            "backfill",
+            "--data",
+            str(tmp_path),
+            "--kind",
+            "signal",
+            "--reader",
+            "pocsag",
+            "--apply",
+        ]
+        for attempt in (1, 2):
+            assert main(args) == 1
+            assert (
+                db.execute(
+                    "select count(distinct recording) from messages where passed"
+                ).fetchone()[0]
+                == 1
+            )
+            assert db.execute("select path,attempts from backfill_failures").fetchall() == [
+                (paths[0], attempt)
+            ]
+            assert db.execute("select count(*) from replay_times").fetchone()[0] == 1
+        damaged.write_bytes(saved)
+        assert main(args) == 0
+        assert (
+            db.execute("select count(distinct recording) from messages where passed").fetchone()[0]
+            == 2
+        )
+        assert db.execute("select count(*) from backfill_failures").fetchone()[0] == 0
+        assert db.execute("select count(*) from replay_times").fetchone()[0] == 2
+
+
 def test_index_only_and_bounded_cache(tmp_path: Path) -> None:
     import json
 
@@ -733,6 +997,62 @@ def test_busy_plan_reads_stream_once(tmp_path: Path) -> None:
         assert actual == targets and source.call_count == 1
 
 
+def test_changed_original_is_not_accepted(tmp_path: Path) -> None:
+    import os
+
+    paths = []
+    files = []
+    for seed in (1, 2):
+        meta, reader = record(
+            tmp_path,
+            [Placement(generators()["pocsag"], ACTIVE, 24)],
+            seconds=4,
+            centre_hz=CENTRE,
+            rate_hz=200000,
+            name=f"case{seed}",
+            seed=seed,
+        )
+        reader.close()
+        data = tmp_path / meta.file
+        files.append(data)
+        paths.append(str(data.with_suffix(".sigmf-meta")))
+    assert (
+        main(
+            [
+                "harvest",
+                "--retain",
+                "--data",
+                str(tmp_path),
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                *paths,
+            ]
+        )
+        == 0
+    )
+    info = files[0].stat()
+    files[0].write_bytes(files[1].read_bytes())
+    os.utime(files[0], ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    args = [
+        "backfill",
+        "--data",
+        str(tmp_path),
+        "--kind",
+        "signal",
+        "--reader",
+        "pocsag",
+        "--apply",
+        "--read-from",
+        "original",
+    ]
+    assert main(args) == 1
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select distinct path from backfill_failures").fetchall() == [(paths[0],)]
+        assert db.execute(
+            "select distinct path from interval_work where decoder='pocsag'"
+        ).fetchall() == [(paths[1],)]
+
+
 def test_standalone_packet_modules() -> None:
     from types import ModuleType
     from unittest.mock import patch
@@ -764,6 +1084,30 @@ def test_digital_signalling_modes() -> None:
     )
     for mode in modes:
         assert parse([f"{ACTIVE}:15000:listen-{mode}"])[0].decoder == "listen-" + mode
+
+
+def test_backfill_cannot_reopen_protected_passband(tmp_path: Path) -> None:
+    meta, reader = record(tmp_path, [], seconds=0.6, centre_hz=CENTRE, rate_hz=200000)
+    reader.close()
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{CENTRE}:15000:observe",
+        str(path),
+    ]
+    assert main(args) == 0
+    later = ["backfill", "--data", str(tmp_path), "--kind", "signal", "--apply", "--reader"]
+    assert main([*later, "metadata-dab"]) == 0
+    assert main([*later, "listen-am"]) == 1
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute("select count(*) from metadata_only").fetchone()[0] == 1
+        assert db.execute("select count(*) from intervals").fetchone()[0] == 0
+        assert db.execute("select count(*) from calls").fetchone()[0] == 0
+    assert not (tmp_path / "audio").exists()
 
 
 def test_index_ends_at_original_sample(tmp_path: Path) -> None:
@@ -809,3 +1153,50 @@ def test_listen_reader_coverage() -> None:
         assert parse([f"{ACTIVE}:15000:{reader}"])[0].decoder == reader
     assert set(listen.MODES) <= AUDIO
     assert "broadcast-fm" not in AUDIO
+
+
+def test_old_build_cannot_select_replaced_capture(tmp_path: Path, capsys) -> None:
+    from unittest.mock import patch
+
+    from airsweeper.harvest import backfill, parse, store
+    from airsweeper.harvest.decode import scan
+
+    name = tmp_path / "scene.sigmf-meta"
+    plan = parse([f"{ACTIVE}:15000:observe"])
+    with store.connect(tmp_path, {}) as (db, ident):
+        for seed in (1, 2):
+            _, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=200000, seed=seed)
+            reader.close()
+            job = store.claim(db, name, plan, 0, False, True, tmp_path, True, False)
+            assert job
+            store.finish(db, ident, job, *scan(job, None))
+            if seed == 1:
+                db.execute(
+                    "update observations set fields=json_set(fields,'$.decoder_version','earlier')"
+                )
+                db.commit()
+        assert db.execute("select count(distinct recording) from observations").fetchone()[0] == 2
+    args = [
+        "backfill",
+        "--data",
+        str(tmp_path),
+        "--reader",
+        "pocsag",
+        "--kind",
+        "signal",
+        "--apply",
+    ]
+    with patch.object(backfill, "scan", wraps=scan) as decode:
+        assert main([*args, "--version", "earlier"]) == 1
+        decode.assert_not_called()
+    assert "original no longer available" in capsys.readouterr().out
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert not db.execute("select 1 from interval_work where decoder='pocsag'").fetchone()
+    # The current generation is still eligible when selected alongside the old one.
+    assert main(args) == 1
+    assert "1 outstanding cuts" in capsys.readouterr().out
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert (
+            db.execute("select count(*) from interval_work where decoder='pocsag'").fetchone()[0]
+            == 1
+        )
