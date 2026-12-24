@@ -72,6 +72,16 @@ def init(role: str) -> bool:
     from airsweeper import telemetry
     from airsweeper.taxonomy import load
 
+    if role in ("harvest", "backfill"):
+        from airsweeper.harvest.decode import EXTRA, registry
+
+        telemetry.init(
+            "radio-harvest",
+            "main" if role == "harvest" else role,
+            __file__,
+            decoders=set(registry()) | EXTRA,
+        )
+        return True
     types = load()
     readers = ()
     if role == "listen":

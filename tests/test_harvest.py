@@ -201,6 +201,33 @@ def test_saved_interval(tmp_path: Path) -> None:
         assert db.execute("select count(*) from observations").fetchone() == (len(actual),)
 
 
+def test_one_detector_result_counts_once(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper import telemetry
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+    from airsweeper.synth.telemetry import four_level
+
+    iq = four_level(np.random.default_rng(9), 0.2)
+    meta = write_scene(tmp_path, "one", iq, CENTRE, 48_000)
+    plan = parse([f"{CENTRE}:15000:telemetry"])
+    work = decode.Work(tmp_path / "one.sigmf-meta", meta, plan, 0, False, tmp_path, True)
+    with patch.object(telemetry, "start") as start:
+        rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    result = rows[plan[0], 0]
+    assert result.frames == 1
+    assert [(kind, item["passed"]) for kind, item in result.output] == [("messages", True)]
+    job = start.return_value
+    job.outcome.assert_called_once_with("telemetry", 1)
+    job.rows.assert_called_once_with(1)
+    stats = job.stage.call_args.kwargs
+    assert (stats["results"], stats["passed"]) == (1, 1)
+
+
 def test_mixed_readers(tmp_path: Path) -> None:
     import numpy as np
 
@@ -303,6 +330,8 @@ def test_packet_window(tmp_path: Path) -> None:
             start_job.assert_called_with(parent=None, kind="worker")
             task = start_job.return_value
             task.rows.assert_called_with(2)
+            task.outcome.assert_called_with("packet-pocsag", 2)
+            task.reader.assert_called_with("packet-pocsag")
             stats = task.stage.call_args.kwargs
             assert (stats["passed"], stats["failed"], stats["results"]) == (14, 2, 2)
             assert len(stats["build"]) == 64 and stats["version"] == plan[0].version
@@ -1908,7 +1937,10 @@ def test_call_matches_whole_and_restart(
     path = tmp_path / "continuous.sigmf-meta"
     plan = parse([f"{CENTRE}:8000:listen-{mode}"])
 
+    reads = []
+
     def reader(cut, hz, iq, mode, *, work, codec="mp3"):
+        reads.append((cut.first, cut.stop))
         first = max(cut.first, onset * rate)
         end = min(cut.stop, (onset + length) * rate)
         if first >= end:
@@ -1931,11 +1963,15 @@ def test_call_matches_whole_and_restart(
         )
 
     def run(name, step, interrupt):
+        from dataclasses import replace
+
+        reads.clear()
         dest = tmp_path / name
         with store.connect(dest, {}) as (db, ident), patch.object(Filter, "seconds", step):
             job = store.claim(db, path, plan, 0, False, False, dest, True, False)
             assert job
             if interrupt:
+                job = replace(job, checkpoint=True)
                 from airsweeper.harvest.calls import Calls
 
                 original = Calls.feed
@@ -1952,8 +1988,11 @@ def test_call_matches_whole_and_restart(
                 assert not list((dest / "audio").glob("*.mp3"))
                 job = store.claim(db, path, plan, 0, False, False, dest, True, False)
                 assert job
+                job = replace(job, checkpoint=True)
             result = decode.scan(job, None)
             assert not result[1]
+            assert len(reads) == len(set(reads))
+
             calls = [
                 (r["sample_offset"], r["seconds"])
                 for row in result[0].values()
@@ -1963,6 +2002,8 @@ def test_call_matches_whole_and_restart(
             store.finish(db, ident, job, *result)
             assert db.execute("select count(*) from calls").fetchone()[0] == 1
             assert store.claim(db, path, plan, 0, False, False, dest, True, False) is None
+            if interrupt:
+                assert not any((dest / ".unfinished").iterdir())
             (file,) = (dest / "audio").glob("*.mp3")
             return calls, call_codec(file)
 
@@ -2013,13 +2054,56 @@ def test_call_identity_gap_limit_and_late_privacy(tmp_path: Path, call_codec) ->
     assert all(v["file"].endswith(".mp3") for _, v in first)
     second = calls.feed([event(6), event(6, slot=2), event(7.2, 0.8)], 6 * rate, 8 * rate)
     assert len(second) == 3
-    calls.feed([event(8, encrypted=True, status="encrypted-skip", file="")], 8 * rate, 9 * rate)
+    # A second read covering the SAME onset now supplies an explicit encryption bit.
+    calls.feed(
+        [event(7.2, 1.8, encrypted=True, status="encrypted-skip", file="")],
+        8 * rate,
+        9 * rate,
+    )
     calls.finish()
     assert second[-1][1]["encrypted"] is True
     assert second[-1][1]["status"] == "encrypted-skip"
     assert not second[-1][1]["file"]
     assert second[-1][1]["seconds"] == 1.8
     assert len(list(audio.glob("*.mp3"))) == 5
+
+
+@pytest.mark.parametrize("clear", [False, None])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_adjacent_encryption_change_preserves_audio(tmp_path, call_codec, clear, reverse):
+    from airsweeper.harvest.calls import Calls
+
+    meta, reader = record(tmp_path, [], seconds=0.1, centre_hz=CENTRE, rate_hz=48000)
+    reader.close()
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    _silence(audio / "fragment.wav", 1)
+    calls = Calls(meta, tmp_path)
+    sequence = [True, clear] if reverse else [clear, True]
+    output = []
+    for i, encrypted in enumerate(sequence):
+        onset = i * meta.rate_hz
+        row = {
+            "sample_offset": onset,
+            "frequency_hz": CENTRE,
+            "mode": "dmr",
+            "slot": 1,
+            "encrypted": encrypted,
+            "seconds": 1,
+            "file": "" if encrypted else "fragment.wav",
+        }
+        output.extend(calls.feed([("calls", row)], onset, onset + meta.rate_hz))
+    calls.finish()
+    assert [(v["sample_offset"], v["seconds"], v["encrypted"]) for _, v in output] == [
+        (i * meta.rate_hz, 1, encrypted) for i, encrypted in enumerate(sequence)
+    ]
+    for _, row in output:
+        if row["encrypted"]:
+            assert row["status"] == "encrypted-skip"
+            assert not row["file"]
+        else:
+            assert (audio / row["file"]).is_file()
+    assert len(list(audio.glob("*.mp3"))) == 1
 
 
 @pytest.mark.parametrize("length", [6, 90])

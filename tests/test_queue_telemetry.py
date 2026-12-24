@@ -96,3 +96,57 @@ def test_harvest_drains_queue_when_no_file_reaches_a_worker(receiver, tmp_path):
     outside = f"{CENTRE + RATE}:15000:pocsag"
     assert not harvest.run(tmp_path, [tmp_path], [outside], 1, 0, False, False)
     assert _ages(receiver)[-1] == 0
+
+
+def test_progress_uses_parent_counts_and_worker_clocks(receiver):
+    from airsweeper.harvest.metrics import consume
+
+    def points(name):
+        return [
+            point
+            for metric in signals(receiver)[2]
+            if metric.name == "radio.job." + name
+            for point in metric.gauge.data_points
+        ]
+
+    telemetry.init("radio-harvest")
+    before = time.time()
+    consume(
+        {
+            "state": "paused",
+            "done": 3,
+            "open": 2,
+            "waiting": 4,
+            "last_error": "private-input",
+            "workers": [
+                {"slot": 1, "idle_seconds": 12},
+                {"slot": 64, "idle_seconds": 3},
+                {"slot": 65, "idle_seconds": 42},
+            ],
+        }
+    )
+    after = time.time()
+    deadline = time.monotonic() + 5
+    while not points("files.open") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert points("files.open")[-1].as_int == 2
+    assert points("files.done")[-1].as_int == 3
+    assert points("files.waiting")[-1].as_int == 6
+    assert points("paused")[-1].as_int == 1
+    progress = {
+        attr.value.int_value: point.as_double
+        for point in points("worker.last_progress")
+        for attr in point.attributes
+        if attr.key == "radio.slot"
+    }
+    assert set(progress) == {1, 64}
+    assert before - 12 <= progress[1] <= after - 12
+    assert before - 3 <= progress[64] <= after - 3
+    consume({"state": "complete", "done": 9, "open": 0, "waiting": 0, "workers": []})
+    telemetry.shutdown()
+    assert points("paused")[-1].as_int == 0
+    assert points("files.done")[-1].as_int == 9
+    assert points("files.open")[-1].as_int == points("files.waiting")[-1].as_int == 0
+    assert _ages(receiver)[-1] == 0
+    assert [p.as_double for p in points("worker.last_progress")[-2:]] == [0, 0]
+    assert all(b"private-input" not in body for _, body in receiver)

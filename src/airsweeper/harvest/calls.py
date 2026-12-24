@@ -110,7 +110,12 @@ class Calls:
                 continue
             self.present = True
             if key in self.open:
-                if self.open[key].end < start:
+                previous = self.open[key]
+                changed = bool(item.get("encrypted")) != bool(previous.row.get("encrypted"))
+                # A late positive covering the *same* onset applies to that
+                # transmission. A new call can follow with no silence at all.
+                confirmed = item.get("encrypted") and onset <= previous.first
+                if previous.end < start or (changed and not confirmed):
                     self._close(key)
                 else:
                     start = max(start, self.open[key].end)

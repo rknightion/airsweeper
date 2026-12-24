@@ -7,7 +7,6 @@ import inspect
 import json
 import multiprocessing as mp
 import os
-import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -25,7 +24,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, events, slices
+from . import amateur, amateur_policy, checkpoint, events, progress, slices
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -213,6 +212,7 @@ class Work:
     protected: tuple[tuple[int, int, int, int], ...] = ()
     # Construct inside the worker. A saved window has no full-band source.
     observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
+    checkpoint: bool = False
 
 
 @dataclass
@@ -268,7 +268,20 @@ type Errors = dict[Request, str]
 type Results = dict[tuple[Request, int], Result]
 
 
-def init_worker() -> None:
+_clock = None
+
+
+def completed(*, window: bool = True) -> None:
+    """Report a finished window or input block. A running thread alone is insufficient."""
+    if _clock is not None:
+        _clock[0] = progress.now()
+        if window:
+            _clock[1] += 1
+
+
+def init_worker(clock=None) -> None:
+    global _clock
+    _clock = clock
     role = mp.current_process().name.rsplit("-", 1)[-1]
     telemetry.init(
         "radio-harvest",
@@ -284,10 +297,16 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
     return int.from_bytes(hashlib.sha256(key).digest()[:8]) * 100 < work.audit * 2**64
 
 
-def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
+def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
         minimum = {r.tuning: 2_000_000 for r in work.requests if r.decoder == "packet-dme"}
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
+
+            def observed(block):
+                assert observe is not None
+                observe(block)
+                completed(window=False)
+
             yield from windows(
                 work.path,
                 work.meta,
@@ -295,16 +314,19 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
                 on_bytes,
                 minimum=minimum,
                 on_disk=on_disk,
-                on_iq=observe,
+                on_iq=observed if observe is not None else None,
+                job=job,
             )
         return
     for saved in work.saved:
         tune = Tuning(saved["hz"], saved["width"])
         if tune in tunings:
+            with job.input_read() if job is not None else nullcontext():
+                restored = events.restore(work.folder, saved)
             yield (
                 int(saved["start"] // 60),
                 tune,
-                events.restore(work.folder, saved),
+                restored,
                 round(saved["stop"] * work.meta.rate_hz),
             )
 
@@ -312,8 +334,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
-    with tempfile.TemporaryDirectory(dir=work.folder) as temporary:
-        staging = Path(temporary)
+    with checkpoint.staging(work) as staging:
         rows, errors, elapsed, digest = _scan(work, parent, staging)
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
@@ -436,6 +457,7 @@ def _scan(
         by_tune: dict[Tuning, list[Request]] = {}
         for request in work.requests:
             if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
+                job.outcome(request.decoder, 0, failed=True)
                 errors[request] = "MissingTool"
                 continue
             by_tune.setdefault(request.tuning, []).append(request)
@@ -470,8 +492,13 @@ def _scan(
                 calls.add(req.tuning)
             if ctx.ahead:
                 future[req.tuning] = max(future.get(req.tuning, 0.0), ctx.ahead)
+        job.phase("process")
         frames = source(
-            work, set(by_tune), digest.update if digest else None, disk.update if disk else None
+            work,
+            set(by_tune),
+            digest.update if digest else None,
+            disk.update if disk else None,
+            job,
         )
         joins = {
             r: assembly.Calls(meta, staging)
@@ -560,105 +587,108 @@ def _scan(
                 try:
                     out = []
                     best = None
-                    if name in PACKETS:
-                        out, counts = events.packets(
-                            meta,
-                            channel,
-                            name,
-                            work.retain,
-                            history=histories.get(request),
-                            extra=extra,
-                        )
-                        if counts is not None:
-                            row.checked_words += counts[0]
-                            row.failures = (row.failures or 0) + counts[1]
-                    elif name.startswith("listen-"):
-                        mode = name[7:]
-                        if mode in amateur.AMATEUR:
-                            if saved and saved.get("warm_up"):
-                                continue
-                            selected = channel
-                            own = first
-                            if request in widened:
-                                starts, selected = widened[request]
+                    with job.reader(name):
+                        if name in PACKETS:
+                            out, counts = events.packets(
+                                meta,
+                                channel,
+                                name,
+                                work.retain,
+                                history=histories.get(request),
+                                extra=extra,
+                            )
+                            if counts is not None:
+                                row.checked_words += counts[0]
+                                row.failures = (row.failures or 0) + counts[1]
+                        elif name.startswith("listen-"):
+                            mode = name[7:]
+                            if mode in amateur.AMATEUR:
+                                if saved and saved.get("warm_up"):
+                                    continue
+                                selected = channel
+                                own = first
+                                if request in widened:
+                                    starts, selected = widened[request]
+                                    own = round(starts * meta.rate_hz)
+                                elif mode in amateur.FUTURE:
+                                    selected = amateur.slots(
+                                        extra, meta.start, mode, stop / meta.rate_hz
+                                    )
+                                if selected is None:
+                                    rejected = "incomplete-slot"
+                                else:
+                                    out, rejected = amateur_policy.screen(
+                                        mode,
+                                        tune.centre,
+                                        request.reason,
+                                        selected,
+                                        lambda part, mode=mode: events.voice(
+                                            meta, part, mode, staging, work.path
+                                        ),
+                                    )
+                                    out = [
+                                        event
+                                        for event in out
+                                        if own <= event[1]["sample_offset"] < stop
+                                    ]
+                                if rejected:
+                                    row.rejections[rejected] += 1
+                                    if row.visits == sum(row.rejections.values()):
+                                        row.state = "rejected"
+                                    row.attempts.append((first, stop, None, "rejected"))
+                                    timings[name] += time.monotonic() - before
+                                    continue
+                                if row.state == "rejected":
+                                    row.state = "empty"
+                            elif mode in amateur.CALLS:
+                                if saved and request in joins:
+                                    joins[request].owned = not saved.get("warm_up")
+                                if (
+                                    saved
+                                    and saved.get("warm_up")
+                                    and (
+                                        request not in joins
+                                        or (not joins[request].open and minute not in targets)
+                                    )
+                                ):
+                                    continue
+                                starts, aligned = widened[request]
                                 own = round(starts * meta.rate_hz)
-                            elif mode in amateur.FUTURE:
-                                selected = amateur.slots(
-                                    extra, meta.start, mode, stop / meta.rate_hz
-                                )
-                            if selected is None:
-                                rejected = "incomplete-slot"
+                                if aligned is not None:
+                                    out = events.call_window(
+                                        joins[request],
+                                        meta,
+                                        channel,
+                                        aligned,
+                                        mode,
+                                        staging,
+                                        work.path,
+                                        own,
+                                        stop,
+                                    )
                             else:
-                                out, rejected = amateur_policy.screen(
-                                    mode,
-                                    tune.centre,
-                                    request.reason,
-                                    selected,
-                                    lambda part, mode=mode: events.voice(
-                                        meta, part, mode, staging, work.path
-                                    ),
+                                out = list(events.voice(meta, channel, mode, staging, work.path))
+                        elif name != "observe" and name not in DECLARED:
+                            detector = readers[name]
+                            for item in detector.examine(channel, context):
+                                keep = detector.types if work.retain else ()
+                                evidence = check(
+                                    item, detector.types, detector.facts, keep, taxonomy
                                 )
-                                out = [
-                                    event
-                                    for event in out
-                                    if own <= event[1]["sample_offset"] < stop
-                                ]
-                            if rejected:
-                                row.rejections[rejected] += 1
-                                if row.visits == sum(row.rejections.values()):
-                                    row.state = "rejected"
-                                row.attempts.append((first, stop, None, "rejected"))
-                                timings[name] += time.monotonic() - before
-                                continue
-                            if row.state == "rejected":
-                                row.state = "empty"
-                        elif mode in amateur.CALLS:
-                            if saved and request in joins:
-                                joins[request].owned = not saved.get("warm_up")
-                            if (
-                                saved
-                                and saved.get("warm_up")
-                                and (
-                                    request not in joins
-                                    or (not joins[request].open and minute not in targets)
-                                )
-                            ):
-                                continue
-                            starts, aligned = widened[request]
-                            own = round(starts * meta.rate_hz)
-                            if aligned is not None:
-                                out = events.call_window(
-                                    joins[request],
-                                    meta,
-                                    channel,
-                                    aligned,
-                                    mode,
-                                    staging,
-                                    work.path,
-                                    own,
-                                    stop,
-                                )
-                        else:
-                            out = list(events.voice(meta, channel, mode, staging, work.path))
-                    elif name != "observe" and name not in DECLARED:
-                        detector = readers[name]
-                        for item in detector.examine(channel, context):
-                            keep = detector.types if work.retain else ()
-                            evidence = check(item, detector.types, detector.facts, keep, taxonomy)
-                            row.add(evidence)
-                            if best is None or evidence.certainty > best.certainty:
-                                best = evidence
-                            if evidence.type in events.METADATA:
-                                metadata_only = True
-                                row.restrictions.append((0, 2**63 - 1))
-                                protected.add((tune.centre, tune.width))
-                                out.append(events.metadata(meta, channel, name, evidence))
-                            elif not restricted and not (
-                                item.facts.get("encrypted") or item.facts.get("protected")
-                            ):
-                                out.extend(
-                                    events.messages(meta, channel, name, evidence, work.retain)
-                                )
+                                row.add(evidence)
+                                if best is None or evidence.certainty > best.certainty:
+                                    best = evidence
+                                if evidence.type in events.METADATA:
+                                    metadata_only = True
+                                    row.restrictions.append((0, 2**63 - 1))
+                                    protected.add((tune.centre, tune.width))
+                                    out.append(events.metadata(meta, channel, name, evidence))
+                                elif not restricted and not (
+                                    item.facts.get("encrypted") or item.facts.get("protected")
+                                ):
+                                    out.extend(
+                                        events.messages(meta, channel, name, evidence, work.retain)
+                                    )
                     # A stateful reader may require earlier input to verify a
                     # selected event. Never publish or checkpoint this prefix.
                     if saved and saved.get("warm_up"):
@@ -671,6 +701,7 @@ def _scan(
                         else len(out)
                     )
                     present = bool(found) or (request in joins and joins[request].present)
+                    job.outcome(name, found or int(present or best is not None))
                     if present and name in EXTRA:
                         row.state = "found"
                         row.protocol = (
@@ -736,11 +767,13 @@ def _scan(
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
                     errors[request] = type(exc).__name__
                 timings[request.decoder] += time.monotonic() - before
+            completed()
             started = time.monotonic()
         for req, collector in joins.items():
             if req not in errors:
                 try:
-                    collector.finish()
+                    with job.reader(req.decoder):
+                        collector.finish()
                 except Exception as exc:  # noqa: BLE001 - same request boundary as feed
                     errors[req] = type(exc).__name__
         if not rows:
@@ -766,8 +799,19 @@ def _scan(
                 good[name] += row.checked_words or sum(
                     1 for _, r in row.output if r.get("passed") and r.get("check")
                 )
-            returned[name] += len(row.output) if work.retain else 1
-        job.stage("transform", transform)
+            # Fallback observations keep an empty channel available for replay.
+            # They are stored rows, but are not a successful reader result.
+            returned[name] += (
+                sum(
+                    item.get("mode") != "unknown"
+                    and (name != "packet-pocsag" or bool(item.get("passed")))
+                    for _, item in row.output
+                )
+                if work.retain
+                else row.frames
+            )
+        job.stage("load", job.input_seconds)
+        job.stage("transform", max(0.0, transform - float(job.input_seconds)))
         versions = {r.decoder: r.version for r in work.requests}
         for name, seconds in timings.items():
             detail = {}
@@ -780,7 +824,7 @@ def _scan(
             job.stage(
                 "decode", seconds, decoder=name, passed=good[name], failed=bad[name], **detail
             )
-        job.rows(sum(returned.values()))
+        job.rows(sum(len(row.output) for row in rows.values()) if work.retain else len(rows))
         job.finish(seconds=elapsed, error=next(iter(errors.values()), None))
         return rows, errors, elapsed, digest.hexdigest() if digest else checksum
     except Exception as exc:  # noqa: BLE001 - child exceptions can contain message text

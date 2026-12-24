@@ -6,16 +6,17 @@ import multiprocessing as mp
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent import futures
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
-from airsweeper import telemetry
+from airsweeper import diagnostics, telemetry
 from airsweeper.sigmf import RecordingError
 
-from . import amateur, amateur_policy, store
+from . import amateur, amateur_policy, progress, store
 from .decode import EXTRA, Request, Work, init_worker, reader_version, registry, scan
 from .stream import Tuning
 
@@ -54,6 +55,7 @@ class Incomplete(Exception):
 
 
 WORKER_TIMEOUT = 3600
+IDLE_TIMEOUT = 1500
 EXIT_TIMEOUT = 15
 
 
@@ -64,7 +66,10 @@ class _WorkerTimeout(TimeoutError):
 class _Workers(mp.context.SpawnContext):
     """Keep handles to just this pool, including during executor shutdown."""
 
-    def __init__(self):
+    def __init__(self, slot):
+        # One producer, one reader. Never wait on a lock held by a dead child.
+        self.slot = slot
+        self.progress = self.RawArray("d", 2)
         self.children = []
         self.results = None
 
@@ -91,11 +96,15 @@ class _Workers(mp.context.SpawnContext):
 
 
 @contextmanager
-def _pool(jobs: int):
-    workers = _Workers()
-    executor = futures.ProcessPoolExecutor(jobs, mp_context=workers, initializer=init_worker)
+def _pool(slot):
+    workers = _Workers(slot)
+    # Separate result pipes let us stop one stalled reader while other
+    # recordings finish. Reuse the same processes for subsequent inputs.
+    executor = futures.ProcessPoolExecutor(
+        1, mp_context=workers, initializer=init_worker, initargs=(workers.progress,)
+    )
     try:
-        yield executor
+        yield executor, workers
     except BaseException:
         workers.stop()
         raise
@@ -132,6 +141,9 @@ def run(
     cache_types: tuple[str, ...] = (),
     cache_limit: int = 0,
     worker_timeout: int | None = None,
+    checkpoint: bool = False,
+    plans: Mapping[Path, Sequence[str]] | None = None,
+    processor=None,
 ) -> bool:
     """Process captures in input order. A later run reclaims incomplete channel attempts."""
     if not 1 <= jobs <= 64 or not 0 <= audit <= 100:
@@ -141,7 +153,13 @@ def run(
     limit = WORKER_TIMEOUT if worker_timeout is None else worker_timeout
     if not 1 <= limit <= threading.TIMEOUT_MAX:
         raise ValueError("expected a positive worker timeout in seconds")
-    requests = parse(channels)
+    selections = {p.absolute(): parse(spec) for p, spec in (plans or {}).items()}
+    if selections:
+        if channels or any(not group for group in selections.values()):
+            raise ValueError("expected one non-empty plan per recording")
+        requests = tuple({req for group in selections.values() for req in group})
+    else:
+        requests = parse(channels)
     if not retain and (
         from_cache
         or any(r.decoder == "observe" or r.decoder.startswith("listen-") for r in requests)
@@ -157,38 +175,83 @@ def run(
             files[path.absolute()] = None
     if not files:
         raise ValueError("no recording metadata")
+    if selections and set(selections) != set(files):
+        raise ValueError("each recording needs its own plan")
     telemetry.init(
         "radio-harvest", instance="main", source=__file__, decoders=set(registry()) | EXTRA
     )
     try:
-        telemetry.update(files_waiting=len(files))
         with (
             store.connect(
                 folder,
                 {"gated": gated, "audit": audit, "retain": retain, "from_cache": from_cache},
                 {r.decoder for r in requests},
             ) as (db, run_id),
-            _pool(jobs) as pool,
+            ExitStack() as stack,
         ):
-            pending: dict[futures.Future, tuple[Work, telemetry.Job, float]] = {}
+            pending: dict[
+                futures.Future,
+                tuple[Work, telemetry.Job, float, futures.ProcessPoolExecutor, _Workers],
+            ] = {}
+            available = []
+            expired = None
             done = errors = skipped = 0
 
-            def collect() -> None:
-                nonlocal done, errors
-                # Finishing other recordings must not extend a stuck worker's deadline.
-                deadline = min(end for _, _, end in pending.values())
-                ready, _ = futures.wait(
-                    pending,
-                    timeout=max(0, deadline - time.monotonic()),
-                    return_when=futures.FIRST_COMPLETED,
+            started = progress.now()
+            last_error = None
+
+            def publish(state="running"):
+                progress.publish(
+                    folder,
+                    len(files),
+                    done + skipped,
+                    len(files) - done - errors - skipped - len(pending),
+                    [(w.slot, w.progress) for *_, w in pending.values()],
+                    started,
+                    last_error,
+                    state,
+                    unchanged=skipped,
                 )
-                now = time.monotonic()
-                if not ready or any(
-                    end <= now and not future.done() for future, (_, _, end) in pending.items()
-                ):
-                    raise _WorkerTimeout(f"harvest worker timed out after {limit} seconds")
+
+            publish()
+
+            def collect() -> None:
+                nonlocal done, errors, expired, last_error
+                while True:
+                    deadline = min(
+                        min(end, workers.progress[0] + IDLE_TIMEOUT)
+                        for _, _, end, _, workers in pending.values()
+                    )
+                    ready, _ = futures.wait(
+                        pending,
+                        timeout=min(5, max(0, deadline - progress.now())),
+                        return_when=futures.FIRST_COMPLETED,
+                    )
+                    now = progress.now()
+                    for future, (_, job, end, _, workers) in list(pending.items()):
+                        if future.done():
+                            continue
+                        if end <= now:
+                            expired = _WorkerTimeout(
+                                f"harvest worker timed out after {limit} seconds"
+                            )
+                        elif workers.progress[0] + IDLE_TIMEOUT <= now:
+                            expired = _WorkerTimeout(
+                                f"harvest worker timed out after {IDLE_TIMEOUT} seconds without progress"
+                            )
+                        else:
+                            continue
+                        last_error = type(expired).__name__
+                        workers.stop()
+                        pending.pop(future)
+                        job.finish(error=expired)
+                        errors += 1
+                    publish()
+                    if ready or len(pending) < jobs:
+                        break
                 for future in ready:
-                    work, job, _ = pending.pop(future)
+                    work, job, _, executor, workers = pending.pop(future)
+                    available.append((executor, workers))
                     try:
                         rows, failures, duration, checksum = future.result()
                         job.phase("write")
@@ -201,10 +264,11 @@ def run(
                     error = next(iter(failures.values()), None)
                     job.finish(error=error, reported=bool(error), seconds=duration)
                     if error:
+                        last_error = error
                         errors += 1
                     else:
                         done += 1
-                    telemetry.update(files_waiting=len(files) - done - errors - skipped)
+                    publish()
 
             try:
                 for path in files:
@@ -214,7 +278,7 @@ def run(
                         work = store.claim(
                             db,
                             path,
-                            requests,
+                            selections.get(path, requests),
                             audit,
                             gated,
                             repeat,
@@ -225,28 +289,45 @@ def run(
                             cache_limit,
                         )
                     except (OSError, RecordingError, ValueError) as exc:
+                        last_error = type(exc).__name__
                         telemetry.start().finish(error=exc)
                         errors += 1
-                        telemetry.update(files_waiting=len(files) - done - errors - skipped)
+                        publish()
                         continue
                     if not work:
                         skipped += 1
-                        telemetry.update(files_waiting=len(files) - done - errors - skipped)
+                        publish()
                         continue
+                    work = replace(work, checkpoint=checkpoint)
                     job = telemetry.start()
                     job.phase("queue")
-                    pending[pool.submit(scan, work, job.token)] = (
+                    slots = {w.slot for *_, w in pending.values()}
+                    slot = next(i for i in range(1, jobs + 1) if i not in slots)
+                    executor, workers = (
+                        available.pop() if available else stack.enter_context(_pool(slot))
+                    )
+                    start = progress.now()
+                    workers.progress[:] = [start, 0]
+                    pending[executor.submit(processor or scan, work, job.token)] = (
                         work,
                         job,
-                        time.monotonic() + limit,
+                        start + limit,
+                        executor,
+                        workers,
                     )
+                    publish()
                 while pending:
                     collect()
-            except BaseException:
-                for _, pending_job, _ in pending.values():
+            except BaseException as exc:
+                last_error = type(exc).__name__
+                publish("failed")
+                for _, pending_job, *_ in pending.values():
                     pending_job.log("skip", reason="Interrupted")
                     pending_job.finish()
                 raise
+            publish("failed" if errors else "complete")
+            if expired is not None:
+                raise expired
             summary = f"{done} completed, {errors} failed, {skipped} unchanged or outside coverage"
             if errors:
                 print(summary)
@@ -262,4 +343,5 @@ def run(
     except Incomplete:
         return False
     finally:
-        telemetry.shutdown()
+        if diagnostics.current() is None:
+            telemetry.shutdown()

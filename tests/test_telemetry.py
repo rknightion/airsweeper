@@ -622,3 +622,27 @@ def test_conversation_counts_only(tmp_path, receiver):
         sum(p.as_int for m in metrics if m.name == "radio.job.results" for p in m.sum.data_points)
         == 1
     )
+
+
+def test_harvest_read_wait_resets(receiver):
+    import time
+
+    ot.init("radio-harvest")
+    job = ot.start(kind="worker")
+    with job.input_read():
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            if any(b"radio.job.input.wait" in body for _, body in receiver):
+                break
+            time.sleep(0.02)
+    job.finish()
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    waits = [
+        p.as_double
+        for m in metrics
+        if m.name == "radio.job.input.wait"
+        for p in m.gauge.data_points
+    ]
+    assert 0 < max(waits) <= job.input_seconds
+    assert waits[-1] == 0
