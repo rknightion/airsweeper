@@ -357,9 +357,10 @@ class Beacon406:
                 if not 0.4 < (stop - start) / rate < 0.58:
                     continue
                 # a few samples more, so that the last bit is whole
-                found = self._burst(iq[start : stop + round(0.006 * rate)], rate)
-                if found is None:
+                result = self.burst(iq[start : stop + round(0.006 * rate)], rate)
+                if result is None:
                     continue
+                found = result[:3]
                 count += 1
                 if best is None or found[0] > best[0]:
                     best = found
@@ -378,8 +379,10 @@ class Beacon406:
             },
         )
 
-    def _burst(self, iq: NDArray[np.complex64], rate: float) -> tuple[Certainty, bool, bool] | None:
-        """What a burst proves, whether the message is long, and whether it is a self-test."""
+    def burst(
+        self, iq: NDArray[np.complex64], rate: float
+    ) -> tuple[Certainty, bool, bool, NDArray[np.uint8], float] | None:
+        """Return certainty, length flag, test flag, private bits and carrier offset."""
         lead = iq[round(0.01 * rate) : round((self.CARRIER_S - 0.01) * rate)]
         size = 8 * lead.size
         line = np.abs(fft.fft(lead * np.hanning(lead.size), size)) ** 2
@@ -425,7 +428,13 @@ class Beacon406:
         good = _remainder(bits[24:106], BCH_FIRST) == 0
         if long:
             good = good and bits.size >= 144 and _remainder(bits[106:144], BCH_SECOND) == 0
-        return Certainty.DECODED if good else Certainty.MEASURED, long, wrong[1] < wrong[0]
+        return (
+            Certainty.DECODED if good else Certainty.MEASURED,
+            long,
+            wrong[1] < wrong[0],
+            bits[: 144 if long else 112],
+            float(hz),
+        )
 
 
 DETECTORS = (Lrpt(), InmarsatC(), Iridium(), Beacon406())

@@ -14,6 +14,7 @@ Recording and analysis are separate. A recorder steps the radio across the spect
 
 - New here: [getting started](getting-started.md).
 - [Which radios work](radios.md), and [every setting](configuration.md).
+- [The web page](web-page.md), in pictures.
 - [Running it day to day](operations.md): disk space, analysing again, taking samples out.
 - [Watch a command](telemetry.md) with optional traces, metrics and logs.
 - [What it can recognise](detectors.md), and [how well](benchmark.md).
