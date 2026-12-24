@@ -18,6 +18,9 @@ Radios = "radios.md"
 Settings = "configuration.md"
 
 [[site.nav]]
+"The web page" = "web-page.md"
+
+[[site.nav]]
 "Day to day" = "operations.md"
 
 [[site.nav]]
