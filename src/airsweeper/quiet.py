@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 
+from airsweeper import diagnostics
 from airsweeper.candidates import burst_limit_db
 from airsweeper.catalogue import Catalogue
 from airsweeper.storage import Folder, survey_path
@@ -159,8 +160,15 @@ def slices(
         average, ids = None, []
         for row in members:
             try:
-                made = Survey.load(survey_path(folder.root, row["name"]))
+                with (
+                    diagnostics.operation(row["name"] + ".sigmf-meta", diagnostics.token()) as op,
+                    diagnostics.phase("load"),
+                ):
+                    made = Survey.load(survey_path(folder.root, row["name"]))
+                    if op:
+                        op.seconds = made.seconds
             except OSError, ValueError, KeyError:
+                diagnostics.log("skip", "DamagedInput")
                 continue
             if average is None:
                 average = Average(made)

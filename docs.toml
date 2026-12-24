@@ -21,6 +21,9 @@ Settings = "configuration.md"
 "Day to day" = "operations.md"
 
 [[site.nav]]
+Telemetry = "telemetry.md"
+
+[[site.nav]]
 "What it recognises" = "detectors.md"
 
 [[site.nav]]

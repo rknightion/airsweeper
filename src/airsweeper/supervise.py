@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+
+from airsweeper import diagnostics
 
 LONGEST_WAIT_S = 60.0
 
@@ -53,11 +56,16 @@ class Supervisor:
         if part.process is None:
             if now >= part.again:
                 part.began = now
-                part.process = subprocess.Popen(part.argv, stdin=subprocess.DEVNULL)
+                part.process = subprocess.Popen(
+                    part.argv,
+                    stdin=subprocess.DEVNULL,
+                    env=os.environ | diagnostics.child_env(diagnostics.token()),
+                )
             return
         code = part.process.poll()
         if code is None:
             return
+        diagnostics.log("child", code=code)
         part.process = None
         if code == 0:
             part.finished = True
@@ -67,6 +75,7 @@ class Supervisor:
             print(f"{part.name}: stopped, its settings are wrong", flush=True)
             part.finished = True
             return
+        diagnostics.log("retry", "ExitCode", code=code)
         part.failures = 1 if now - part.began > 300 else part.failures + 1
         wait = min(LONGEST_WAIT_S, 2.0**part.failures)
         part.again = now + wait
