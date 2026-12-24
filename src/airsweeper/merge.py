@@ -99,6 +99,10 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
         width = row["high_hz"] - row["low_hz"]
         best = None
         for group in reversed(narrow[-60:]):
+            # One or two lines cannot be matched by comb spacing. Keep
+            # their aggregate separate from a radio on the same channel.
+            if bool(row["teeth"]) != bool(group.observations[0]["teeth"]):
+                continue
             if same(row["centre_hz"], width, group.centre, group.width):
                 away = abs(group.centre - row["centre_hz"])
                 if best is None or away < best[0]:

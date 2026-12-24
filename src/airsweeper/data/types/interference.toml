@@ -30,3 +30,21 @@ kind = "interference"
 told_by = "shape"
 parent = "comb-steady"
 description = "A cable or port radiating the idle pattern of a 100 Mbit/s Ethernet link. The detector checks the relative strengths of the lines across a wide slice."
+
+[display-timing]
+label = "Display timing"
+kind = "interference"
+told_by = "shape"
+description = "The envelope repeats at both a video line rate and a frame rate. The two rates fit a display timing, without identifying a particular screen."
+
+[mains-pulses]
+label = "Mains-rate pulses"
+kind = "interference"
+told_by = "timing"
+description = "Short pulses repeat at 50 or 60 Hz. The receiver checks their timing and harmonics to distinguish them from smooth hum."
+
+[drifting-harmonics]
+label = "Drifting harmonics"
+kind = "interference"
+told_by = "chirp"
+description = "Short simultaneous sweeps at multiples of one oscillator frequency. The receiver compares their timing, direction and fractional drift."

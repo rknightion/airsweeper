@@ -1,0 +1,25 @@
+# Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
+
+[pn9-2400]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[telemetry-4fsk]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[wize-ld1200]
+experimental = false
+weak = false
+floor = 0.65
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

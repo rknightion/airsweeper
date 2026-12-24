@@ -51,6 +51,17 @@ characters. For EN 13757 format A at 2400 baud, the first block must pass its ch
 `good_blocks` with `blocks` to see whether the rest of the first reported frame also passed.
 These four formats have been tested with synthetic recordings only.
 
+For Wize LD1200, the receiver checks the parity blocks and CRC before it reports the frame length.
+For four-level telemetry it checks the HDLC frame. Neither result includes readings or identities.
+A long PN9 test sequence has no checksum, so its evidence shows how many bits differed from the
+expected pattern. These three detectors have been tested with synthetic recordings only.
+
 To look for interference from an idle 100BASE-TX Ethernet link, use a sample rate of at least 4 MS/s
 with at least 3 MHz of usable spectrum. The relative strengths of the lines must fit the idle pattern.
 Other rows of regularly spaced lines remain ordinary combs.
+
+Display timing needs both a frame rate and a matching line rate in the envelope. A 60 Hz peak alone
+cannot identify a display. Mains-rate pulses must repeat sharply, and drifting harmonics must sweep
+together. These patterns describe interference without identifying the appliance. A radio signal
+with its own measured or decoded evidence keeps a separate row. All three patterns have been tested
+with synthetic recordings only.
