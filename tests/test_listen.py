@@ -501,3 +501,11 @@ def test_sustained_call(mode):
 def test_noise_has_no_calls():
     iq = mix([], HZ, RATE, 8, np.random.default_rng(33), noise_rms=0.4)
     assert not list(transmissions(iq, "auto"))
+
+
+@pytest.mark.parametrize("second", ["dmr", "p25-1"])
+def test_dpmr_last_sync_has_no_room_for_its_channel_code(second):
+    # The last sync falls 26 ms before the change. The channel code 80 ms
+    # later would be read from an unrelated waveform.
+    iq = np.concatenate([_continuous("dpmr", 1, 5), _continuous(second, 4, 11)])
+    assert [c.mode for c in transmissions(iq, "auto")] == ["dpmr", second]
