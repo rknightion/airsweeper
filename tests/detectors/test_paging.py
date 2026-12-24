@@ -98,3 +98,43 @@ def test_nothing_on_noise() -> None:
         for detector in module.DETECTORS:
             channel = Channel(candidate, rate, iq, whole, 2.0)
             assert not list(detector.examine(channel, Context(0, 2_400_000, 20.0)))
+
+
+@pytest.mark.parametrize("pager", ["pocsag", "flex"])
+@pytest.mark.parametrize("duration", [0.020, 0.025])
+def test_a_train_of_short_hops_cannot_take_a_pager_name(pager: str, duration: float) -> None:
+    from airsweeper.model import Measurements
+    from airsweeper.naming import from_findings
+    from airsweeper.packs import Band, BandPlan
+    from airsweeper.taxonomy import load
+
+    plan = BandPlan("test", (Band(100_000_000, 101_000_000, "test", (pager,), 12500),))
+    spans = tuple(Span(i / 10, i / 10 + duration) for i in range(20))
+    burst = Candidate(0, 100_494_000, 100_506_000, 100_500_000, 20, -30, 0.25, spans)
+    shape = Measurements(
+        12000, duration, 0.1, 0.1, 0, 4500, 2, None, 0, frozenset({"constant_envelope"})
+    )
+    result = from_findings(burst, shape, (), plan, load())
+    assert result.type is None and result.hint is None
+    long = replace(burst, spans=(Span(0, 1),))
+    assert from_findings(long, replace(shape, burst_s=1), (), plan, load()).type == pager
+
+
+@pytest.mark.parametrize(("name", "other"), [("flex", "pocsag"), ("pocsag", "flex")])
+def test_checked_words_with_tuning_error(name: str, other: str) -> None:
+    from airsweeper.synth.scene import mix
+
+    detector = next(d for d in module.DETECTORS if d.name == name)
+    spans = (Span(0, 4),)
+    candidate = Candidate(0, -7500, 7500, 0, 20, -30, 1, spans)
+    for kind in (name, other):
+        placed = [Placement(generators()[kind], -850, 20)]
+        iq = mix(placed, 0, 48_000, 4, np.random.default_rng(42))
+        channel = Channel(candidate, 48_000, iq, spans, 0.0001)
+        hits = list(detector.examine(channel, Context(0, 48_000, 4)))
+        if kind == other:
+            assert not hits
+        else:
+            (hit,) = hits
+            assert hit.type == name and hit.certainty == Certainty.DECODED
+            assert int(hit.facts["checked_words"]) >= 4

@@ -184,3 +184,35 @@ def test_generators_match_published_words() -> None:
     # TS 102 361-1 table B.18 and TIA-102.BAAA-A table 5-6, first rows
     assert fourfsk.reed_solomon([1] + [0] * 8, 3, 8, 0x11D)[9:] == [0x1C, 0xBC, 0xFD]
     assert fourfsk.reed_solomon([1] + [0] * 15, 8, 6, 0x43)[16:18] == [0o51, 0o45]
+
+
+@pytest.mark.parametrize("errors", [0, 2])
+def test_isolated_dmr_beacon_needs_exact_sync(errors: int) -> None:
+    from functools import partial
+
+    beacon = variant("dmr", partial(fourfsk.dmr_beacon, errors=errors))
+    placed = [Placement(beacon, CENTRE + 101_375, 24, drift_hz=400)]
+    seen = analyse(placed, CENTRE, 0.4, detectors=ONLY)
+    assert seen and not any(f.error for o in seen for f in o.findings)
+    hits = [f.evidence for o in seen for f in o.findings if f.evidence]
+    if errors:
+        assert not hits
+    else:
+        (hit,) = hits
+        assert (hit.type, hit.certainty) == ("dmr", Certainty.MEASURED)
+        assert hit.facts["role"] == "base" and hit.facts["syncs"] == 1
+        assert "carries" not in hit.facts
+
+
+def test_no_dmr_sync_on_noise() -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.fourfsk import DigitalVoice
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.scene import mix
+
+    spans = (Span(0, 2),)
+    candidate = Candidate(0, -5000, 5000, 0, 6, -30, 1, spans)
+    iq = mix([], 0, 48_000, 2, np.random.default_rng(42))
+    channel = Channel(candidate, 48_000, iq, spans, 0.0001)
+    assert not list(DigitalVoice().examine(channel, Context(0, 48_000, 2)))

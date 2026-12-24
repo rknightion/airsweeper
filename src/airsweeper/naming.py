@@ -75,6 +75,8 @@ def bandplan_evidence(
         expected = taxonomy[type_id]
         if expected.widths_hz is None or expected.general:  # too vague for a band plan to say
             continue
+        if candidate.longest_s < expected.preamble_s:
+            continue
         low, high = expected.widths_hz
         if not low <= width <= high:
             continue

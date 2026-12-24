@@ -149,12 +149,13 @@ def _spaced(hits: list[_Hit], gaps: tuple[float, ...], slack: float) -> int:
 
 class Pocsag:
     name = "pocsag"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("pocsag",)
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "rate": Fact("bit/s", 512, 2400),
+        "checked_words": Fact("", 1, 100_000),
         "batches": Fact("batches", 1, 10_000),
         "deviation": Fact("Hz", *DEVIATION_HZ),
     }
@@ -169,10 +170,13 @@ class Pocsag:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         frequency = _Frequency(subject)
-        found = [self._at_rate(frequency, baud) for baud in (512, 1200, 2400)]
+        found = [
+            self._at_rate(frequency, baud, subject.candidate.longest_s)
+            for baud in (512, 1200, 2400)
+        ]
         yield from (evidence for evidence in found if evidence)
 
-    def _at_rate(self, frequency: _Frequency, baud: int) -> Evidence | None:
+    def _at_rate(self, frequency: _Frequency, baud: int, longest_s: float) -> Evidence | None:
         hits = frequency.search(self.SYNC, baud, 0.8)
         if not hits:
             return None
@@ -190,7 +194,7 @@ class Pocsag:
         facts: dict[str, FactValue] = {"rate": baud}
         if not batches:
             count = _spaced(hits, (self.BATCH * symbol,), symbol)
-            if count < 2:
+            if count < 2 or longest_s < 576 / baud:
                 return None
             facts |= {"batches": count, "carries": "paging"}
             return Evidence("pocsag", Certainty.MEASURED, score_count(count, 2), facts)
@@ -201,6 +205,7 @@ class Pocsag:
             "carries": "paging" if busy else "idle",
         }
         good_words = int(np.sum(passed))
+        facts["checked_words"] = good_words
         score = score_count(good_words, self.WORDS_NEEDED)
         return Evidence("pocsag", Certainty.DECODED, score, facts, content=text)
 
@@ -252,13 +257,14 @@ def _numbers(parts: list[Bits]) -> str:
 
 class Flex:
     name = "flex"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("flex",)
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "rate": Fact("bit/s", 1600, 6400),
         "levels": Fact("levels", 2, 4),
+        "checked_words": Fact("", 1, 100_000),
         "frames": Fact("frames", 1, 10_000),
         "deviation": Fact("Hz", *DEVIATION_HZ),
     }
@@ -301,6 +307,8 @@ class Flex:
         spaced = _spaced([f[0] for f in frames], (self.FRAME_S * frequency.rate_hz,), 2 * symbol)
         if not checked and spaced < 2:
             return
+        if not words and subject.candidate.longest_s < 112 / self.BAUD:
+            return
         modes = [mode for _, mode in frames]
         baud, levels = self.MODES[max(modes, key=modes.count)]
         facts: dict[str, FactValue] = {
@@ -310,6 +318,8 @@ class Flex:
             "deviation": round(float(np.median([f[0].deviation_hz for f in frames]))),
             "carries": "paging",
         }
+        if checked:
+            facts["checked_words"] = checked + words
         if checked and not words:
             facts["carries"] = "idle"
         sure = Certainty.DECODED if checked else Certainty.MEASURED

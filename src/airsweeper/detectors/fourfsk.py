@@ -574,10 +574,29 @@ def read_dmr(bank: Bank) -> DmrReading | None:
     for role, words in DMR_SYNCS.items():
         # a direct mode radio keeps to one slot, so its two sync words are not mixed
         for word in words:
-            hits = evenly(symbols.hits(levels_of(word), 0.8), 144 * symbols.sps, 1.0 * symbols.sps)
+            levels = levels_of(word)
+            peaks = symbols.hits(levels, 0.8)
+            hits = evenly(peaks, 144 * symbols.sps, 1.0 * symbols.sps)
+            if len(hits) < 3:
+                # An isolated beacon must match all 24 dibits. Allow up to three
+                # wrong symbols only with another sync on the 30 ms slot grid.
+                exact, close = [], []
+                for hit in peaks:
+                    if not 450 < abs(hit.inner) < 850 or abs(hit.match) < 0.85:
+                        continue
+                    values = symbols.read(hit, 0, 24)
+                    if values is None:
+                        continue
+                    errors = np.count_nonzero((values * np.sign(levels)) < 2)
+                    if errors == 0:
+                        exact.append(hit)
+                    if errors <= 3:
+                        close.append(hit)
+                grid = evenly(close, 144 * symbols.sps, symbols.sps)
+                hits = grid if len(grid) >= 2 else exact[:1]
             if len(hits) > len(best[1]):
                 best = role, hits
-    if len(best[1]) < 3:
+    if not best[1]:
         return None
     readings = [_dmr_as(symbols, *best, sign) for sign in (1, -1)]
     return max(readings, key=lambda reading: reading.votes)
@@ -614,6 +633,7 @@ def _dmr(bank: Bank) -> tuple[Evidence, ...] | None:
         "symbol_rate": 4800,
         "deviation": bank.symbols(DMR).deviation(reading.hits),
         "role": reading.role,
+        "syncs": len(reading.hits),
     }
     if decoded:
         facts["carries"] = carries
@@ -1052,6 +1072,7 @@ def wants_narrow(candidate: Candidate) -> bool:
 FACTS = {
     "symbol_rate": Fact("Bd", 2000, 10_000),
     "deviation": Fact("Hz", 100, 6000),
+    "syncs": Fact("", 1, 1000),
     "slots": Fact("", 1, 2),
     "role": Fact(words=frozenset({"base", "mobile", "direct"})),
 }
@@ -1061,19 +1082,25 @@ class DigitalVoice:
     """One detector for all these modes, because "none of them" is a finding too."""
 
     name = "fourfsk"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("dmr", "dpmr", "nxdn", "p25-1", "p25-2", "ysf", "dstar", "m17", "digital-voice")
     needs = ()
     facts = FACTS
 
     def wants(self, candidate: Candidate) -> bool:
-        return wants_narrow(candidate)
+        return (
+            2500 <= candidate.width_hz <= 18_000
+            and candidate.snr_db >= 3
+            and candidate.on_air_s >= 0.025
+        )
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         bank = Bank(subject)
-        if bank.iq.size < 0.1 * bank.rate:
+        if bank.iq.size < 0.025 * bank.rate:
             return ()
+        if not wants_narrow(subject.candidate) or bank.iq.size < 0.1 * bank.rate:
+            return _dmr(bank) or ()
         for reader in READERS:
             found = reader(bank)
             # an empty answer means recognised, but a control channel: detectors/trunking.py names it
