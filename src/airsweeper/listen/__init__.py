@@ -428,7 +428,8 @@ def decode_channel(
             events = listen_squelch.read(iq, RATE)[0]
         else:
             events = (packets if module else narrow)(iq, RATE, mode)
-        for index, (delay, check, fields) in enumerate(events):
+        copies: dict[tuple[int, str], int] = {}
+        for delay, check, fields in events:
             metadata = {}
             if mode == "dcs":
                 metadata = {
@@ -441,7 +442,6 @@ def decode_channel(
                     decoder=module.NAME,
                     decoder_version=module.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
-                    event_index=index,
                 )
             elif mode == "mpt":
                 from airsweeper import listen_mpt
@@ -452,7 +452,14 @@ def decode_channel(
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
             if mode in ("pocsag", "flex"):
-                # Multiple pages can share a window, even the same address and text.
+                # The writer already keys packets by checked bytes. Pages have no
+                # frame_hex. Use immutable page fields and count only identical
+                # copies at this sample. Decoder flags can depend on earlier pages.
+                identity = listen_store.page_identity(fields)
+                key = (cut.first + round(delay * cut.rate), identity)
+                ordinal = copies.get(key, 0)
+                copies[key] = ordinal + 1
+                metadata["event_index"] = f"{identity}:{ordinal}"
                 start = round(delay * RATE)
                 stop = start + round(fields["time_window_s"] * RATE)
                 if start not in levels:

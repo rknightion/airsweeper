@@ -94,3 +94,52 @@ def test_empty_or_wrong_channel(tmp_path, cut):
     public.chmod(0o755)
     with pytest.raises(ValueError, match="private"):
         decode_channel(cut, HZ, iq, work=public)
+
+
+@pytest.mark.parametrize("mode", ["ax25", "pocsag"])
+def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from airsweeper import listen_fields
+    from airsweeper.synth.hdlc import ax25_1200
+
+    iq = ax25_1200(np.random.default_rng(1), 12)
+    if mode == "pocsag":
+        # Deliberately vary the order and omit one sibling at the same time.
+        def events(samples, rate, reader):
+            left = (samples.ctypes.data - iq.ctypes.data) // iq.itemsize
+            events = [(1, 1), (5, 2), (5, 3), (5, 3), (10, 4)]
+            for at, address in events[::-1] if left else events:
+                if left and address == 2:
+                    continue
+                if left <= at * rate < left + samples.size:
+                    yield (
+                        at - left / rate,
+                        "BCH",
+                        {
+                            "address": address,
+                            "text": "example",
+                            "speed": 512,
+                            "function": 3,
+                            "time_window_s": 1,
+                        },
+                    )
+
+        monkeypatch.setattr(listen_fields, "packets", events)
+    with listen_store.run(tmp_path / "listen.db", {}) as (db, run):
+        for begin, end in ((0, 12), (0, 9), (3, 12)):
+            section = replace(
+                cut, first=cut.first + begin * cut.rate, start=cut.start + timedelta(seconds=begin)
+            )
+            batch = decode_channel(section, HZ, iq[begin * RATE : end * RATE], mode, work=tmp_path)
+            assert batch.messages
+            listen_store.write(
+                db, run, tmp_path, [("messages", r) for r in batch.messages], cut.recording()
+            )
+            keys = {r[0] for r in db.execute("select event_key from messages")}
+            if begin == 0 and end == 12:
+                expected = keys
+                assert len(keys) == (5 if mode == "pocsag" else len(batch.messages))
+            else:
+                assert keys == expected

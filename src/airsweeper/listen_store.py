@@ -11,7 +11,7 @@ import stat
 import sys
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
@@ -27,6 +27,25 @@ def _stamp(value: str) -> str:
 
 def _key(*parts: object) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def page_identity(fields: dict) -> str:
+    """Exclude signal measurements, timing estimates and session-specific duplicate flags."""
+    return _key(
+        *(
+            fields.get(k)
+            for k in (
+                "speed",
+                "levels",
+                "routing",
+                "address",
+                "function",
+                "service",
+                "type",
+                "text",
+            )
+        )
+    )
 
 
 def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
@@ -441,6 +460,36 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             kind,
             {k: v for k, v in row.items() if k not in ("recording", "file")},
         )
+    # The packet slicer merges phases within 4 ms. A different FFT length can
+    # move the first valid phase by a symbol. Keep the original key and sample
+    # together if the same checked frame is already there.
+    if (
+        kind == "messages"
+        and ok
+        and "sample_offset" in row
+        and (
+            (body and protocol in ("ax25", "il2p", "fx25"))
+            or (protocol in ("pocsag", "flex") and "event_index" in row)
+        )
+    ):
+        stamp = datetime.fromisoformat(utc)
+        delta = timedelta(milliseconds=4)
+        if db.execute(
+            """SELECT 1 FROM messages WHERE recording=? AND protocol=? AND frequency_hz=?
+            AND utc>? AND utc<? AND passed=1 AND raw IS ? AND event_key<>?
+            AND coalesce(json_extract(fields,'$.event_index'),0)=? LIMIT 1""",
+            (
+                rec,
+                protocol,
+                hz,
+                _stamp((stamp - delta).isoformat()),
+                _stamp((stamp + delta).isoformat()),
+                body,
+                key,
+                row.get("event_index", 0),
+            ),
+        ).fetchone():
+            return
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
