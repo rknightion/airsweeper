@@ -12,7 +12,8 @@ RAMSES II uses the Evohome protocol wiki and the header flags in evofw3 message.
 the published rtl_433 protocol description for Pacific PMV-C210. Si443x follows Silicon Labs AN440 and RadioHead
 RH_RF22. The unnamed telemetry format is empirical, with CRC-8/MAXIM-DOW from the RevEng catalogue.
 E9CA uses the CC1101 packet format with a repeated sync word.
-The paired 19.2 kBd format uses CRC-16/IBM-3740 from the RevEng catalogue.
+CC1101 framing follows the TI datasheet and design note DN509. The 2.4 kBd paired format
+is empirical. Mode N format B follows EN 13757-4. The paired 19.2 kBd format uses CRC-16/IBM-3740 from the RevEng catalogue.
 The 23 kBd hopping format has Si443x sync and CRC-16/ARC. The V.23 tones follow ITU-T V.23 and the
 serial frame uses CRC-16/KERMIT. Both reflected CRCs follow the RevEng catalogue. The 2400 baud
 meter format follows EN 13757-4 format A with mode N sync. These layouts identify no product.
@@ -163,7 +164,12 @@ class _Burst:
 
 
 def _bursts(
-    subject: Channel, *, slow: bool = False, limit_s: float = SLOW_S, paired: bool = False
+    subject: Channel,
+    *,
+    slow: bool = False,
+    limit_s: float = SLOW_S,
+    background: bool = False,
+    pad_s: float = 0.00015,
 ) -> list[_Burst]:
     """The longest stretches on air whose envelope is steady enough for frequency modulation."""
     rate = subject.rate_hz
@@ -174,18 +180,18 @@ def _bursts(
     # Channel.active goes by the 98th percentile, which a meter that sends for 10 ms in a second never reaches.
     # A fade of a few milliseconds can split a slow frame into pieces.
     smooth, gap = (0.005, 0.005) if slow else (0.0005, 0.0003)
-    if paired:
+    if background and not slow:
         smooth, gap = 0.001, 0.003
     power = ndimage.uniform_filter1d(subject.envelope**2, max(4, round(smooth * rate)))
     top = float(np.partition(power, -max(1, round(0.002 * rate)))[-max(1, round(0.002 * rate))])
-    if top < 2.5 * subject.noise_power:
+    if top < (1.4 if background else 2.5) * subject.noise_power:
         return []
     threshold = subject.noise_power + 0.35 * (top - subject.noise_power)
-    if paired:
+    if background:
         # A nearer transmitter can be louder than either tone. Measure the
         # quiet background instead, unless the burst fills the whole cut.
         floor = float(np.percentile(power[:: max(1, round(rate / 2000))], 5))
-        threshold = min(threshold, 4 * max(floor, subject.noise_power))
+        threshold = min(threshold, 1.4 * max(floor, subject.noise_power))
     active = power > threshold
     for piece, time in zip(subject.pieces, subject.times, strict=True):
         on = active[piece].view(np.int8)
@@ -196,14 +202,14 @@ def _bursts(
             else:
                 runs.append((a, b, time.start + (a - piece.start) / rate, piece))
     runs.sort(key=lambda r: r[0] - r[1])
-    pad = round((0.001 if paired else 0.00015) * rate)
+    pad = round(pad_s * rate)
     for a, b, start, piece in runs[:BURSTS]:
         whole = (b - a) / rate
         if whole < 0.001:
             break
         b = min(b, a + round((limit_s if slow else BURST_S) * rate))
         envelope = subject.envelope[a:b]
-        if not paired and envelope.std() > 0.5 * envelope.mean():
+        if not background and envelope.std() > 0.5 * envelope.mean():
             continue
         track = subject.phase_step_hz[a : b - 1].astype(np.float64)
         low, high = np.percentile(track, [5, 95])
@@ -285,6 +291,9 @@ PACKETS = (
     "telemetry-crc8",
     "e9ca",
     "paired-fsk",
+    "paired-2400",
+    "cc-76800",
+    "mbus-n-b",
     "fhss-23000",
     "mbus-2400",
     "v23-kermit",
@@ -292,6 +301,10 @@ PACKETS = (
 MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
     _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
+    _Mode("Sum8", "paired-2400", 2400, 0.01, (112_000, 175_000)),
+    _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
+    _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
+    _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
     _Mode("Hopper", "fhss-23000", 23_000, 0.01, (22_000, 110_000)),
     _Mode("N", "mbus-2400", 2400, 0.01, (4_000, 26_000)),
     _Mode("V.23", "v23-kermit", 1200, 0.01, (3_000, 20_000)),
@@ -334,6 +347,17 @@ def _mbus_good(data: bytes) -> bool:
     return _crc(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
 
 
+def _format_b_good(data: bytes) -> bool:
+    """EN 13757-4 counts both CRCs in L and excludes the length byte itself."""
+    if len(data) < 13 or len(data) != data[0] + 1:
+        return False
+    if len(data) <= 128:
+        return _mbus_good(data)
+    # The first 126 bytes are followed by their CRC. A further block
+    # needs at least one data byte and a separate two-byte CRC.
+    return len(data) >= 131 and _mbus_good(data[:128]) and _mbus_good(data[128:])
+
+
 def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     """Check a frame that starts at its length byte. Format A has a CRC for each block, B one for up to 128 bytes."""
     if len(data) < 12 or data[0] < 10:
@@ -341,7 +365,7 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     length = data[0]
     if layout == "B":
         size = min(length + 1, 128)
-        good = len(data) >= size and _mbus_good(data[:size])
+        good = _format_b_good(data[: length + 1])
         body = data[10 : size - 2]
     else:
         good = _mbus_good(data[:12])
@@ -585,18 +609,77 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("telemetry-crc8", "MAXIM-DOW", True, size=11, sequence=data[3] >> 3 & 7)
 
 
+def _cc_length(bits: Bits) -> int | None:
+    """TI variable length frame with PN9 whitening and CRC-16/CMS."""
+    if bits.size < 32:
+        return None
+    length = int(np.packbits(bits[:8])[0]) ^ 255
+    count = 8 * (length + 3)
+    if not length or count > bits.size:
+        return None
+    # PN9 sends the low bit of the register first within each byte.
+    mask = _whitening(count).reshape(-1, 8)[:, ::-1].ravel()
+    data = _pack(bits[:count] ^ mask)
+    return length if _crc(data, 0x8005, 0xFFFF) == 0 else None
+
+
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, _bits(f"{0xE9CAE9CA:032b}"), 0):
-        if at < 44 or (np.diff(bits[at - 44 : at - 32]) == 0).any() or at + 8 > bits.size:
+        if at < 44 or (np.diff(bits[at - 44 : at - 32]) == 0).any():
             continue
-        length = int(np.packbits(bits[at : at + 8])[0]) ^ 255
-        count = 8 * (length + 3)
-        if length and at + count <= bits.size:
-            # PN9 sends the low bit of the register first within each byte.
-            mask = _whitening(count).reshape(-1, 8)[:, ::-1].ravel()
-            data = _pack(bits[at : at + count] ^ mask)
-            if _crc(data, 0x8005, 0xFFFF) == 0:
-                yield _Frame("e9ca", "PN9", True, size=length)
+        if length := _cc_length(bits[at:]):
+            yield _Frame("e9ca", "PN9", True, size=length)
+
+
+def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
+    """Find a repeated sync word without assuming or keeping its value."""
+    bits = values > 0
+    different = np.cumsum(np.r_[0, bits[16:] != bits[:-16]])
+    edges = np.cumsum(np.r_[0, bits[1:] != bits[:-1]])
+    starts = np.flatnonzero(different[16:] == different[:-16])
+    starts = starts[(starts >= 24) & (starts + 64 <= bits.size)]
+    for start in starts[edges[starts - 1] - edges[starts - 24] >= 21]:
+        # An alternating preamble and a steady tone also repeat every 16 bits.
+        if edges[start + 15] - edges[start] in (0, 15):
+            continue
+        lead = values[start - 24 : start]
+        offset = float(lead.mean())
+        if abs(offset) > 14_000 or np.count_nonzero(np.diff(lead > offset)) < 21:
+            continue
+        if length := _cc_length((values[start + 32 :] > offset).astype(np.uint8)):
+            # A damaged length can select a shorter packet with a chance
+            # checksum inside a longer transmission. Check for the falling edge.
+            end = start + 32 + 8 * (length + 3)
+            if (
+                end + 7 <= power.size
+                and power[end + 1 : end + 7].mean() > 0.70 * power[end - 24 : end].mean()
+            ):
+                continue
+            yield _Frame("cc-76800", "CMS", True, size=length)
+
+
+def _sum8(values: Floats) -> Iterator[_Frame]:
+    bits = (values > 0).astype(np.uint8)
+    for at in _find(bits, _bits(f"{0x2DD4:016b}"), 0):
+        if at < 40 or at + 96 > bits.size:
+            continue
+        if np.count_nonzero(np.diff(bits[at - 40 : at - 16])) < 21:
+            continue
+        if np.abs(values[at - 40 : at]).mean() < 0.55:
+            continue
+        body = _pack(bits[at : at + 96])
+        if sum(body[:-1]) % 256 == body[-1]:
+            yield _Frame("paired-2400", "sum8", True, size=12)
+
+
+def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
+    for at in _find(bits, _bits(f"{0xF672:016b}"), 0):
+        if at < 28 or at + 96 > bits.size or (np.diff(bits[at - 28 : at - 16]) == 0).any():
+            continue
+        size = 1 + int(np.packbits(bits[at : at + 8])[0])
+        if at + size * 8 <= bits.size and _format_b_good(_pack(bits[at : at + size * 8])):
+            blocks = 1 if size <= 128 else 2
+            yield _Frame("mbus-n-b", "B", True, size=size, blocks=blocks, good_blocks=blocks)
 
 
 def _reflected(data: bytes, polynomial: int) -> int:
@@ -749,10 +832,15 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
 
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
     """Frames in symbols given as frequencies in Hz."""
+    if mode.name == "Sum8":
+        yield from _sum8(values)
+        return
     upper = (values > (0 if mode.name == "Paired" else _middle(values))).astype(np.uint8)
     for bits in (upper, 1 - upper):
         if mode.name == "E9CA":
             yield from _e9ca(bits)
+        elif mode.name == "NB":
+            yield from _mode_n_b(bits)
         elif mode.name == "N":
             yield from _mbus_2400(bits)
         elif mode.name == "V.23":
@@ -789,7 +877,39 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
             yield hop
         return
     nominal = rate_hz / mode.baud
-    if mode.name == "Paired":
+    power = None
+    if mode.name == "Sum8":
+        if rate_hz < 160_000 or burst.iq.size < 135 * nominal / (1 + mode.tolerance):
+            return
+        # Reject signals between the widely spaced tones before integration.
+        mixer = np.exp(-2j * np.pi * 63_500 * np.arange(burst.iq.size) / rate_hz).astype(
+            np.complex64
+        )
+        width = round(rate_hz / 24_000)
+        high, low = (
+            ndimage.uniform_filter1d(
+                abs(ndimage.uniform_filter1d(burst.iq * tone, width)) ** 2, round(0.75 * nominal)
+            )
+            for tone in (mixer, mixer.conj())
+        )
+        track = (high - low) / (high + low + 1e-30)
+    elif mode.name == "NB":
+        # Keep both edges when the measured envelope is shorter than the frame.
+        # Remove neighbouring carriers before the discriminator, then use
+        # the same samples per symbol whichever rate the channel bank chose.
+        cut = signal.resample_poly(burst.iq, 24_000, rate_hz)
+        rate_hz = 24_000
+        nominal = rate_hz / mode.baud
+        disc = np.angle(cut[1:] * cut[:-1].conj())
+        track = ndimage.gaussian_filter1d(disc, nominal / 4)
+    elif mode.name == "CC":
+        if rate_hz < 220_000 or burst.seconds > 0.05:
+            return
+        clean = np.convolve(burst.iq, signal.firwin(33, 102_000, fs=rate_hz), mode="same")
+        disc = np.angle(clean[1:] * clean[:-1].conj()) * (rate_hz / (2 * np.pi))
+        power = np.abs(clean) ** 2
+        track = _box(disc, 0.66 * nominal)
+    elif mode.name == "Paired":
         if rate_hz < 125_000 or burst.iq.size < 407 * nominal / (1 + mode.tolerance):
             return
         # Energy in each tone over one symbol. The clipped discriminator
@@ -804,14 +924,22 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         track = _box(_v23_track(burst.track, rate_hz), 0.5 * nominal)
     else:
         track = _box(burst.track, 0.7 * nominal)
-    trim = round(0.001 * rate_hz) if mode.name == "Paired" else 0
+    trim = round(0.001 * rate_hz) if mode.name in {"Paired", "Sum8"} else 0
+    if mode.name == "NB":
+        trim = round(0.003 * rate_hz)
     period = _packet_period(track[trim : track.size - trim], nominal, mode.tolerance)
     grids = []
     for phase in (0.5, 0.25, 0.75, 0.0):
         # A fractional step can round the last point up to the exclusive end.
         at = np.arange(phase * period, track.size, period).astype(int)
-        grids.append(track[at[at < track.size]])
-    if mode.name == "E9CA":
+        at = at[at < track.size]
+        if power is not None:
+            if frame := next(_cc_fast(track[at], power[at]), None):
+                yield frame, rate_hz / period
+                return
+        else:
+            grids.append(track[at])
+    if mode.name in {"E9CA", "NB"}:
         # Lock to the greatest tone separation before reading the CRC.
         # A late sample can miss the last bit.
         for frame in _frames(max(grids, key=lambda v: float(v.std())), mode):
@@ -1049,6 +1177,9 @@ FACTS: Mapping[str, Fact] = {
                 "PN9",
                 "ARC",
                 "IBM-3740",
+                "B",
+                "CMS",
+                "sum8",
                 "A",
                 "KERMIT",
             }
@@ -1067,7 +1198,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 8
+    version = 9
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1098,15 +1229,23 @@ class ShortRange:
         frames: list[tuple[_Mode, _Frame, float]] = []
         counters: list[tuple[float, int]] = []
         slow: list[_Burst] | None = None
+        paired = None
+        format_b = None
         for mode in MODES:
             if not mode.widths_hz[0] <= subject.candidate.width_hz <= mode.widths_hz[1]:
                 continue
-            narrow = mode.name in {"N", "V.23"}
+            narrow = mode.name in {"N", "NB", "V.23"}
             if narrow and slow is None:
                 slow = _bursts(subject, slow=True)
             selected = slow if narrow and slow is not None else bursts
-            if mode.name == "Paired":
-                selected = _bursts(subject, paired=True)
+            if mode.name in {"Paired", "Sum8"}:
+                if paired is None:
+                    paired = _bursts(subject, background=True, pad_s=0.001)
+                selected = paired
+            if mode.name == "NB":
+                if format_b is None:
+                    format_b = _bursts(subject, slow=True, background=True, pad_s=0.003)
+                selected = format_b
             for burst in selected:
                 rate_hz = subject.rate_hz
                 if burst.track.size < (76 if mode.name == "E9CA" else 80) * rate_hz / mode.baud:
@@ -1174,9 +1313,13 @@ class ShortRange:
         level = Certainty.DECODED if decoded else Certainty.MEASURED
         c = subject.candidate  # one of the two tones may have become a candidate of its own
         # Leave the next channel free on the narrower rasters.
-        aside = {"x3d": 100_000, "fhss-23000": 10_000, "mbus-2400": 2000, "v23-kermit": 2000}.get(
-            first.type, 60_000
-        )
+        aside = {
+            "x3d": 100_000,
+            "fhss-23000": 10_000,
+            "mbus-2400": 2000,
+            "mbus-n-b": 2000,
+            "v23-kermit": 2000,
+        }.get(first.type, 60_000)
         covers = (c.low_hz - aside, c.high_hz + aside)
         return Evidence(first.type, level, score_count(len(kept), 1), facts, covers=covers)
 
@@ -1229,7 +1372,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 8
+    version = 9
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

@@ -109,14 +109,21 @@ These checks run in process and have synthetic tests. None needs another program
     SUN-FSK physical header, removes PN9 whitening and verifies CRC-16/KERMIT before reporting a
     decoded frame. It keeps only the length and frame count alongside the rate and check type.
 *   The E9CA decoder sets its clock from the separation of the two tones before removing PN9 whitening
-    and checking the length and radio CRC.
+    and checking the length and radio CRC. The 76,800 baud format uses the same whitening and
+    CRC. It requires a repeated non-trivial sync word and checks that the carrier falls after the
+    frame when there are enough samples. A shorter valid check inside a longer packet is insufficient.
+*   The 2400 baud paired tones must dominate in turn during training and sync. The twelfth byte
+    must match the low byte of the sum of the first eleven.
 *   The 23,000 baud hopper decoder aligns to 64 alternating bits and Si443x sync. It keeps the clock
     running across the long low tone. The length in the header and CRC-16/ARC over the body must agree.
 *   The V.23 decoder demodulates FM and distinguishes 1300 Hz from 2100 Hz. It checks the idle marks,
     the start and stop bits of each serial character and CRC-16/KERMIT over the data.
 *   The 2400 baud EN 13757 decoder checks mode N sync and the first format A block. It then checks
     each remaining block separately, including a short last block. Missing blocks count towards
-    the expected total.
+    the expected total. Mode N format B uses a different sync word at 2400 or 4800 baud.
+    In modes C and N a format B frame up to 128 bytes long has one CRC. A longer frame has
+    a CRC after the first 126 bytes and another after the remaining data. The length includes
+    both CRCs, so a second block needs at least 131 bytes in the complete frame.
 
 The telemetry reader uses the same clock estimate on longer bursts. For Wize LD1200 it checks every
 parity block before the frame CRC. It makes no error corrections. A run of idle flags distinguishes

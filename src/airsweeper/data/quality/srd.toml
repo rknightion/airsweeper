@@ -1,5 +1,13 @@
 # Written by "airsweeper bench --update-quality". Only tested and crosscheck are set by hand.
 
+[cc-76800]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [e9ca]
 experimental = false
 weak = false
@@ -32,11 +40,35 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[mbus-n-b]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [ook-device]
 experimental = false
 weak = true
 floor = 0.32
 false_limit = 0.012
+tested = "synthetic"
+crosscheck = ""
+
+[paired-2400]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[paired-fsk]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
@@ -47,14 +79,6 @@ floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = "rtl_433"
-
-[paired-fsk]
-experimental = false
-weak = false
-floor = 0.9
-false_limit = 0.01
-tested = "synthetic"
-crosscheck = ""
 
 [si443x]
 experimental = false

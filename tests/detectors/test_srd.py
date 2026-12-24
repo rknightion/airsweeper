@@ -262,6 +262,9 @@ def test_nothing_on_noise() -> None:
         ("telemetry-crc8", "MAXIM-DOW", 11),
         ("e9ca", "PN9", 23),
         ("paired-fsk", "IBM-3740", 43),
+        ("paired-2400", "sum8", 12),
+        ("cc-76800", "CMS", 39),
+        ("mbus-n-b", "B", 42),
         ("fhss-23000", "ARC", 64),
         ("mbus-2400", "A", 51),
         ("v23-kermit", "KERMIT", 15),
@@ -277,6 +280,9 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
     if name == "mbus-2400":
         assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
         allowed.update(("blocks", "good_blocks"))
+    if name == "mbus-n-b":
+        assert hit.facts["good_blocks"] == hit.facts["blocks"] == 1
+        allowed.update(("blocks", "good_blocks"))
     assert set(hit.facts) <= allowed
 
 
@@ -290,6 +296,9 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
         "x3d",
         "e9ca",
         "paired-fsk",
+        "cc-76800",
+        "mbus-n-b",
+        "paired-2400",
         "fhss-23000",
         "mbus-2400",
         "v23-kermit",
@@ -305,8 +314,8 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     from airsweeper.synth.scene import mix
 
     generator = generators()[name]
-    rate = 25_000 if name in {"v23-kermit", "mbus-2400"} else 500_000
-    seconds = 0.35 if name == "mbus-2400" else 0.25
+    rate = 25_000 if name in {"v23-kermit", "mbus-n-b", "mbus-2400"} else 500_000
+    seconds = 0.35 if name in {"mbus-2400", "mbus-n-b"} else 0.25
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
     candidate = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
@@ -325,7 +334,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     assert not read(None)
     assert not read(generators()["fsk-device"])
     (hit,) = read(generator)
-    assert hit.certainty == Certainty.DECODED
+    assert hit.certainty == (Certainty.DECODED)
     if name == "x3d":
         return
 
@@ -342,6 +351,9 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "telemetry-crc8": synth.telemetry,
         "e9ca": synth.e9ca,
         "paired-fsk": synth.paired_packet,
+        "paired-2400": synth.paired_slow,
+        "cc-76800": synth.cc_fast,
+        "mbus-n-b": synth.mbus_n_b,
         "fhss-23000": synth.hopper_packet,
         "mbus-2400": synth.mbus_2400,
         "v23-kermit": synth.v23,
@@ -356,6 +368,14 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         (fixed,) = read(packet(partial(synth.si443x, baud=4800, length=False)))
         assert fixed.facts["mode"] == "fixed" and fixed.facts["rate"] == 4800
         assert not read(packet(partial(synth.si443x, length=False)))
+    elif name == "paired-2400":
+        assert not read(packet(partial(synth.paired_slow, lead=False)))
+    elif name == "cc-76800":
+        assert not read(packet(partial(synth.cc_fast, repeated=False)))
+        assert not read(packet(partial(synth.cc_fast, extra=True)))
+        assert not read(packet(partial(synth.cc_fast, training=True)))
+    elif name == "mbus-n-b":
+        assert not read(packet(partial(synth.mbus_n_b, size=10)))
     elif name == "paired-fsk":
         assert not read(packet(partial(synth.paired_packet, length=41)))
         assert not read(packet(partial(synth.paired_packet, lead=False)))
@@ -431,6 +451,10 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("telemetry-crc8", 2420.25, 11),
         ("e9ca", 10_000, 255),
         ("paired-fsk", 19_200, 43),
+        ("paired-2400", 2400, 12),
+        ("cc-76800", 76800, 255),
+        ("mbus-n-b", 2400, 256),
+        ("mbus-n-b", 4800, 256),
         ("fhss-23000", 23_000, 64),
         ("mbus-2400", 2400, 255),
         ("v23-kermit", 1200, 118),
@@ -449,6 +473,9 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     generator = generators()[name]
     makers = {
         "e9ca": partial(synth.e9ca, payload=255),
+        "cc-76800": partial(synth.cc_fast, payload=255),
+        "paired-2400": synth.paired_slow,
+        "mbus-n-b": partial(synth.mbus_n_b, size=256, baud=int(baud)),
         "paired-fsk": synth.paired_packet,
         "fhss-23000": synth.hopper_packet,
         "mbus-2400": partial(synth.mbus_2400, length=255),
@@ -461,7 +488,7 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     make = partial(synth.repeat, rate_hz=generator.rate_hz, burst=makers[name], pause_s=(2, 2))
     # Change the transmitter clock independently of the receiver sample rate.
     wave = replace(generator, make=make, rate_hz=generator.rate_hz * (1 + error))
-    narrow = name in {"mbus-2400", "v23-kermit"}
+    narrow = name in {"mbus-2400", "mbus-n-b", "v23-kermit"}
     rate, seconds = (25_000, 1.15) if narrow else (500_000, 0.55)
     width = int(generator.width_hz)
     spans = (Span(0, seconds),)
@@ -474,12 +501,13 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
             assert not hits
             continue
         (hit,) = hits
-        assert hit.type == name and hit.certainty == Certainty.DECODED
+        assert hit.type == name and hit.certainty == (Certainty.DECODED)
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
-        if name == "mbus-2400":
-            assert hit.facts["good_blocks"] == hit.facts["blocks"] == 17
+        if name in ("mbus-2400", "mbus-n-b"):
+            blocks = 17 if name == "mbus-2400" else 2
+            assert hit.facts["good_blocks"] == hit.facts["blocks"] == blocks
 
 
 def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
@@ -634,3 +662,36 @@ def test_short_lead_and_shared_sync(name: str, error: float) -> None:
         assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
     else:
         assert hit.facts["bytes"] == 9
+
+
+@pytest.mark.parametrize("size", [128, 129, 130, 131, 256])
+def test_format_b_requires_a_complete_second_block(size: int) -> None:
+    from airsweeper.synth import srd as synth
+
+    def check(frame: bytes, expected: bool) -> None:
+        assert frame[0] == size - 1
+        prefix = bytes.fromhex("5555555555f672")
+        narrow = list(srd._mode_n_b(np.unpackbits(np.frombuffer(prefix + frame, np.uint8))))
+        assert bool(narrow) == expected
+        wide = srd._mbus(frame, "C", "B")
+        assert bool(wide and wide.checked) == expected
+
+    rng = np.random.default_rng(12)
+    # A valid CRC over the entire telegram is sufficient only through byte 128.
+    whole = [size - 1, *rng.bytes(size - 3)]
+    check(bytes(whole + synth._mbus_crc(whole)), size == 128)
+    first = [size - 1, *rng.bytes(125)]
+    head = bytes(first + synth._mbus_crc(first))
+    if size in (129, 130):
+        check(head + bytes(size - 128), False)
+        with pytest.raises(ValueError):
+            synth.mbus_n_b(rng, size=size)
+    if size >= 131:
+        more = list(rng.bytes(size - 130))
+        frame = head + bytes(more + synth._mbus_crc(more))
+        check(frame, True)
+        check(frame[:128], False)
+        for index in (126, 128, size - 1):
+            bad = bytearray(frame)
+            bad[index] ^= 1
+            check(bytes(bad), False)
