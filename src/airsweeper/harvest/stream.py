@@ -100,6 +100,7 @@ def windows(
     *,
     on_disk: Callable[[bytes], None] | None = None,
     blocks: Iterator[IQ] | None = None,
+    on_iq: Callable[[IQ], None] | None = None,
     minimum: dict[Tuning, int] | None = None,
 ) -> Iterator[tuple[int, Tuning, Channel, int]]:
     """Yield each window and the raw stop sample. One FFT feeds all channel rates."""
@@ -127,6 +128,11 @@ def windows(
         if blocks is not None
         else sequential_blocks(path.parent, meta, hop, on_bytes, on_disk)
     ):
+        if on_iq is not None and data.size:
+            # A borrowed view, before overlap, mixing, FFT padding or the final sentinel.
+            view = data.view()
+            view.flags.writeable = False
+            on_iq(view)
         buf = np.concatenate([carry, data])
         final = not data.size
         while buf.size >= size or (final and buf.size > guard):
