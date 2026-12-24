@@ -724,6 +724,7 @@ class _Providers:
                     n = totals[key, "results"]
                     attributes["radio.results"] = n
                     self.results.add(n, labels, context=ctx)
+                if version is not None or build or (key, "results") in totals:
                     self.event(job, "reader", stamp, attributes)
             # Actual phase interval when known. A decoder total can span
             # several intervals so it is a summary, not a fabricated timeline.

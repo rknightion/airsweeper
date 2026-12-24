@@ -518,3 +518,30 @@ def test_reader_results(receiver):
     assert sum(r.body.string_value == "reader" and bool(r.trace_id) for r in logs) == 2
     results_metric = next(m for m in metrics if m.name == "radio.job.results")
     assert sum(p.as_int for p in results_metric.sum.data_points) == 5
+
+
+def test_reader_metadata_without_results(receiver):
+    ot.init("example", decoders=["packet-ax25"])
+    job = ot.start(kind="worker")
+    job.stage("decode", 1, "packet-ax25", version=0)
+    job.stage("decode", 1, "packet-ax25", build="a" * 64)
+    job.stage("decode", 1, "packet-ax25", version=1, build="b" * 64)
+    job.stage("decode", 1, "packet-ax25")
+    job.finish()
+    ot.shutdown()
+    logs, _, metrics = signals(receiver)
+    events = [
+        {a.key: a.value for a in record.attributes}
+        for record in logs
+        if record.body.string_value == "reader"
+    ]
+    assert len(events) == 3
+    assert all("radio.results" not in e for e in events)
+    assert {
+        (
+            e["radio.decoder.version"].int_value if "radio.decoder.version" in e else None,
+            e["radio.decoder.build"].string_value if "radio.decoder.build" in e else None,
+        )
+        for e in events
+    } == {(0, None), (None, "a" * 64), (1, "b" * 64)}
+    assert all(m.name != "radio.job.results" for m in metrics)
