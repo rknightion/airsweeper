@@ -33,7 +33,7 @@ from scipy import fft
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
-from airsweeper.detectors.hdlc import Bits, Floats, heard, slices, smooth, tones
+from airsweeper.detectors.hdlc import Bits, Floats, afsk, heard, smooth
 from airsweeper.model import CARRIES, Candidate, Certainty, Evidence, Fact, score_count
 
 SECONDS = 8.0  # of the channel that are looked at
@@ -313,7 +313,7 @@ def imet_packets(streams: Iterable[Bits]) -> int:
 
 class Sondes:
     name = "sondes"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("rs41", "dfm", "m10", "m20", "imet", "lms6", "meisei")
     needs = ()
@@ -361,11 +361,9 @@ class Sondes:
         if on_air.hz.size < 0.2 * on_air.rate:
             return
         hz = np.clip(on_air.hz, -8000, 8000)
-        audio = tones(hz, on_air.rate, 1200.0, 2200.0, 1200.0)
-        if audio is not None:
-            good = imet_packets(slices(audio, on_air.stretches, on_air.rate / 1200))
-            if good:
-                yield report("imet", good, good)
+        good = imet_packets(afsk(hz, on_air.rate, 1200, on_air.stretches, min_rate=8000))
+        if good:
+            yield report("imet", good, good)
 
 
 DETECTORS = (Sondes(),)
