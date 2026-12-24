@@ -16,10 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
-      - uses: rknightion/.github/.github/actions/setup-just@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+      - uses: rknightion/.github/.github/actions/setup-just@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+      - uses: rknightion/.github/.github/actions/setup-uv@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
       - run: uv sync --locked
       - run: just hooks
       - run: just check
@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+      - uses: rknightion/.github/.github/actions/setup-just@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
       - run: docker build --tag airsweeper:ci .
       - run: just image-demo airsweeper:ci
       - run: just image-test airsweeper:ci
@@ -77,14 +77,14 @@ jobs:
           python3 bin/leak-scan --path . --public-only
   secret-scan:
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
   actionlint:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
-    uses: rknightion/.github/.github/workflows/actionlint.yml@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+    uses: rknightion/.github/.github/workflows/actionlint.yml@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
   zizmor:
     permissions: {security-events: write, contents: read, actions: read}
-    uses: rknightion/.github/.github/workflows/zizmor.yml@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+    uses: rknightion/.github/.github/workflows/zizmor.yml@296391240ac63a6a9b2d9a1682ff0fe0d96e04f6 # v1.65.0
   ci-success:
     if: ${{ always() }}
     needs: [check, bench, image, history-scans, secret-scan, actionlint, zizmor]
