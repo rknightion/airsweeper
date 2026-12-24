@@ -47,6 +47,12 @@ def legacy_media(root: Path, item: dict[str, Any]) -> dict[str, tuple[str, bytes
     return result
 
 
+def identification_rank(level: int, name: str) -> tuple[int, int, str]:
+    # Equal evidence can restore an entry. Break remaining ties by the source
+    # name so replay order and manual corrections cannot change the winner.
+    return level, {"omit": 0, "metadata": 1, "keep": 2}[policy(name)], name
+
+
 def migrate(db: sqlite3.Connection, root: Path) -> None:
     root = root.resolve()
     for entry in json.loads((root / "index.json").read_text())["entries"]:
@@ -54,13 +60,24 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
         name = entry["name"]
         rule = policy(name)
         event = identifier("legacy", original)
-        previous = db.execute("SELECT certainty FROM sightings WHERE id=?", (event,)).fetchone()
+        previous = db.execute(
+            """SELECT certainty,name FROM omitted WHERE slug=?
+               UNION ALL SELECT s.certainty,e.name FROM sightings s
+               JOIN entries e ON e.slug=? WHERE s.id=?""",
+            (original, original, event),
+        ).fetchone()
         level = LEVELS.index(entry["certainty"])
-        if rule == "keep" and previous and level < previous["certainty"]:
-            prior_name = db.execute(
-                "SELECT name FROM entries WHERE slug=?", (original,)
-            ).fetchone()[0]
-            rule = policy(prior_name)
+        if previous:
+            if previous["certainty"] is None:
+                # Historical exclusions have no rank until the original
+                # evidence is replayed. Only the highest level is certain
+                # to match or beat the lost certainty.
+                if rule != "omit" and level < LEVELS.index("decoded"):
+                    continue
+            elif identification_rank(level, name) < identification_rank(
+                previous["certainty"], previous["name"]
+            ):
+                continue
         # Keep the original owner across manual merges. A later snapshot can
         # withdraw media without listing any of the old files.
         db.executemany(
@@ -78,18 +95,18 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
             )
         if rule == "omit":
             db.execute("DELETE FROM sightings WHERE id=?", (event,))
-            db.execute("INSERT OR IGNORE INTO omitted VALUES(?)", (original,))
+            db.execute(
+                "INSERT OR REPLACE INTO omitted(slug,name,certainty) VALUES(?,?,?)",
+                (original, name, level),
+            )
             continue
         db.execute(
-            "INSERT OR IGNORE INTO entries(slug,name,category,band) VALUES(?,?,?,?)",
+            """INSERT INTO entries(slug,name,category,band) VALUES(?,?,?,?)
+               ON CONFLICT(slug) DO UPDATE SET name=excluded.name,
+               category=excluded.category,band=excluded.band""",
             (original, name, entry["category"], ", ".join(entry["bands"])),
         )
         db.execute("DELETE FROM omitted WHERE slug=?", (original,))
-        if not previous or level >= previous["certainty"]:
-            db.execute(
-                "UPDATE entries SET name=?,category=?,band=? WHERE slug=?",
-                (name, entry["category"], ", ".join(entry["bands"]), original),
-            )
         slug = resolve(db, original)
         method = " · ".join(" / ".join(str(v) for v in m[:3] if v) for m in entry["methods"])
         facts = {
@@ -102,10 +119,8 @@ def migrate(db: sqlite3.Connection, root: Path) -> None:
             """INSERT INTO sightings VALUES(?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET first=min(first,excluded.first),last=max(last,excluded.last),
             count=max(count,excluded.count),quality=max(quality,excluded.quality),
-            certainty=max(certainty,excluded.certainty),
-            hz=CASE WHEN excluded.certainty>=certainty THEN excluded.hz ELSE hz END,
-            method=CASE WHEN excluded.certainty>=certainty THEN excluded.method ELSE method END,
-            measurements=CASE WHEN excluded.certainty>=certainty THEN excluded.measurements ELSE measurements END""",
+            certainty=excluded.certainty,hz=excluded.hz,method=excluded.method,
+            measurements=excluded.measurements""",
             (
                 event,
                 slug,

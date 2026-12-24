@@ -171,3 +171,156 @@ def test_reclassified_legacy_snapshot(tmp_path: Path, new_name: str):
             entry.update(name="Original", certainty="likely", examples=[{"iq": "test.sigmf-data"}])
             (replayed,) = build()
             assert replayed["name"] == "DAB" and not replayed["examples"]
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_legacy_import_order(tmp_path: Path, edited: bool):
+    """Every permutation has the same winner, including across database reopens."""
+    import itertools
+    import json
+
+    from airsweeper.web.collection import main
+
+    weak = ("Original", "likely")
+    suspect = ("AIS", "likely")
+    blocked = ("AIS", "measured")
+    clear = ("Confirmed", "measured")
+    strong = ("Confirmed", "decoded")
+    forbidden = ("ACARS", "decoded")
+    metadata = ("DAB", "measured")
+    # Three snapshots, expected identification, expected publication policy.
+    cases = [
+        ((weak, blocked, weak), blocked, "omit"),
+        ((suspect, clear, strong), strong, "keep"),
+        ((suspect, clear, forbidden), forbidden, "omit"),
+        ((suspect, blocked, strong), strong, "keep"),
+        ((suspect, blocked, forbidden), forbidden, "omit"),
+        ((suspect, weak, suspect), weak, "keep"),
+        ((suspect, weak, blocked), blocked, "omit"),
+        ((weak, blocked, strong), strong, "keep"),
+        ((weak, blocked, clear), clear, "keep"),
+        ((weak, clear, forbidden), forbidden, "omit"),
+        ((weak, blocked, forbidden), forbidden, "omit"),
+        ((blocked, clear, forbidden), forbidden, "omit"),
+        ((blocked, clear, strong), strong, "keep"),
+        ((blocked, strong, forbidden), strong, "keep"),
+        ((weak, metadata, blocked), metadata, "metadata"),
+        ((metadata, clear, blocked), clear, "keep"),
+        ((metadata, strong, weak), strong, "keep"),
+        ((weak, metadata, weak), metadata, "metadata"),
+        ((weak, clear, strong), strong, "keep"),
+        ((weak, clear, ("Another", "measured")), clear, "keep"),
+        ((blocked, ("ACARS", "measured"), weak), blocked, "omit"),
+    ]
+    old = tmp_path / "old"
+    old.mkdir()
+    for suffix in ("data", "meta"):
+        (old / ("test.sigmf-" + suffix)).write_bytes(b"fixture")
+
+    def snapshot(i, identity):
+        name, certainty = identity
+        return {
+            "slug": f"item-{i}",
+            "name": name,
+            "certainty": certainty,
+            "category": "signal",
+            "bands": ["VHF"],
+            "methods": [["survey", name, "", 1]],
+            "measurements": {"Identification": name},
+            "where": "VHF",
+            "frequencies": [[150, 1]],
+            "alternatives": [],
+            "first": "2025",
+            "last": "2026",
+            "count": 5,
+            "strength": 12,
+            "examples": [{"iq": "test.sigmf-data"}],
+        }
+
+    config = tmp_path / "config.toml"
+    for number, order in enumerate(itertools.permutations(range(3))):
+        folder = tmp_path / str(number)
+        config.write_text(f'[storage]\ncollection="{number}"')
+
+        def load_snapshot(entries):
+            (old / "index.json").write_text(json.dumps({"entries": entries}))
+            main(["--config", str(config), "legacy", str(old)])
+
+        if edited:
+            load_snapshot([snapshot(i, ("Initial", "unidentified")) for i in range(len(cases))])
+            with closing(connect(folder)) as db, db:
+                for i in range(len(cases)):
+                    edit(db, "rename", f"item-{i}", "My correction")
+                    edit(db, "note", f"item-{i}", "Keep this")
+        for j in order:
+            load_snapshot([snapshot(i, inputs[j]) for i, (inputs, _, _) in enumerate(cases)])
+        site = folder / "site"
+        published = {e["slug"]: e for e in json.loads((site / "index.json").read_text())["entries"]}
+        with closing(connect(folder)) as db:
+            for i, (inputs, (name, certainty), rule) in enumerate(cases):
+                slug = f"item-{i}"
+                context = (inputs, order)
+                assert (slug in published) == (rule != "omit"), context
+                if edited:
+                    assert tuple(
+                        db.execute(
+                            "SELECT corrected,note FROM entries WHERE slug=?", (slug,)
+                        ).fetchone()
+                    ) == ("My correction", "Keep this")
+                if rule == "omit":
+                    assert "excluded" in (site / "e" / (slug + ".html")).read_text()
+                    continue
+                entry = published[slug]
+                assert entry["name"] == ("My correction" if edited else name), context
+                assert entry["note"] == ("Keep this" if edited else "")
+                assert entry["certainty"] == certainty and entry["count"] == 5, context
+                assert entry["measurements"]["Identification"] == name, context
+                assert len(entry["examples"]) == int(rule == "keep"), context
+            omitted = {
+                r["slug"]: (r["name"], r["certainty"]) for r in db.execute("SELECT * FROM omitted")
+            }
+            assert omitted == {
+                f"item-{i}": (name, {"likely": 1, "measured": 2, "decoded": 3}[level])
+                for i, (_, (name, level), rule) in enumerate(cases)
+                if rule == "omit"
+            }
+            expected = sum(rule == "keep" for _, _, rule in cases)
+            assert db.execute("SELECT count(*) FROM examples").fetchone()[0] == expected
+            assert len(list((site / "media").glob("*.sigmf-data"))) == expected
+
+
+def test_upgrade_unknown_exclusion(tmp_path: Path):
+    import json
+
+    from airsweeper.web.gallery import migrate
+
+    with closing(sqlite3.connect(tmp_path / DB)) as db, db:
+        db.execute("CREATE TABLE omitted(slug TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO omitted VALUES('item')")
+    with closing(connect(tmp_path)) as db, db:
+        entry = {
+            "slug": "item",
+            "name": "Original",
+            "certainty": "likely",
+            "category": "signal",
+            "bands": ["VHF"],
+            "methods": [],
+            "measurements": {},
+            "where": "VHF",
+            "frequencies": [],
+            "alternatives": [],
+            "first": "2025",
+            "last": "2025",
+            "count": 1,
+            "strength": 12,
+            "examples": [],
+        }
+        for name, level, visible in (
+            ("Original", "likely", False),
+            ("AIS", "measured", False),
+            ("Original", "measured", True),
+        ):
+            entry.update(name=name, certainty=level)
+            (tmp_path / "index.json").write_text(json.dumps({"entries": [entry]}))
+            migrate(db, tmp_path)
+            assert db.execute("SELECT count(*) FROM sightings").fetchone()[0] == int(visible)

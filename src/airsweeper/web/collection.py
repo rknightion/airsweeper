@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS media(
  digest TEXT, data BLOB, PRIMARY KEY(example,role));
 CREATE TABLE IF NOT EXISTS reidentified(slug TEXT PRIMARY KEY, destination TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS legacy_examples(id TEXT PRIMARY KEY, original TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS omitted(slug TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS omitted(slug TEXT PRIMARY KEY, name TEXT, certainty INTEGER);
 """
 LEVELS = ("unidentified", "likely", "measured", "decoded")
 DB = "collection.sqlite"
@@ -65,6 +65,12 @@ def connect(folder: Path) -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(SCHEMA)
+    # Older collections kept only the link. Do not invent an identification.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if "certainty" not in {row["name"] for row in db.execute("PRAGMA table_info(omitted)")}:
+            db.execute("ALTER TABLE omitted ADD COLUMN name TEXT")
+            db.execute("ALTER TABLE omitted ADD COLUMN certainty INTEGER")
     return db
 
 
