@@ -4,11 +4,12 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_srd
+from airsweeper.synth import cc50
 from airsweeper.synth.srd import GENERATORS
 
 
 def exercise(module, mode):
-    gen = next(g for g in GENERATORS if g.type == mode)
+    gen = next(g for g in (*GENERATORS, *cc50.GENERATORS) if g.type == mode)
     rng = np.random.default_rng(7)
     rate = int(gen.rate_hz)
     x = gen.make(rng, 1.0)

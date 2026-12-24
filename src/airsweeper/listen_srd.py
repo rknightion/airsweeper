@@ -9,6 +9,7 @@ from airsweeper.model import Candidate, Span
 NAME = "listen_srd"
 VERSION = 1
 MODES = {
+    "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
     "e9ca": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "cc-76800": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
@@ -40,6 +41,14 @@ def bursts(iq, rate, mode):
 
 
 def frames(iq, rate, mode):
+    if mode == "cc-50000":
+        from airsweeper.detectors import cc50
+
+        if rate >= 125000 and len(iq) >= 0.002 * rate:
+            for a, b in cc50._ranges(iq, rate):
+                if frame := cc50._packet(iq[a:b], rate):
+                    yield float(a / rate), frame, float(cc50.RATE)
+        return
     for burst in bursts(iq, rate, mode):
         seen = set()
         for spec in srd.MODES:

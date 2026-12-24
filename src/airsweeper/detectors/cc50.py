@@ -17,13 +17,13 @@ from scipy import fft, ndimage
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
-from airsweeper.detectors.srd import _cc_fast
+from airsweeper.detectors.srd import _cc_fast, _Frame
 from airsweeper.model import Candidate, Certainty, Evidence, Fact
 
 RATE = 50000
 
 
-def _read(x: NDArray, fs: int) -> int | None:
+def _packet(x: NDArray, fs: int) -> _Frame | None:
     size = fft.next_fast_len(8 * len(x))
     p = abs(fft.fft(x, size))
     centre = round(size * RATE / (2 * fs))
@@ -47,8 +47,23 @@ def _read(x: NDArray, fs: int) -> int | None:
     for j in np.argsort(-np.mean(abs(soft), axis=1))[:3]:
         for frame in _cc_fast(soft[j], power[j]):
             if frame.checked:
-                return frame.size
+                return frame
     return None
+
+
+def _read(x: NDArray, fs: int) -> int | None:
+    return frame.size if (frame := _packet(x, fs)) else None
+
+
+def _ranges(x, fs):
+    power = ndimage.uniform_filter1d(abs(x) ** 2, round(0.0001 * fs))
+    peak = ndimage.maximum_filter1d(power, round(0.012 * fs))
+    mask = power > np.maximum(0.32 * peak, 2 * np.percentile(power, 10))
+    on = ndimage.maximum_filter1d(mask, round(0.00022 * fs))
+    for a, b in np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2):
+        if not 0.002 * fs < b - a < 0.045 * fs:
+            continue
+        yield a, b
 
 
 class Cc50:
@@ -71,13 +86,7 @@ class Cc50:
             x = subject.iq[piece]
             if len(x) < 0.002 * fs:
                 continue
-            power = ndimage.uniform_filter1d(abs(x) ** 2, round(0.0001 * fs))
-            peak = ndimage.maximum_filter1d(power, round(0.012 * fs))
-            mask = power > np.maximum(0.32 * peak, 2 * np.percentile(power, 10))
-            on = ndimage.maximum_filter1d(mask, round(0.00022 * fs))
-            for a, b in np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2):
-                if not 0.002 * fs < b - a < 0.045 * fs:
-                    continue
+            for a, b in _ranges(x, fs):
                 tried += 1
                 checked += _read(x[a:b], fs) is not None
                 if tried >= 32:
