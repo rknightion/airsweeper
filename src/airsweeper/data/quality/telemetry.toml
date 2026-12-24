@@ -11,7 +11,7 @@ crosscheck = ""
 [telemetry-4fsk]
 experimental = false
 weak = false
-floor = 0.4
+floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""

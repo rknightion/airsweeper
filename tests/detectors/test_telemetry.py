@@ -37,10 +37,12 @@ def test_telemetry_through_search(name: str) -> None:
         assert evidence.facts["bytes"] == 26 and evidence.facts["check"] == "CRC-16/X-25"
 
 
-def _channel(name: str, error: float, length: int, fault: str = "") -> Channel:
+def _channel(
+    name: str, error: float, length: int, fault: str = "", deviation: float = 1.0
+) -> Channel:
     gen = generators()[name]
     if name == "telemetry-4fsk":
-        make = partial(telemetry.four_level, fault=fault, length=length)
+        make = partial(telemetry.four_level, fault=fault, length=length, deviation=deviation)
     else:
         burst = (
             partial(telemetry.wize, length=length, fault=fault)
@@ -104,3 +106,19 @@ def test_short_input(samples: int) -> None:
     channel = _channel("wize-ld1200", 0.0, 63)
     channel.iq = channel.iq[:samples]
     assert not list(Telemetry().examine(channel, Context(0, 25000, channel.seconds)))
+
+
+@pytest.mark.parametrize("deviation", [0.8, 1.2])
+def test_four_level_tone_spacing(deviation: float) -> None:
+    channel = _channel("telemetry-4fsk", 0.005, 255, deviation=deviation)
+    (hit,) = Telemetry().examine(channel, Context(0, 25000, channel.seconds))
+    assert hit.type == "telemetry-4fsk" and hit.facts["bytes"] == 257
+
+
+@pytest.mark.parametrize("seed", [10001, 10002, 10003, 10004])
+def test_weak_four_level_frames(seed: int) -> None:
+    seen = harness.assert_named(
+        "telemetry-4fsk", Certainty.DECODED, snr_db=10, seed=seed, detectors=["telemetry"]
+    )
+    hit = harness.evidence(seen, "telemetry-4fsk")
+    assert hit and hit.facts["bytes"] == 26

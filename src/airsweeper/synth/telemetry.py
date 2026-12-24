@@ -77,7 +77,12 @@ def pn9(rng: np.random.Generator, *, fault: str = "") -> IQ:
 
 
 def four_level(
-    rng: np.random.Generator, seconds: float, *, fault: str = "", length: int = 24
+    rng: np.random.Generator,
+    seconds: float,
+    *,
+    fault: str = "",
+    length: int = 24,
+    deviation: float = 1.0,
 ) -> IQ:
     """Scrambled HDLC over four tones, with flags between frames."""
     count = round(seconds * RATE)
@@ -95,7 +100,7 @@ def four_level(
         encoded.append(bit ^ encoded[-12] ^ encoded[-17])
     bits = np.array(encoded[17 : 17 + 2 * (size // 2)], np.uint8)
     tones = np.array([1710.0, -1710.0, 570.0, -570.0])[2 * bits[::2] + bits[1::2]]
-    return fm(ndimage.gaussian_filter1d(np.repeat(tones, 10), 2)[:count], RATE)
+    return fm(deviation * ndimage.gaussian_filter1d(np.repeat(tones, 10), 2)[:count], RATE)
 
 
 GENERATORS = (

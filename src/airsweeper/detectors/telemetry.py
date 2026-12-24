@@ -86,6 +86,46 @@ def _wize(symbols: Bits) -> int | None:
     return length if crc ^ 255 == data[-1] else None
 
 
+def _four_taps(rate: int) -> Floats:
+    """Shape the received pulse to a raised cosine with 50% roll-off."""
+    # Frequency in cycles per symbol. Compensate for the rectangular
+    # symbol and Gaussian smoothing (about a fifth of a symbol).
+    f = np.linspace(0, 0.75, 65)
+    target = np.cos(np.pi * np.maximum(f - 0.25, 0)) ** 2
+    pulse = np.sinc(f) * np.exp(-0.5 * (2 * np.pi * 0.2 * f) ** 2)
+    return signal.firwin2(
+        2 * round(6 * rate / 4800) + 1,
+        np.r_[4800 * f, rate / 2],
+        np.r_[target / pulse, 0],
+        fs=rate,
+    )
+
+
+def _four_levels(soft: Floats, step: float) -> Bits:
+    """Measure the phase at symbol boundaries, in units of one tone spacing."""
+    # Estimate tone spacing from a first pass. Keep the nominal
+    # spacing within 3%, where noisy decisions can bias the fit.
+    edge = np.mean(np.abs(soft))
+    tones = np.digitize(soft, [-edge, 0, edge]) - 1.5
+    tones -= tones.mean()
+    fitted = float(tones @ soft) / max(1.0, float(tones @ tones))
+    if abs(fitted - step) > 0.03 * step:
+        step = fitted
+    if step <= 0:
+        return np.zeros(soft.size, np.uint8)
+    # All four tones have the same fractional part. Use it to remove
+    # residual tuning error without assuming equal numbers of each tone.
+    levels = soft / step + 1.5
+    levels -= np.angle(np.mean(np.exp(2j * np.pi * levels))) / (2 * np.pi)
+    # Adjacent discriminator samples share a phase error with opposite
+    # signs. Sum them to cancel it. Follow slow phase drift locally,
+    # then subtract just the fractional error at each boundary.
+    turns = np.exp(2j * np.pi * np.cumsum(levels))
+    reference = np.convolve(turns, np.ones(31), "same")
+    residual = np.angle(turns * reference.conj()) / (2 * np.pi)
+    return np.clip(np.rint(levels - np.diff(residual, prepend=0)), 0, 3).astype(np.uint8)
+
+
 def _sample(iq: np.ndarray, rate: int, baud: int, width: float) -> Iterator[Bits]:
     """Fit the clock once per burst. Try the phases with the clearest tones first."""
     if rate <= 2 * width:
@@ -94,25 +134,26 @@ def _sample(iq: np.ndarray, rate: int, baud: int, width: float) -> Iterator[Bits
     base = iq * np.exp(-1j * offset * np.arange(iq.size))
     filtered = signal.fftconvolve(base, signal.firwin(129, width, fs=rate), "same")
     track = np.angle(filtered[1:] * filtered[:-1].conj()) * rate / (2 * np.pi)
-    level = signal.fftconvolve(track, signal.firwin(81, 0.65 * baud, fs=rate), "same")
+    taps = _four_taps(rate) if baud == 4800 else signal.firwin(81, 0.65 * baud, fs=rate)
+    level = signal.fftconvolve(track, taps, "same")
     trim = round(rate * 0.002)
     period = _packet_period(level[trim:-trim], rate / baud, 0.01)
     samples = np.arange(level.size)
+    if baud == 4800:
+        # The energy peaks at symbol centres. Fit one phase before checking any FCS.
+        peak = np.sum(level**2 * np.exp(2j * np.pi * samples / period))
+        phase = np.angle(peak) / (2 * np.pi) % 1
+        positions = np.arange(phase * period, level.size - 1, period)
+        soft = np.interp(positions, samples, level)
+        yield _four_levels(soft, 1140 * rate / (baud * period))
+        return
     grids = []
     for phase in (0, 0.25, 0.5, 0.75):
         positions = np.arange(phase * period, level.size - 1, period)
         grids.append(np.interp(positions, samples, level))
     for values in sorted(grids, key=np.std, reverse=True):
-        yield _slice(values, baud)
-
-
-def _slice(values: Floats, baud: int) -> Bits:
-    low, high = np.percentile(values, [10, 90])
-    values = values - (low + high) / 2
-    if baud == 2400:
-        return (values > 0).astype(np.uint8)
-    edge = (high - low) / 3
-    return np.digitize(values, [-edge, 0, edge]).astype(np.uint8)
+        low, high = np.percentile(values, [10, 90])
+        yield (values > (low + high) / 2).astype(np.uint8)
 
 
 def _lengths(symbols: Bits) -> list[int]:
@@ -136,7 +177,7 @@ def _match(bits: Bits, pattern: Bits, errors: int) -> Iterator[int]:
 
 class Telemetry:
     name = "telemetry"
-    version = 1
+    version = 2
     scope = "channel"
     needs: tuple[str, ...] = ()
     types = ("wize-ld1200", "pn9-2400", "telemetry-4fsk")
@@ -180,8 +221,8 @@ class Telemetry:
                     if matches and min(matches) <= 160:
                         errors.append(min(matches))
                         break
-            choices = [_lengths(s) for s in _sample(burst.iq, subject.rate_hz, 4800, 5700)]
-            frames.extend(max(choices, key=len, default=[]))
+            for symbols in _sample(burst.iq, subject.rate_hz, 4800, 4500):
+                frames.extend(_lengths(symbols))
         if meters:
             size = max(meters)
             yield Evidence(
