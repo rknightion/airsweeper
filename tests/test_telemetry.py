@@ -66,7 +66,7 @@ def test_dashboard_uses_exported_metrics(receiver):
     ot.init("example")
     job = ot.start()
     job.phase("decode")
-    job.stage("decode", 1, "dmr", passed=2, failed=1)
+    job.stage("decode", 1, "dmr", passed=2, failed=1, results=2)
     job.rows(2)
     job.finish(seconds=3)
     ot.update(files_waiting=1, seconds_waiting=3, finish_time=100, input_wait=2, memory=1000)
@@ -110,7 +110,8 @@ def test_dashboard_uses_exported_metrics(receiver):
             names = re.findall(r"\b[a-zA-Z_:][\w:]*?(?=\{)|\bradio_job_\w+", expr)
             assert names, expr
             required.update(names)
-    assert required and required <= exported, required - exported
+    assert "radio_job_results_total" in required
+    assert required <= exported, required - exported
 
 
 def test_overlapping(receiver):
@@ -487,3 +488,33 @@ def test_dashboard_separates_processes_with_the_same_role():
             options = organise["spec"]["options"]
             assert options["renameByName"]["service_instance_id"] == "Instance"
             assert not options["excludeByName"].get("service_instance_id")
+
+
+def test_reader_results(receiver):
+    ot.init("example", decoders=["packet-ax25"])
+    job = ot.start(kind="worker")
+    for version, results in [(1, 2), (1, 3), (2, 0)]:
+        job.stage("decode", 0.5, "packet-ax25", version=version, build="a" * 64, results=results)
+    job.stage("decode", 1, "other", version="private", build="private", results=-1)
+    job.finish()
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    summaries = [s for s in spans if s.name == "decode"]
+    assert len(summaries) == 3
+    attrs = [{a.key: a.value for a in s.attributes} for s in summaries]
+    assert sorted(
+        (
+            a["radio.decoder.version"].int_value,
+            a["radio.results"].int_value,
+            a["radio.duration"].double_value,
+        )
+        for a in attrs
+        if "radio.decoder.version" in a
+    ) == [(1, 5, 1.0), (2, 0, 0.5)]
+    assert sum(a.get("radio.decoder.build") is not None for a in attrs) == 2
+    assert "private" not in str((logs, spans, metrics))
+    assert "a" * 64 not in str(metrics)
+    assert "radio.decoder.version" not in str(metrics)
+    assert sum(r.body.string_value == "reader" and bool(r.trace_id) for r in logs) == 2
+    results_metric = next(m for m in metrics if m.name == "radio.job.results")
+    assert sum(p.as_int for p in results_metric.sum.data_points) == 5
