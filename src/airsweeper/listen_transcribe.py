@@ -1,6 +1,7 @@
 """Local transcription of clear offline calls. Never send results to the survey or search copy."""
 
 import argparse
+import fcntl
 import json
 import math
 import re
@@ -11,15 +12,18 @@ import sys
 import time
 import tomllib
 from collections import Counter
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
 
-from airsweeper import listen_store
+from airsweeper import listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
+from airsweeper.listen_parakeet import Parakeet
+from airsweeper.listen_speakers import Speakers
 
 VERSION = "1"
 
@@ -77,7 +81,7 @@ def _request(endpoint: str, model: str, mp3: bytes) -> dict:
         client.close()
 
 
-def _pcm(mp3: bytes) -> np.ndarray:
+def _pcm(mp3: bytes, rate: int = AUDIO_HZ) -> np.ndarray:
     raw = subprocess.run(
         [
             "ffmpeg",
@@ -91,7 +95,7 @@ def _pcm(mp3: bytes) -> np.ndarray:
             "-ac",
             "1",
             "-ar",
-            str(AUDIO_HZ),
+            str(rate),
             "-f",
             "s16le",
             "pipe:1",
@@ -125,6 +129,25 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", text.casefold())
 
 
+def _plausible(text, start, end, audio):
+    words = _words(text)
+    return not (
+        not words
+        or " ".join(words)
+        in {
+            "thank you",
+            "thanks",
+            "thanks for watching",
+            "thank you for watching",
+            "goodbye",
+            "bye",
+        }
+        or len(words) > 6 * (end - start) + 1
+        or len(set(words)) * 2 < len(words)
+        or not _heard(audio[int(start * AUDIO_HZ) : int(end * AUDIO_HZ)])
+    )
+
+
 def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float] | None:
     if not isinstance(result, dict):
         raise TypeError
@@ -147,22 +170,7 @@ def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float]
         quiet = float(segment.get("no_speech_prob", 1))
         if not (-0.5 <= logp <= 0 and 0 <= quiet <= 0.2):
             return None
-        words = _words(text)
-        if (
-            not words
-            or " ".join(words)
-            in {
-                "thank you",
-                "thanks",
-                "thanks for watching",
-                "thank you for watching",
-                "goodbye",
-                "bye",
-            }
-            or len(words) > 6 * (end - start) + 1
-            or len(set(words)) * 2 < len(words)
-            or not _heard(audio[int(start * AUDIO_HZ) : int(end * AUDIO_HZ)])
-        ):
+        if not _plausible(text, start, end, audio):
             return None
         trust = min(trust, math.exp(logp), 1 - quiet)
         kept.append({"start": start, "end": end, "text": text.strip()})
@@ -174,11 +182,19 @@ def _candidate(result: dict, audio: np.ndarray) -> tuple[str, list[dict], float]
     return language, kept, trust
 
 
-def _read(mp3: bytes, config: Settings) -> tuple:
+def _read(mp3: bytes, config: Settings | Parakeet) -> tuple:
     audio = _pcm(mp3)
     if not _heard(audio):
         return "no_speech", None, None, "[]", 0.0
     unclear = ("speech_not_understood", None, None, "[]", 0.0)
+    if isinstance(config, Parakeet):
+        proposal = config.candidate(mp3)
+        if not proposal:
+            return unclear
+        segment, trust = proposal
+        if not _plausible(segment["text"], segment["start"], segment["end"], audio):
+            return unclear
+        return "transcribed", segment["text"], "en", json.dumps([segment]), trust
     first = _candidate(_request(config.endpoint, config.model, mp3), audio)
     if first is None:
         return unclear
@@ -214,7 +230,29 @@ CREATE VIEW IF NOT EXISTS transcript_document AS
 """
 
 
-def _process(db: sqlite3.Connection, run: int, config: Settings, call: int | None, counts: Counter):
+@contextmanager
+def _gpu(lock):
+    if not lock:
+        yield
+        return
+    with Path(lock).open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        free = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], timeout=5
+        )
+        if int(free) < 6144:
+            raise BlockingIOError
+        yield
+
+
+def _process(
+    db: sqlite3.Connection,
+    run: int,
+    config: Settings | Parakeet,
+    call: int | None,
+    counts: Counter,
+    lock=None,
+):
     db.executescript(_SCHEMA)
     version = (VERSION, config.model, config.version, config.verifier, config.verifier_version)
     last = 0 if call is None else call - 1
@@ -231,7 +269,15 @@ def _process(db: sqlite3.Connection, run: int, config: Settings, call: int | Non
         if row is None:
             return
         last = row["id"]
-        result = _read(Path(row["mp3"]).read_bytes(), config)
+        try:
+            with _gpu(lock):
+                result = _read(Path(row["mp3"]).read_bytes(), config)
+        except BlockingIOError:
+            counts["deferred"] += 1
+            return
+        except FileNotFoundError, subprocess.CalledProcessError:
+            counts["failed"] += 1
+            continue
         # No write lock during inference. Discard the result if harvest replaced the call.
         with db:
             saved = db.execute(
@@ -256,17 +302,55 @@ def command(argv: list[str]) -> int:
         "--config", type=Path, required=True, help="TOML file with a [speech] section"
     )
     parser.add_argument("--call", type=int, help="one calls.id")
+    parser.add_argument("--watch", action="store_true", help="poll the store every 15 seconds")
     args = parser.parse_args(argv)
-    counts = Counter()
-    start = time.monotonic()
+    if args.watch and args.call is not None:
+        parser.error("--watch processes the whole queue")
+
     try:
-        config = Settings(**tomllib.loads(args.config.read_text())["speech"])
+        settings = tomllib.loads(args.config.read_text())
+        backend = settings["speech"]
+        config = Parakeet(**backend) if "directory" in backend else Settings(**backend)
+        lock = settings.get("gpu", {}).get("lock")
+        if args.watch and isinstance(config, Settings) and not lock:
+            raise ValueError
         if not args.database.is_file():
             raise ValueError
-        with listen_store.run(args.database, vars(config), "transcribe") as (db, run):
-            _process(db, run, config, args.call, counts)
+        speakers = Speakers(settings.get("speakers", {}).get("model", ""))
+        telemetry.init("radio-transcribe", source=__file__, decoders=("transcribe",))
+        with listen_store.run(args.database, asdict(config), "transcribe") as (db, run):
+            while True:
+                counts = Counter()
+                start = time.monotonic()
+                job = telemetry.start(kind="command")
+                job.phase("decode")
+                try:
+                    _process(db, run, config, args.call, counts, lock)
+                    if args.call is None:
+                        counts["labels"] = speakers.update(db)
+                except BaseException:
+                    job.finish(error=RuntimeError("speech job failed"))
+                    raise
+                elapsed = time.monotonic() - start
+                job.stage(
+                    "decode",
+                    elapsed,
+                    decoder="transcribe",
+                    passed=counts["transcribed"],
+                    results=counts["transcribed"],
+                    failed=counts["failed"],
+                )
+                job.rows(counts["transcribed"])
+                job.finish()
+                if any(counts.values()) or not args.watch:
+                    print(json.dumps(dict(counts, seconds=round(elapsed, 3))), flush=True)
+                if not args.watch:
+                    return int(bool(counts["failed"] or counts["deferred"]))
+                time.sleep(15)
     except (
         OSError,
+        ImportError,
+        RuntimeError,
         HTTPException,
         subprocess.SubprocessError,
         sqlite3.Error,
@@ -277,5 +361,5 @@ def command(argv: list[str]) -> int:
     ) as error:
         print(f"Transcription failed ({type(error).__name__})", file=sys.stderr)
         return 1
-    print(json.dumps(dict(counts, seconds=round(time.monotonic() - start, 3))))
-    return 0
+    finally:
+        telemetry.shutdown()

@@ -141,3 +141,50 @@ def test_unreliable_speech_is_not_searchable(change):
 def test_only_loopback(host):
     with pytest.raises(ValueError):
         listen_transcribe.Settings(f"http://{host}:9000/transcribe", "one", "1", "two", "1")
+
+
+def test_speakers_reset_and_prefer_radio(tmp_path, monkeypatch):
+    from airsweeper.listen_speakers import Speakers
+
+    speakers = Speakers("model")
+    vectors = {
+        "a": np.array([1.0, 0.0]),
+        "b": np.array([0.0, 1.0]),
+        "uncertain": np.array([0.7, 0.7]),
+    }
+    monkeypatch.setattr(speakers, "_voice", vectors.__getitem__)
+    with closing(sqlite3.connect(tmp_path / "test.db")) as db:
+        db.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE conversation_members(conversation,ordinal,call BIGINT PRIMARY KEY,copy_of);
+        CREATE TABLE calls(id,protocol,source,mp3,encrypted);
+        CREATE TABLE call_transcripts(call,status);
+        INSERT INTO calls VALUES(1,'dmr','one','unavailable',0),(2,'dmr','two','unavailable',0),
+        (3,'dmr','one','unavailable',0),(4,'nfm',NULL,'a',0),(5,'nfm',NULL,'b',0),
+        (6,'nfm',NULL,'a',0),(7,'nfm',NULL,'uncertain',0),(8,'dmr',NULL,'b',0);
+        INSERT INTO conversation_members SELECT CASE WHEN id<4 THEN 'first' WHEN id=8 THEN 'last'
+        ELSE 'second' END,id,id,NULL FROM calls;
+        INSERT INTO call_transcripts SELECT id,'speech_not_understood' FROM calls;
+        """)
+        assert speakers.update(db) == 8
+        assert speakers.update(db) == 0
+        assert db.execute(
+            "select label,method from transcript_speakers order by call"
+        ).fetchall() == [
+            ("speaker 1", "radio"),
+            ("speaker 2", "radio"),
+            ("speaker 1", "radio"),
+            ("speaker 1", "audio"),
+            ("speaker 2", "audio"),
+            ("speaker 1", "audio"),
+            (None, "unknown"),
+            ("speaker 1", "audio"),
+        ]
+        db.execute("delete from conversation_members")
+        assert db.execute("select count(*) from transcript_speakers").fetchone() == (0,)
+
+
+def test_gpu_budget_defers_before_inference(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: b"5100")
+    with pytest.raises(BlockingIOError), listen_transcribe._gpu(tmp_path / "gpu.lock"):
+        pytest.fail("started a speech request below the reserve")

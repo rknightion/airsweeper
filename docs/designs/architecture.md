@@ -139,6 +139,41 @@ job do not read this view. A `no_speech` or `speech_not_understood` row has no t
 These results count as complete too. Each call commits separately. Rerun after an error to
 resume. Changing either model version replaces each result on success.
 
+### Continuous transcription
+
+Use the user unit in `deploy/airsweeper-transcribe.service` with the paths of your private
+database, installed executable and settings. It checks every 15 seconds. Restart it after
+changing settings. The unit has no visible CUDA devices. For an external speech server
+set its own memory limit too. Add a `[gpu]` section with `lock` set to the path shared by
+all batch jobs on a single NVIDIA card. The watcher requires this for HTTP. It takes the
+lock for one call and defers work if another job holds it or less than 6 GiB is free.
+
+For a CPU-only service install `sherpa-onnx` in the same environment and use this configuration
+instead. The directory holds the local Parakeet TDT integer export with the encoder, decoder
+and joiner named `encoder.int8.onnx`, `decoder.int8.onnx` and `joiner.int8.onnx`, plus its
+token list. No model is downloaded by the service.
+
+```toml
+[speech]
+directory = "/opt/speech/parakeet"
+version = "v3-int8"
+
+[speakers]
+model = "/opt/speech/wespeaker.onnx"
+```
+
+This profile assumes English. For speech of up to 30 seconds it compares a first reading with
+a second at a slightly different speed. The lowest token probability in either reading sets
+the trust score. Longer speech and uncertain readings stay without text. The MP3 is unchanged.
+Only aggregate counts and timings go to job telemetry. Set the usual OTLP environment variables
+and install the telemetry extra to export them.
+
+When conversation membership exists, the worker numbers speakers in transmission order
+within each conversation. It uses the source radio first. For analogue or anonymous calls
+the optional WeSpeaker model needs Sherpa ONNX metadata. One transmission is treated as
+one turn. A short or ambiguous voice can stay unlabelled. The worker discards the acoustic
+vectors at the end of the conversation and stores only labels and methods in `transcript_speakers`.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
