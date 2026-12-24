@@ -611,7 +611,7 @@ class _Providers:
             "attrs": attrs,
             "phase": "queue",
             "intervals": {},
-            "phase_start": None,
+            "phase_start": stamp,
             "skipped": False,
             "start": stamp,
             "stages": Counter(),
@@ -672,8 +672,6 @@ class _Providers:
 
     @staticmethod
     def interval(job, stamp):
-        if job["phase_start"] is None:
-            return
         phase = job["phase"]
         first, _, elapsed = job["intervals"].get(phase, (job["phase_start"], stamp, 0))
         job["intervals"][phase] = (first, stamp, elapsed + stamp - job["phase_start"])

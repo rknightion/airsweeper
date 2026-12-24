@@ -69,7 +69,15 @@ def test_overlapping(receiver):
     first.finish(seconds=4)
     ot.shutdown()
     logs, spans, metrics = signals(receiver)
-    assert len(spans) == 4
+    assert sorted(s.name for s in spans) == [
+        "decode",
+        "queue",
+        "queue",
+        "queue",
+        "recording",
+        "recording",
+        "worker",
+    ]
     child = next(s for s in spans if s.name == "worker")
     assert child.trace_id.hex() == first.token["traceId"] != other.token["traceId"]
     assert child.parent_span_id.hex() == first.token["spanId"] == child.links[0].span_id.hex()
@@ -96,8 +104,11 @@ def test_exception_reported_once(receiver):
     parent.finish(error="ValueError", reported=True)
     ot.shutdown()
     logs, spans, _ = signals(receiver)
-    assert sorted(s.name for s in spans) == ["recording", "worker", "write"]
-    assert all(s.status.code == 2 for s in spans)
+    assert sorted(s.name for s in spans) == ["queue", "queue", "recording", "worker", "write"]
+    worker = next(s for s in spans if s.name == "worker")
+    for span in spans:
+        left_queue = span.name == "queue" and span.parent_span_id == worker.span_id
+        assert span.status.code == (0 if left_queue else 2)
     assert sum(len(s.events) for s in spans) == 1
     (error,) = [r for r in logs if r.body.string_value == "failure"]
     attrs = {a.key: a.value.string_value for a in error.attributes}
@@ -145,8 +156,8 @@ signal.pause()
         proc.terminate()
         assert proc.wait(timeout=4) == -signal.SIGTERM
     logs, spans, _ = signals(receiver)
-    assert len(spans) == 1 and spans[0].trace_id.hex() == trace
-    assert spans[0].status.code == 2
+    assert sorted(s.name for s in spans) == ["queue", "recording"]
+    assert all(s.trace_id.hex() == trace and s.status.code == 2 for s in spans)
     assert [r.body.string_value for r in logs].count("failure") == 1
 
 
@@ -211,3 +222,46 @@ def test_skipped_recording(receiver):
     assert any(s.name == "stage" and s.end_time_unix_nano >= s.start_time_unix_nano for s in spans)
     total = next(m for m in metrics if m.name == "radio.job.files.done")
     assert total.gauge.data_points[0].as_int == 0
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("outcome", ["load", "finish", "failure"])
+def test_queue_starts_at_recording_start(receiver, monkeypatch, explicit, outcome):
+    import time
+    from types import SimpleNamespace
+
+    now = time.time_ns()
+    clock = SimpleNamespace(time_ns=lambda: now, monotonic=time.monotonic)
+    monkeypatch.setattr(ot, "time", clock)
+    ot.init("example")
+    job = ot.start()
+    now += 1_000_000_000
+    if explicit:
+        job.phase("queue")
+    now += 2_000_000_000
+    if outcome == "load":
+        job.phase("load")
+        now += 4_000_000_000
+    job.finish(error=ValueError() if outcome == "failure" else None)
+    ot.shutdown()
+
+    _, spans, metrics = signals(receiver)
+    (root,) = [s for s in spans if s.name == "recording"]
+    (queued,) = [s for s in spans if s.name == "queue"]
+    assert queued.parent_span_id == root.span_id
+    assert queued.start_time_unix_nano == root.start_time_unix_nano
+    assert queued.end_time_unix_nano - queued.start_time_unix_nano == 3_000_000_000
+    assert queued.status.code == (2 if outcome == "failure" else 0)
+    if outcome == "load":
+        (load,) = [s for s in spans if s.name == "load"]
+        assert queued.end_time_unix_nano == load.start_time_unix_nano
+        assert load.end_time_unix_nano == root.end_time_unix_nano
+    else:
+        assert queued.end_time_unix_nano == root.end_time_unix_nano
+    duration = [m for m in metrics if m.name == "radio.job.stage.duration"][-1]
+    totals = {
+        next(a.value.string_value for a in p.attributes if a.key == "radio.phase"): p.sum
+        for p in duration.histogram.data_points
+    }
+    assert totals == ({"queue": 3, "load": 4} if outcome == "load" else {"queue": 3})
+    assert sum(totals.values()) == (root.end_time_unix_nano - root.start_time_unix_nano) / 1e9
