@@ -33,3 +33,13 @@ def test_observations(bits):
     assert not list(
         listen_pulses.read(x * np.exp(2j * np.pi * 0.455 * np.arange(len(x))) + noise, rate, mode)
     )
+
+
+def test_pattern_below_another_burst():
+    gen = next(g for g in srd.GENERATORS if g.type == "fsk-2504")
+    x = gen.make(np.random.default_rng(7), 1.0)
+    rate = int(gen.rate_hz)
+    mixture = np.concatenate([np.full(rate // 100, 100 + 0j), np.zeros(rate // 100), x])
+    rows = list(listen_pulses.read(mixture, rate, "fsk-2504"))
+    assert rows
+    assert all(t >= 0.02 and check is None for t, check, _ in rows)
