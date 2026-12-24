@@ -85,11 +85,14 @@ link control passes its check. A checked encryption indication for the call
 takes precedence over a clear link, in either order. It can come from the
 service options in a voice header, embedded link or terminator, a privacy
 header, or the decoder’s per-call encryption indication. Checked bursts must
-match one call by time, slot and available identifiers. The reader allows
+match one call on the same channel by time, slot, colour code and available
+source and destination identifiers. Embedded indications use the time of
+the burst that carried them. The reader allows
 120 ms either side of the estimated audio interval. If no call matches or
 several do, the indication gets its own metadata row and the audio is kept.
-An untimed decoder event can identify a single WAV by its source and
-destination only when that pair is unique.
+An untimed decoder event needs a known source and destination and one
+matching WAV. The reader also checks the event’s slot and colour code
+where available.
 
 ## Read DMR data without exporting voice
 

@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 
 import numpy as np
+import pytest
 
 from airsweeper import cli, listen_dmr
 from airsweeper.synth import trunking
@@ -473,7 +474,9 @@ def test_only_checked_encryption_blocks_voice(tmp_path):
     assert saved.encrypted is False and saved.wav == call.wav
 
 
-def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
+@pytest.mark.parametrize("colour", [5, 6])
+@pytest.mark.parametrize("code", ["CC 05", ""])
+def test_late_emb_privacy_after_damaged_fragment(tmp_path, colour, code):
     from airsweeper.listen.decoder import Call
     from airsweeper.listen.sync import Transmission
     from airsweeper.synth import fourfsk as f
@@ -481,7 +484,7 @@ def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
     rng = np.random.default_rng(9)
     bursts = f.dmr_superframe(rng, f.BS_VOICE)
     bursts[1][108] ^= 1
-    private = f.by_rows(f.bits_of(f.COLOUR << 3 | 4, 7), f.RESIDUE_16_7, 9)
+    private = f.by_rows(f.bits_of(colour << 3 | 4, 7), f.RESIDUE_16_7, 9)
     bursts[5][108:116], bursts[5][148:156] = private[:8], private[8:]
     idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
     first = [idle, f.dmr_header(f.LC_HEADER, f.BS_DATA), *bursts, idle]
@@ -491,9 +494,17 @@ def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
     assert len(rows) == 1 and not rows[0][2]["protected"]
     assert len(privacy) == 1
     tx = Transmission(0, len(iq), 0, "dmr")
-    call = Call(tmp_path / "audio.wav", 0, 0.36, slot=1)
-    held, _ = _voice_call(call, rows, tx, privacy)
-    assert held.encrypted is True and held.wav is None
+    call = Call(tmp_path / "audio.wav", 0, 0.5, slot=1, code=code)
+    (voice, fields), *separate = listen_dmr.voice_calls([call], rows, tx, privacy)
+    assert fields["colour"] == 5
+    if colour == 5:
+        assert voice.encrypted is True and voice.wav is None and not separate
+    else:
+        assert voice.encrypted is False and voice.wav == call.wav
+        [(event, info)] = separate
+        assert event.encrypted and event.slot == 1 and info["colour"] == 6
+        # The indication is on burst F, six slot cycles after the link header.
+        assert abs(event.sample / 48000 - rows[0][0] - 0.36) < 0.001
 
 
 def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
@@ -512,3 +523,32 @@ def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
     saved, _ = _voice_call(anonymous, rows, tx, decoded=calls)
     assert saved.encrypted is None and saved.wav == anonymous.wav
     assert not saved.source and not saved.talkgroup
+
+
+def test_pi_destination_stays_with_the_checked_burst(tmp_path):
+    from airsweeper.listen.decoder import Call
+    from airsweeper.listen.sync import Transmission
+    from airsweeper.synth.dmr_data import signalling
+
+    iq = signalling(np.random.default_rng(9), [(0, bytes(7) + (23).to_bytes(3))])
+    rows, _ = listen_dmr.read(iq, 48000)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    call = Call(tmp_path / "audio.wav", 0, 0.2, slot=1, talkgroup="24", code="CC 05")
+    (voice, _), (event, fields) = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.wav == call.wav and voice.encrypted is None
+    assert event.talkgroup == "23" and event.encrypted and fields["colour"] == 5
+    assert fields["parties"][0]["value"] == "23"
+
+
+@pytest.mark.parametrize("other", [{"slot": 2}, {"colour": 6}])
+def test_other_slot_or_colour_cannot_retime_a_wav(monkeypatch, tmp_path, other):
+    from airsweeper.listen.decoder import Call, _locate
+    from airsweeper.listen.sync import Transmission
+
+    link = {"type": "voice link header", "source": 1, "destination": 2, "slot": 1, "colour": 5}
+    link.update(other)
+    monkeypatch.setattr(listen_dmr, "read", lambda *_: ([(6, "checked", link)], (1, 0)))
+    tx = Transmission(0, 8 * 48000, 0, "dmr")
+    call = Call(tmp_path / "audio.wav", 0, 1, 1, "2", "1", "CC 05")
+    calls, _ = _locate(tx, np.zeros(tx.stop, "c8"), [call], [])
+    assert calls == [call]

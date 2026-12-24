@@ -110,7 +110,9 @@ def signalling(rng, controls):
     for kind, raw in controls:
         b = np.unpackbits(np.frombuffer(raw, np.uint8))
         check = (
-            crc(b, 0x1021, 16) ^ 65535 ^ {3: 0xA5A5, 4: 0xAAAA, 5: 0, 6: 0xCCCC, 11: 0x3333}[kind]
+            crc(b, 0x1021, 16)
+            ^ 65535
+            ^ {0: 0x6969, 3: 0xA5A5, 4: 0xAAAA, 5: 0, 6: 0xCCCC, 11: 0x3333}[kind]
         )
         slots.append(dmr_data(kind, np.r_[b, bits_of(check, 16)], BS_DATA))
     idle = dmr_data(DATA_IDLE, IDLE, BS_DATA)

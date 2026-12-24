@@ -321,7 +321,9 @@ def test_dmr_encryption_belongs_to_one_call(
 
     def read(iq, rate, *, privacy):
         if signal == "embedded":
-            privacy.append((at, 1))
+            privacy.append(
+                (at, {"type": "privacy header", "protected": True, "slot": 1, "colour": 5})
+            )
         return rows, (len(rows), 0)
 
     tx = Transmission(0, 8 * RATE, 0, "dmr")
@@ -370,3 +372,25 @@ def test_untimed_decoder_event_cannot_block_two_wavs_for_one_pair(tmp_path):
     assert sum(call.wav is not None for call in calls) == 2
     [event] = [call for call in calls if call.encrypted]
     assert event.wav is None and event.source == "2" and event.talkgroup == "1"
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_decoder_event_keeps_its_own_slot_and_colour(tmp_path, slot):
+    import wave
+
+    from airsweeper.listen.decoder import Dsd
+    from airsweeper.listen.sync import Transmission
+
+    (tmp_path / "calls").mkdir()
+    with wave.open(str(tmp_path / "calls/1_TGT_1_SRC_2.wav"), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(16000))
+    (tmp_path / "diagnostics").write_text("SLOT 1 TGT=1 SRC=2")
+    (tmp_path / "events").write_text(
+        f"TGT: 1; SRC: 2; CC: 06; ENC; Slot {slot}; \nTGT: 1; SRC: 2; CC: 05; Slot 1; \n"
+    )
+    calls, _ = Dsd().read(tmp_path, Transmission(0, 8 * RATE, 0, "dmr"))
+    voice, event = calls
+    assert voice.wav and voice.slot == 1 and not voice.encrypted
+    assert voice.code == ("CC 05" if slot == 2 else "")
+    assert event.encrypted and event.code == "CC 06" and event.slot == slot

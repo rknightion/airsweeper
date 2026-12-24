@@ -12,7 +12,7 @@ from scipy import signal
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 5
+VERSION = 6
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 SYNCS = {
@@ -99,7 +99,7 @@ def _embedded(dibits):
         word, distance = radio.residue_16_7().nearest(int(radio.number(np.r_[bits[:8], bits[40:]])))
         if not distance and word & 4 and word & 3 == lcss:
             # An exact privacy indication vetoes audio even if the LC is incomplete.
-            return word >> 3, None
+            return word >> 3, None, step
         if step == 5 or distance or word & 7 != lcss or colour not in (None, word >> 3):
             # Keep looking for privacy even after a damaged fragment.
             continue
@@ -110,7 +110,7 @@ def _embedded(dibits):
     lc = radio._embedded_control(parts)
     if lc is None or lc[0] & 192 or (lc[1] and tuple(lc[:2]) not in _VENDOR_LINKS):
         return None
-    return colour, bytes(lc.astype(np.uint8))
+    return colour, bytes(lc.astype(np.uint8)), 0
 
 
 def _alias(frames):
@@ -324,6 +324,8 @@ def _bursts(x, fs):
                     short = _short_link(dibits, b)
         if attrs["kind"] == "voice" and (embedded := _embedded(dibits)):
             attrs.update(colour=embedded[0], slot_type=None)
+            if embedded[2]:
+                attrs["privacy_step"] = embedded[2]
             yield j, attrs, embedded[1]
         if attrs["kind"] == "data" and j >= 50 and j + 290 < len(fm):
             code = 0
@@ -508,7 +510,13 @@ def _activity(data):
 
 def _fields(raw, kind):
     if kind == 0:
-        return {"type": "privacy header", "protected": True}
+        # PI destination group occupies bits 56 to 79.
+        return {
+            "type": "privacy header",
+            "protected": True,
+            "destination": int.from_bytes(raw[7:10]) or None,
+            "group": True,
+        }
     if kind == 11:
         return _lip(raw[:10])
     if kind == 6:
@@ -706,7 +714,19 @@ def read(iq, rate, mode="dmr", *, privacy=None):
             key = attrs.get("slot"), attrs["colour"]
             if kind is None and dibits is None:
                 if privacy is not None:
-                    privacy.append((t, key[0]))
+                    # The A sync owns this chunk, but EMB is on B through F.
+                    at = t + attrs["privacy_step"] * 288 * SPS / RATE
+                    privacy.append(
+                        (
+                            at,
+                            {
+                                "type": "privacy header",
+                                "protected": True,
+                                "slot": key[0],
+                                "colour": key[1],
+                            },
+                        )
+                    )
                 continue
             previous_control = controls.pop(key, None)
             if kind == 5 and previous_control:
@@ -1224,7 +1244,12 @@ def _can_take_link(call, sample, link):
     margin = round(0.12 * RATE)
     if not call.sample - margin <= sample <= call.sample + round(call.seconds * RATE) + margin:
         return False
-    slot = link["slot"]
+    return matches_identity(call, link)
+
+
+def matches_identity(call, link):
+    """Check every known identifier, including when locating an untimed WAV."""
+    slot = link.get("slot")
     if call.slot and slot and call.slot != slot:
         return False
     colour = call.code.removeprefix("CC ")
@@ -1259,6 +1284,16 @@ def _voice_metadata(call, links):
         for link in links
         if link["type"] != "privacy header"
     }
+    if not matches and links:
+        codes = {link["colour"] for link in links if link.get("colour") is not None}
+        if len(codes) == 1:
+            extra["colour"] = codes.pop()
+            call = replace(call, code=call.code or f"CC {extra['colour']:02d}")
+        groups = {link["destination"]: link for link in links if link.get("destination")}
+        if len(groups) == 1:
+            dst, header = groups.popitem()
+            call = replace(call, talkgroup=str(dst))
+            extra.update(group=header.get("group"), parties=header.get("parties", []))
     if len(matches) != 1:
         return call, extra
     link = next(iter(matches.values()))
@@ -1277,25 +1312,16 @@ def voice_calls(decoded, rows, tx, privacy=()):
     """Assign each checked indication to at most one call on the recording clock."""
     from airsweeper.listen.decoder import Call
 
-    signals = [
-        (delay, link)
-        for delay, check, link in rows
-        if check
-        and link["type"] in ("voice link header", "voice link terminator", "privacy header")
-    ]
-    signals.extend(
-        (delay, {"type": "privacy header", "slot": slot, "protected": True})
-        for delay, slot in privacy
-    )
     assigned = [[] for _ in decoded]
     separate = []
-    for delay, link in signals:
+
+    def assign(delay, link, candidates):
         sample = round(delay * RATE)
         if not tx.first <= sample < tx.stop:
-            continue
+            return
         owners = [
             i
-            for i, call in enumerate(decoded)
+            for i, call in enumerate(candidates)
             if call.basis != "range" and _can_take_link(call, sample, link)
         ]
         if len(owners) == 1:
@@ -1309,6 +1335,28 @@ def voice_calls(decoded, rows, tx, privacy=()):
                 None, sample, seconds, link["slot"], code=code, encrypted=True, basis="link"
             )
             separate.append(_voice_metadata(event, [link]))
+
+    # A checked clear link can supply a missing colour or destination.
+    # Use it before testing any encrypted indication, in either arrival order.
+    protected = []
+    for delay, check, link in rows:
+        if not check or link["type"] not in (
+            "voice link header",
+            "voice link terminator",
+            "privacy header",
+        ):
+            continue
+        if link["type"] == "privacy header" or link["protected"]:
+            protected.append((delay, link))
+        else:
+            assign(delay, link, decoded)
+    protected.extend(privacy)
+    if protected:
+        candidates = [
+            _voice_metadata(call, links)[0] for call, links in zip(decoded, assigned, strict=True)
+        ]
+        for delay, link in protected:
+            assign(delay, link, candidates)
     return [
         _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
     ] + separate

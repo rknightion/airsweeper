@@ -278,7 +278,11 @@ with open("events","w") as events:
         "ffmpeg",
         """import sys
 from pathlib import Path
-assert "_SRC_1234567.wav" in sys.argv[sys.argv.index("-i")+1]
+source = Path(sys.argv[sys.argv.index("-i")+1]).name
+if "_ysf_" in sys.argv[-1]:
+    assert source in ("0_TGT_2_SRC_1.wav", "1_TGT_2_SRC_1.wav")
+else:
+    assert source.endswith("_SRC_1234567.wav")
 Path(sys.argv[-1]).write_bytes(b"encoded")
 """,
     )
