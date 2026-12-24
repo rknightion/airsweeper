@@ -123,9 +123,14 @@ class Speakers:
             BEGIN DELETE FROM transcript_speakers WHERE call=OLD.call; END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS refresh_speaker AFTER UPDATE ON call_transcripts
             BEGIN DELETE FROM transcript_speakers WHERE call=NEW.call; END""")
+        source_table = "call_transcripts"
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_status'").fetchone():
+            source_table = "automatic_status"
+            db.execute("""CREATE TRIGGER IF NOT EXISTS drop_auto_speaker AFTER DELETE ON automatic_transcripts
+                BEGIN DELETE FROM transcript_speakers WHERE call=OLD.call; END""")
         groups = db.execute(
-            """SELECT DISTINCT m.conversation FROM conversation_members m
-            JOIN call_transcripts t ON t.call=m.call
+            f"""SELECT DISTINCT m.conversation FROM conversation_members m
+            JOIN {source_table} t ON t.call=m.call
             LEFT JOIN transcript_speakers s ON s.call=m.call AND s.conversation=m.conversation
             JOIN calls c ON c.id=m.call AND c.encrypted=0
             WHERE m.copy_of IS NULL AND (s.call IS NULL OR
@@ -133,8 +138,8 @@ class Speakers:
             (self.profile,),
         ).fetchall()
         total = 0
-        sql = """SELECT c.id,c.protocol,c.source,c.mp3,t.status FROM conversation_members m
-            JOIN calls c ON m.call=c.id JOIN call_transcripts t ON t.call=c.id
+        sql = f"""SELECT c.id,c.protocol,c.source,c.mp3,t.status FROM conversation_members m
+            JOIN calls c ON m.call=c.id JOIN {source_table} t ON t.call=c.id
             WHERE m.conversation=? AND m.copy_of IS NULL AND c.encrypted=0 ORDER BY m.ordinal"""
         for group in groups:
             rows = db.execute(sql, tuple(group)).fetchall()

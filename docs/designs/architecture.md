@@ -92,8 +92,8 @@ Open Conversations in `airsweeper web`. All filters apply to the same transmissi
 From includes its UTC start and Until excludes it. A phrase in a transcript or a checked
 message returns the whole conversation. Messages must fall within a transmission on the
 same recording and frequency, with matching slots when known. The page shows the first
-100 messages. SQLite uses accepted transcripts when available. The search copy can show
-transcript documents already present there. Grouping does not copy transcripts.
+100 messages. SQLite shows local transcripts when available. The private search copy receives
+automatic transcripts during sync. Grouping does not copy transcripts.
 The player joins clear clips on demand with FFmpeg and omits duplicate receptions.
 
 ## Sigfox uplink
@@ -109,6 +109,59 @@ It saves the header and carrier offset. Simultaneous carriers use the offset
 as the event index. The check detects radio errors and leaves the MAC unverified.
 
 ## Local speech transcription
+
+### Automatic transcripts for search
+
+Point the transcription service at the harvest SQLite database. It reads completed clear
+MP3s through the same calls table as an offline listen run. The harvest continues while
+the listener works. Run the command below once to catch up, or use the watcher for new
+calls. The following profile chooses Cohere for all calls and also asks a local ATC
+server for the listed airband protocols. It loads no verifier.
+
+```toml
+[speech]
+python = "/opt/speech/runtime/bin/python"
+directory = "/opt/speech/cohere"
+version = "local-revision"
+batch_size = 24
+
+[speech.airband]
+endpoint = "http://127.0.0.1:9000/v1/audio/transcriptions"
+model = "atc"
+version = "local-revision"
+protocols = ["airband-am", "military-am"]
+
+[gpu]
+lock = "/opt/speech/batch.lock"
+```
+
+Use the pinned GPU interpreter described below and expose the device to the service.
+A worker loads Cohere for one batch, processes up to six clips at once and exits before
+the GPU lock is released. Longer calls use successive 28 second pieces. The ATC server
+takes one MP3 per request. Its lifetime belongs to the server operator.
+
+Each call, model and version has its own row in `automatic_transcripts`. Change the
+version when replacing weights or changing a model's settings. A new version adds a
+reading. Earlier readings stay searchable until the recording is replaced. A failure
+uses the same three-attempt policy as the verified profiles, separately for each model.
+Empty readings have no searchable text. No-speech detection and verification in the
+other profiles do not apply here.
+
+The local conversation page and command use `automatic_document` to show one entry per
+call. Airband readings appear first, then general readings. Within each group the latest
+run appears first. Each text carries its model and version. The warning “automatic, may
+contain mistakes” applies to all of them. The optional private search sync copies this
+combined automatic text to one transcript document per call, so either reading can match
+without duplicating the call. Earlier verified-only readings stay local. Embeddings still
+use messages only.
+
+Quality is a model score, not a probability that the text is right. For Cohere it is
+the lowest generated token probability, or zero for an incomplete span. For ATC use
+the lower of the geometric mean token probability and one minus the no-speech probability.
+Keep the lowest segment score. Empty results and missing scores have no quality value.
+Do not compare raw scores across models.
+
+### Verified profiles
 
 Run `airsweeper listen transcribe --database calls/listen.db --config speech.toml`.
 Add `--call 42` to process only row 42 of `calls`. Use FFmpeg and a local OpenAI-compatible
@@ -127,7 +180,7 @@ Use two distinct model names and change their versions when replacing weights. T
 accepts only numeric loopback HTTP addresses with an explicit port. It ignores proxies and
 refuses redirects. Keep both models local and disable request and response logging.
 
-Each clear MP3 gets one row in `call_transcripts`. The reader checks the rhythm, frequency
+In the verified profiles each clear MP3 gets one row in `call_transcripts`. The reader checks the rhythm, frequency
 content and level changes before sending speech to either model. It also checks each segment.
 It withholds text on weak scores, stock replies or disagreement about the language or words.
 The trust score is the minimum of the geometric mean token probability and the complement

@@ -69,11 +69,19 @@ def initialise(pg):
 
 def _rows(db, table):
     query = f"SELECT * FROM {table}"
+    if (
+        table == "calls"
+        and db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_search'").fetchone()
+    ):
+        query = """SELECT c.*,d.text AS transcript FROM calls c
+        LEFT JOIN automatic_search d ON d.call=c.id AND c.encrypted=0"""
     if table == "messages":
         query = """SELECT m.*,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format,p.call
                  FROM messages m LEFT JOIN positions p ON p.message=m.id"""
     for row in db.execute(query):
         doc = dict(row)
+        if doc.get("transcript") is None:
+            doc.pop("transcript", None)
         if doc.get("raw") is not None:
             doc["raw"] = doc["raw"].hex()
         fields = normalise(json.loads(doc.pop("fields")), doc["protocol"], table)

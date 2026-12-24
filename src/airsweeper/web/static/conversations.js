@@ -47,7 +47,7 @@ export function conversations(view, el, get, current) {
         el("div", {}, el("div", { class: "speaker" }, el("i", { class: "dot " + (speakers.indexOf(p.speaker) % 2 === 0 ? "named" : "") }),
           el("strong", {}, who), p.speaker && el("span", { class: "quiet" }, p.speaker),
           channels.length > 1 && el("span", { class: "quiet" }, `${mhz(p.hz)} MHz`)),
-        el("p", { class: p.transcript ? "" : "quiet" }, p.transcript || "No transcript")));
+        ...(p.transcript || "No transcript").split("\n").map((line) => el("p", { class: p.transcript ? "" : "quiet" }, line))));
     });
     const notes = item.messages.map((m) => el("li", {}, el("div", { class: "speaker" },
       el("time", { dateTime: m.utc }, time(m.utc)), el("strong", {}, m.mode.toUpperCase())), el("p", {}, m.text)));
