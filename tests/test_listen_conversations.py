@@ -1,9 +1,12 @@
 """Generated call events through the private writer and command."""
 
 import json
+import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+
+import pytest
 
 from airsweeper import cli, listen_store
 
@@ -152,6 +155,8 @@ def test_tone_copy_and_phrase(tmp_path):
 
 
 def test_render_shortens_gap_and_preserves_original(tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is not installed")
     single = tmp_path / "single.mp3"
     subprocess.run(
         [
