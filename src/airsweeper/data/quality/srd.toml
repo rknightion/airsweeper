@@ -48,6 +48,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = "rtl_433"
 
+[paired-fsk]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [si443x]
 experimental = false
 weak = false
