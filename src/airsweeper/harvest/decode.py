@@ -10,6 +10,8 @@ import os
 import tempfile
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
@@ -25,7 +27,7 @@ from airsweeper.taxonomy import load
 
 from . import amateur, amateur_policy, events, slices
 from . import calls as assembly
-from .stream import Tuning, windows
+from .stream import IQ, Tuning, windows
 
 
 def packet_modules() -> dict[str, str]:
@@ -209,6 +211,8 @@ class Work:
     cache_limit: int = 0
     replaced: bool = False
     protected: tuple[tuple[int, int, int, int], ...] = ()
+    # Construct inside the worker. A saved window has no full-band source.
+    observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
 
 
 @dataclass
@@ -283,9 +287,16 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk):
     if not work.saved:
         minimum = {r.tuning: 2_000_000 for r in work.requests if r.decoder == "packet-dme"}
-        yield from windows(
-            work.path, work.meta, tunings, on_bytes, minimum=minimum, on_disk=on_disk
-        )
+        with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
+            yield from windows(
+                work.path,
+                work.meta,
+                tunings,
+                on_bytes,
+                minimum=minimum,
+                on_disk=on_disk,
+                on_iq=observe,
+            )
         return
     for saved in work.saved:
         tune = Tuning(saved["hz"], saved["width"])
