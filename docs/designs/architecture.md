@@ -25,6 +25,15 @@ per busy channel thread. It passes the same arguments and a private directory de
 Unix socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
+With SQLite output selected, listen_store writes a separate private WAL database in short batches.
+Only an explicit data export stores messages and fixes. The catalogue and web process never open it.
+The same store accepts harvest rows from any band inside the queue writer's transaction.
+An observation keeps the recording path, absolute sample offset and available measurements even
+after a reader recognises it. This allows another reader to replay that interval. A successful
+pass can replace the results of its decoder on one frequency and half-open sample interval.
+Failed and superseded passes leave the last committed data alone. A repeated event is identified
+by the original recording, sample, tuning, protocol and slot or frame. A reader gives simultaneous
+items a stable event index. Imports without sample offsets retain their original UTC identity.
 
 ## Where the build differs
 

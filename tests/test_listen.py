@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from compression import zstd
@@ -109,7 +110,8 @@ def test_prefer_narrow_and_date_gaps(tmp_path):
 @pytest.mark.parametrize(
     "damage", ["missing", "bad_json", "bad_header", "short", "truncated_zstd", "early_zstd"]
 )
-def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
+@pytest.mark.parametrize("database", [False, True])
+def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage, database):
     folder = Folder(programs)
     iq = f.make_dmr_base(np.random.default_rng(1), 2)
     meta = write_scene(folder.recordings, "a", iq, HZ, RATE)
@@ -134,11 +136,28 @@ def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
         data.write_bytes(zstd.compress(original)[:200])
     out = programs / "result"
     args = ["listen", "440", "--data", str(programs), "--out", str(out)]
+    db = out / "listen.db"
+    if database:
+        args += ["--database", str(db)]
+
+    def report():
+        if database:
+            from contextlib import closing
+
+            with closing(sqlite3.connect(db)) as conn:
+                assert not conn.execute("SELECT 1 FROM calls WHERE status='failed'").fetchone()
+                return [
+                    row
+                    for (batch,) in conn.execute("SELECT batch FROM progress")
+                    for row in json.loads(batch)["calls"]
+                ]
+        with (out / "calls.csv").open() as stream:
+            return list(csv.DictReader(stream))
+
     assert cli.main(args) == 1
     err = capsys.readouterr().err
     assert "1 failed" in err
-    with (out / "calls.csv").open() as stream:
-        rows = list(csv.DictReader(stream))
+    rows = report()
     assert sorted(row["status"] for row in rows) == ["audio", "encrypted-skip", "failed"]
     assert len(list(out.glob("*.mp3"))) == 1
     assert not list(out.glob(".listen-*"))
@@ -146,15 +165,34 @@ def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
     header.write_bytes(text)
     assert cli.main(args) == 0
     assert len(list(out.glob("*.mp3"))) == 2
-    assert "failed" not in (out / "calls.csv").read_text()
+    assert sorted(row["status"] for row in report()) == ["audio"] * 2 + ["encrypted-skip"] * 2
+    if database:
+        assert not list(out.glob("*.jsonl"))
 
 
 @pytest.mark.parametrize("fault", ["folder", "removed"])
-def test_readable_again_clears_failure(programs, monkeypatch, fault):
+@pytest.mark.parametrize("database", [False, True])
+def test_readable_again_clears_failure(programs, monkeypatch, fault, database):
     root = programs / "input"
     root.mkdir()
     out = programs / "result"
     args = ["listen", "440", "--data", str(programs), "--in", str(root), "--out", str(out)]
+    db = out / "listen.db"
+    if database:
+        args += ["--database", str(db)]
+
+    def failures():
+        if database:
+            from contextlib import closing
+
+            with closing(sqlite3.connect(db)) as connection:
+                return [
+                    row
+                    for (batch,) in connection.execute("SELECT batch FROM progress")
+                    for row in json.loads(batch)["calls"]
+                ]
+        return [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
+
     header = root / "other.sigmf-meta"
     if fault == "removed":
         header.write_text("{}")
@@ -169,14 +207,16 @@ def test_readable_again_clears_failure(programs, monkeypatch, fault):
 
             denied.setattr(Path, "iterdir", unavailable)
         assert cli.main(args) == 1
-    rows = [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
-    assert [r["status"] for r in rows] == ["failed"]
+    assert [r["status"] for r in failures()] == ["failed"]
     if fault == "removed":
         header.write_text(json.dumps({"global": {"airsweeper:removed": True}, "captures": [{}]}))
     for _ in range(2):
         assert cli.main(args) == 0
-        assert (out / "calls.jsonl").read_text() == ""
-        assert (out / ".listen.jsonl").read_text() == ""
+        assert not failures()
+        if not database:
+            assert (out / ".listen.jsonl").read_text() == ""
+        else:
+            assert not list(out.glob("*.jsonl"))
 
 
 def test_broken_narrow_cut_leaves_wider_recording_available(programs):
@@ -594,3 +634,71 @@ def test_dpmr_last_sync_has_no_room_for_its_channel_code(second):
     # later would be read from an unrelated waveform.
     iq = np.concatenate([_continuous("dpmr", 1, 5), _continuous(second, 4, 11)])
     assert [c.mode for c in transmissions(iq, "auto")] == ["dpmr", second]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_database_audio_survives_data_toggle_and_retry(programs, retry):
+    import sqlite3
+    from contextlib import closing
+
+    write_scene(
+        programs / "recordings", "sample", f.make_dmr_base(np.random.default_rng(2), 2), HZ, RATE
+    )
+    out = programs / "result"
+    path = out / "listen.db"
+    args = ["listen", "440", "--data", str(programs), "--out", str(out), "--database", str(path)]
+    tool = (programs / "dsd-fme").read_text()
+    if retry:
+        _tool(programs, "dsd-fme", "raise SystemExit(3)")
+        assert cli.main(args) == 1
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT status FROM calls").fetchall() == [("failed",)]
+        (programs / "dsd-fme").write_text(tool)
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT status FROM calls ORDER BY slot").fetchall() == [
+            ("audio",),
+            ("encrypted-skip",),
+        ]
+        [saved] = list(out.glob("*.mp3"))
+        if retry:
+            _tool(programs, "dsd-fme", "raise SystemExit(3)")
+            assert cli.main([*args, "--save-data"]) == 1
+            assert list(out.glob("*.mp3")) == [saved]
+            assert db.execute("select status from calls order by slot").fetchall() == [
+                ("audio",),
+                ("encrypted-skip",),
+            ]
+            (programs / "dsd-fme").write_text(tool)
+        for extra in (["--save-data"], []):
+            assert cli.main([*args, *extra]) == 0
+            assert list(out.glob("*.mp3")) == [saved]
+            assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)
+
+
+def test_database_later_end_of_same_call(programs):
+    import sqlite3
+    from contextlib import closing
+
+    write_scene(
+        programs / "recordings", "sample", f.make_dmr_base(np.random.default_rng(2), 4), HZ, RATE
+    )
+    out = programs / "out"
+    db = out / "result.db"
+    args = ["listen", "440", "--data", str(programs), "--out", str(out), "--database", str(db)]
+    assert cli.main([*args, "--to", "2026-01-01T00:00:02Z"]) == 0
+    [first] = list(out.glob("*.mp3"))
+    _tool(
+        programs,
+        "ffmpeg",
+        "import sys,pathlib\npathlib.Path(sys.argv[-1]).write_bytes(b'longer output')",
+    )
+    for _ in range(2):
+        assert cli.main(args) == 0
+        with closing(sqlite3.connect(db)) as con:
+            assert con.execute("select count(*) from recordings").fetchone() == (1,)
+            assert con.execute("select count(*) from calls").fetchone() == (2,)
+            [(file,)] = con.execute("select mp3 from calls where mp3 is not null").fetchall()
+            assert Path(file).read_bytes() == b"longer output"
+        assert len(list(out.glob("*.mp3"))) == 2
+        assert first.read_bytes() == b"encoded"
