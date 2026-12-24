@@ -40,3 +40,25 @@ def test_coherent_repeats():
     first, second = listen_srd.read(x, 400000, "cc-50000")
     assert first[2] == second[2]
     assert second[0] - first[0] == pytest.approx(len(sample) / 400000, abs=0.0001)
+
+
+@pytest.mark.parametrize("offset", [-500, 0, 500])
+def test_paired_2400_at_bank_rate(offset):
+    from airsweeper.listen_devices import packets
+    from airsweeper.synth import scene, srd
+
+    rate = 250000
+    rng = np.random.default_rng(7)
+    iq = np.zeros(rate, dtype="c8")
+    for start in (0.1, 0.4, 0.8):
+        frame = scene.resample(srd.paired_slow(rng), 384000, rate)
+        at = round(rate * start)
+        iq[at : at + len(frame)] = frame
+    iq *= 0.8 * np.exp(2j * np.pi * offset * np.arange(rate) / rate)
+    rows = list(packets(iq, rate, "paired-2400"))
+    assert [r[0] for r in rows] == pytest.approx([0.1, 0.4, 0.8], abs=0.0005)
+    assert all(r[1] == "sum8" for r in rows)
+    noise = scene.mix([], 0, rate, 1, rng)
+    shifted = iq * np.exp(2j * np.pi * 0.455 * np.arange(rate))
+    assert not list(packets(noise, rate, "paired-2400"))
+    assert not list(packets(shifted + noise, rate, "paired-2400"))

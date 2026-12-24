@@ -7,7 +7,7 @@ from airsweeper.detectors import srd
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 1
+VERSION = 2
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -31,6 +31,14 @@ def bursts(iq, rate, mode):
     # A carrier filling the cut has no quiet samples to estimate its floor.
     if noise and np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 90) < 2 * noise:
         noise = 0.0
+    limit = 0.25 * rate
+    if mode == "paired-2400":
+        # The matched filters cover tones at ±63.5 kHz with a 24 kHz
+        # bandwidth. Both centres lie beyond a quarter of the 250 kHz bank.
+        limit = max(limit, 63_500 + 12_000)
+        # In digital silence the background gate otherwise compares against
+        # zero. Round-off in the moving average can then join separate bursts.
+        noise = max(noise, 1e-12 * float(np.max(abs(x))) ** 2)
     channel = Channel(candidate, rate, x, spans, noise)
     narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit", "wize-ld1200"}
     pad = {"paired-fsk": 0.001, "paired-2400": 0.001, "mbus-n-b": 0.003}.get(mode)
@@ -38,7 +46,7 @@ def bursts(iq, rate, mode):
         channel, slow=narrow, background=bool(pad), pad_s=pad or 0.00015, maximum=None
     )
     for burst in sorted(bursts, key=lambda b: b.start_s):
-        if np.median(abs(burst.track)) > 0.25 * rate:
+        if np.median(abs(burst.track)) > limit:
             continue
         yield burst
 
