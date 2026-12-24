@@ -46,8 +46,8 @@ def frames(iq, rate, mode):
 
         if rate >= 125000 and len(iq) >= 0.002 * rate:
             for a, b in cc50._ranges(iq, rate):
-                if frame := cc50._packet(iq[a:b], rate):
-                    yield float(a / rate), frame, float(cc50.RATE)
+                for frame in cc50._packets(iq[a:b], rate):
+                    yield float(a / rate + frame.onset / cc50.RATE), frame, float(cc50.RATE)
         return
     for burst in bursts(iq, rate, mode):
         seen = set()

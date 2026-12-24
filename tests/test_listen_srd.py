@@ -30,3 +30,13 @@ def test_checked(mode):
     for delay, check, row in exercise(listen_srd, mode):
         assert delay >= 0 and check
         assert row["frame_hex"].endswith(row["body_hex"] + row["check_hex"])
+
+
+def test_coherent_repeats():
+    from airsweeper.synth import cc50
+
+    sample = np.trim_zeros(cc50.make(np.random.default_rng(7), 0.1))
+    x = np.pad(np.tile(sample, 2), 12000)
+    first, second = listen_srd.read(x, 400000, "cc-50000")
+    assert first[2] == second[2]
+    assert second[0] - first[0] == pytest.approx(len(sample) / 400000, abs=0.0001)

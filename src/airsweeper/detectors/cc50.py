@@ -23,7 +23,7 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact
 RATE = 50000
 
 
-def _packet(x: NDArray, fs: int) -> _Frame | None:
+def _packets(x: NDArray, fs: int) -> Iterator[_Frame]:
     size = fft.next_fast_len(8 * len(x))
     p = abs(fft.fft(x, size))
     centre = round(size * RATE / (2 * fs))
@@ -34,7 +34,7 @@ def _packet(x: NDArray, fs: int) -> _Frame | None:
         abs(freq[1] - freq[0] - RATE) > 150
         or min(p[peaks]) ** 2 < 0.025 * len(x) * np.vdot(x, x).real
     ):
-        return None
+        return
     # At modulation index one both tones return to the same relative
     # phase at each boundary. Project onto both and integrate over a symbol.
     n = np.arange(len(x))
@@ -45,10 +45,14 @@ def _packet(x: NDArray, fs: int) -> _Frame | None:
     soft = np.diff(np.interp(ticks, n, (high - low).cumsum()), axis=1)
     power = np.diff(np.interp(ticks, n, (abs(x) ** 2).cumsum()), axis=1)
     for j in np.argsort(-np.mean(abs(soft), axis=1))[:3]:
-        for frame in _cc_fast(soft[j], power[j]):
-            if frame.checked:
-                return frame
-    return None
+        frames = [f for f in _cc_fast(soft[j], power[j]) if f.checked]
+        if frames:
+            yield from frames
+            return
+
+
+def _packet(x: NDArray, fs: int) -> _Frame | None:
+    return next(_packets(x, fs), None)
 
 
 def _read(x: NDArray, fs: int) -> int | None:
