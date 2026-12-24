@@ -72,6 +72,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | DSC on medium and short wave | good | synthetic recordings | - | Digital selective calling over long distances: slow data calls between ships and coast stations. |
 | DSC on VHF | good | synthetic recordings | - | Digital selective calling: short data calls by which ships and coast stations ring each other or ask for help. |
 
+## fast_pair
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| Repeated 76.8 kbaud FSK header | good | synthetic recordings | - | Two coherent lines one symbol rate apart, an alternating preamble and matching headers on separate bursts. Format measured, no checksum. |
+
 ## fourfsk
 
 | Type | Status | Tested against | Also checked with | What it is |
