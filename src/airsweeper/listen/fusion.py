@@ -186,7 +186,7 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
         symbols = bank.symbols(wave)
         for hit in symbols.hits(radio.levels_of(radio.YSF_SYNC), 0.82):
             sample = base + round(hit.at * RATE / wave.rate)
-            if not start <= sample < start + 4 * RATE or abs(hit.centre + bank.centre) > 2500:
+            if not start <= sample < start + 4 * RATE or not bank.on_channel(hit, 2500):
                 continue
             info = symbols.read(hit, 20, 100)
             if info is None or (header := _decode(info, fich=True)) is None:

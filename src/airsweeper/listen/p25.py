@@ -169,7 +169,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(radio.P25)
     for hit, unit in reading.units:
         levels = symbols.read(hit, 24, 33)
-        if levels is None or abs(hit.centre + bank.centre) > 2500:
+        if levels is None or not bank.on_channel(hit, 2500):
             continue
         raw = np.packbits(radio.bits_of_levels(np.delete(levels, 11))).tobytes()
         nid, errors = radio.network_code().nearest(int.from_bytes(raw))
@@ -370,7 +370,7 @@ def _tdma(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     if len(hits) < 2:
         return
     for a, b in itertools.pairwise(hits):
-        if abs(b.at - a.at - slot) > wave.sps or abs(a.centre + bank.centre) > 2400:
+        if abs(b.at - a.at - slot) > wave.sps or not bank.on_channel(a, 2400):
             continue
         for i in (-2, -1, 0, 1):
             offset = a.at + i * slot

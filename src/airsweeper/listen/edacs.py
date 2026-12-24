@@ -68,7 +68,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             continue
         found = []
         for hit in hits:
-            if abs(hit.centre + bank.centre) > 2500:
+            if not bank.on_channel(hit, 2500):
                 continue
             levels = symbols.read(hit, 48, 240)
             if levels is None:
