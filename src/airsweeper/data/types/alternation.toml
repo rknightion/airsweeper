@@ -1,0 +1,7 @@
+[alternating-pulse]
+label = "Short FM pulse with 32 kHz alternation"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "A half or one millisecond pulse with a regular change of tone at its start. The device and message format are unknown."
+widths_hz = [45000, 200000]
