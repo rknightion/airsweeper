@@ -24,7 +24,9 @@ INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
  SELECT eid,t,hz,pid,v->>'text',substr(encode(sha256(convert_to(v->>'text','UTF8')),'hex'),1,32)::uuid
  FROM ready WHERE nullif(trim(v->>'text'),'') IS NOT NULL AND v->>'encrypted'='0';
 INSERT INTO call SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
- (f->>'colour')::smallint,v->>'mp3',(v->>'seconds')::real FROM ready WHERE kind='call';
+ CASE WHEN lower(protocol)='dmr' THEN
+   coalesce(f->>'colour',substring(f->>'code' FROM '^CC ([0-9]|1[0-5])$'))::smallint
+ END,v->>'mp3',(v->>'seconds')::real FROM ready WHERE kind='call';
 INSERT INTO signal_group(label) SELECT DISTINCT f->>'group_id' FROM ready
  WHERE f->>'group_id' IS NOT NULL ON CONFLICT DO NOTHING;
 INSERT INTO signal_shape SELECT eid,g.id,f->>'modulation',(f->>'symbol_rate')::real,

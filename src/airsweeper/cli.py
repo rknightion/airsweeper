@@ -94,6 +94,7 @@ def _parser() -> argparse.ArgumentParser:
             "usb",
             "lsb",
             "dmr",
+            "dmr-data",
             "dpmr",
             "nxdn48",
             "nxdn96",

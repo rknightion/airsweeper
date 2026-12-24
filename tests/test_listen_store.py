@@ -770,3 +770,25 @@ def test_failed_read_survives_interrupted_repair(tmp_path):
             state, tmp_path, {"path": "made-up"}, "retry", batch, clear_fault="input:bad"
         )
         assert [r[0] for r in db.execute("SELECT key FROM progress")] == ["retry"]
+
+
+def test_checked_dmr_position_sources(tmp_path):
+    row = {"utc": "2025-01-01T00:00:00Z", "frequency_hz": 1000, "latitude": 0, "longitude": 0}
+    with listen_store.run(tmp_path / "db", {}) as store:
+        listen_store.save_batch(
+            store,
+            tmp_path,
+            {"path": "test"},
+            "demo",
+            {
+                "messages": [],
+                "calls": [],
+                "positions": [dict(row, format=f) for f in ("dmr-udt", "dmr-lip")],
+            },
+        )
+        assert [
+            tuple(r)
+            for r in store[0].execute(
+                "select format,check_kind from positions p join messages m on m.id=p.message order by format"
+            )
+        ] == [("dmr-lip", "USBD CRC-16"), ("dmr-udt", "UDT CRC-16")]

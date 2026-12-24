@@ -308,3 +308,42 @@ def test_position_columns(postgres, tmp_path):
     assert pg.execute("select altitude_m,speed_kmh,course_deg from radio.position").fetchall() == [
         (123, 45, 270)
     ]
+
+
+def test_dmr_colour(postgres, tmp_path):
+    pg, _ = postgres
+    path = tmp_path / "calls.db"
+    examples = [
+        ("DMR", "CC 1"),
+        ("dmr", "CC 15"),
+        ("DMR", "CC 16"),
+        ("P25", "NAC 1"),
+        ("NXDN", "RAN 1"),
+        ("P25", "CC 2"),
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        calls = [
+            (
+                "calls",
+                {
+                    "mode": mode,
+                    "code": code,
+                    "utc": "2025-01-01T00:00:00Z",
+                    "frequency_hz": 100000 + i,
+                    "status": "audio",
+                    "file": "audio.mp3",
+                },
+            )
+            for i, (mode, code) in enumerate(examples)
+        ]
+        listen_store.insert(db, run, tmp_path, calls, {"path": "sample", "uid": "sample"})
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    assert pg.execute("select colour from radio.call order by colour").fetchall() == [
+        (1,),
+        (15,),
+        (None,),
+        (None,),
+        (None,),
+        (None,),
+    ]

@@ -659,6 +659,8 @@ POSITION_CHECKS = {
     "dstar-dprs": "DPRS CRC16",
     "dstar-nmea": "NMEA XOR",
     "dmr-gps": "embedded link control sum",
+    "dmr-udt": "UDT CRC-16",
+    "dmr-lip": "USBD CRC-16",
 }
 
 

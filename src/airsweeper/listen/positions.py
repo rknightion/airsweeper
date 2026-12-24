@@ -92,16 +92,20 @@ def _m17(frame: bytes) -> Fix | None:
     return None
 
 
-def _lrrp(pdu: bytes) -> Fix | None:
-    if len(pdu) < 18 or len(pdu) % 2:
-        return None
+def packet_crc(pdu: bytes) -> bool:
+    if len(pdu) < 4 or len(pdu) % 2:
+        return False
     # DMR packet CRC-32: least significant octet of each 16-bit word first.
     crc = 0
     for index in range(len(pdu) - 4):
         crc ^= pdu[index ^ 1] << 24
         for _ in range(8):
             crc = ((crc << 1) ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
-    if crc != int.from_bytes(pdu[-4:], "little"):
+    return crc == int.from_bytes(pdu[-4:], "little")
+
+
+def _lrrp(pdu: bytes) -> Fix | None:
+    if len(pdu) < 18 or not packet_crc(pdu):
         return None
     data = pdu[:-4]
     if data[:1] == b"E" and data[9] == 17 and int.from_bytes(data[22:24]) == 4001:

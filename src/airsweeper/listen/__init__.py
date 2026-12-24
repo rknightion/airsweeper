@@ -64,6 +64,7 @@ MODES = {"ysf": "fusion", "p25-1": "p25", "p25-2": "p25p2", "x2-tdma": "x2"}
 
 
 DATA_MODES = (
+    "dmr-data",
     *DEVICES,
     "mpt",
     "telemetry-4fsk",
@@ -314,7 +315,6 @@ def decode_channel(
     mode = _canonical(mode)
     if (
         mode not in analogue.PROFILES
-        and mode not in DEVICES
         and mode not in FLAGS
         and mode not in ("auto", "aprs", *DATA_MODES)
     ):
@@ -379,6 +379,35 @@ def decode_channel(
         from airsweeper.listen.control import read
 
         return read(iq, cut, hz, mode)
+
+    if mode == "dmr-data":
+        from airsweeper import listen_dmr
+
+        for delay, check, fields in listen_dmr.read(iq, RATE)[0]:
+            if "position_format" in fields:
+                positions.append(
+                    dict(
+                        fields,
+                        format=fields["position_format"],
+                        frequency_hz=hz,
+                        utc=(start_utc + timedelta(seconds=delay)).isoformat(),
+                        sample_offset=cut.first + round(delay * cut.rate),
+                    )
+                )
+            batch.messages.append(
+                {
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "sample_offset": cut.first + round(delay * cut.rate),
+                    "frequency_hz": hz,
+                    "mode": "dmr",
+                    "check": check,
+                    "passed": True,
+                    "decoder": listen_dmr.NAME,
+                    "decoder_version": listen_dmr.VERSION,
+                    "decoded": fields,
+                }
+            )
+        return batch
 
     if mode in ("mpt", "telemetry-4fsk", "dcs"):
         from airsweeper.listen_fields import narrow
