@@ -77,3 +77,11 @@ def test_pairs_across_channel_pieces(delay: float, expected: bool) -> None:
     ch = Channel(candidate, rate, cut, spans, 0.0001)
     found = [e.type for e in BurstFormats().examine(ch, Context(0, rate, 30))]
     assert ("fsk-pairs" in found) == expected
+
+
+@pytest.mark.parametrize("seed", [20001, 20002, 20004, 20102])
+def test_length_burst_with_split_tones(seed: int) -> None:
+    observed = assert_named(
+        "fsk-length-30k", Certainty.MEASURED, seed=seed, detectors=["burst-formats"]
+    )
+    assert observed.candidate.width_hz > 50000

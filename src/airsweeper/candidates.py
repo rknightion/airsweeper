@@ -683,19 +683,31 @@ def _join(first: Candidate, second: Candidate) -> Candidate:
     )
 
 
+def _same_tones(a: Candidate, b: Candidate) -> bool:
+    """Test neighbouring peaks before companion suppression can discard one."""
+    gap = b.low_hz - a.high_hz
+    if max(a.duty, b.duty) >= 0.9 or gap >= TONES_HZ:
+        return False
+    narrow, wide = sorted((a.width_hz, b.width_hz))
+    if wide < 1.6 * narrow and abs(a.snr_db - b.snr_db) < 3:
+        return shared_time(a.spans, b.spans) > 0.8
+    # The valley can fall to one side, giving one tone most of the centre
+    # bins. Allow that only for repeated, closely matched burst envelopes.
+    return (
+        0 <= gap <= 0.5 * narrow
+        and wide <= 2.3 * narrow
+        and abs(a.peak_db - b.peak_db) < 1.5
+        and min(len(a.spans), len(b.spans)) >= 3
+        and shared_time(a.spans, b.spans) > 0.88
+    )
+
+
 def _join_tones(found: list[Candidate]) -> list[Candidate]:
     """Two equal lines that switch on and off together are the two tones of one weak signal."""
     out: list[Candidate] = []
     for c in sorted(found, key=lambda c: c.centre_hz):
         last = out[-1] if out else None
-        if (
-            last
-            and max(c.duty, last.duty) < 0.9
-            and c.low_hz - last.high_hz < TONES_HZ
-            and max(c.width_hz, last.width_hz) < 1.6 * min(c.width_hz, last.width_hz)
-            and abs(c.snr_db - last.snr_db) < 3
-            and shared_time(c.spans, last.spans) > 0.8
-        ):
+        if last and _same_tones(last, c):
             out[-1] = _join(last, c)
         else:
             out.append(c)

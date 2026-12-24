@@ -190,3 +190,20 @@ def test_no_names_on_short_unmodulated_channels(samples: int) -> None:
     channel = Channel(c, rate, fm(np.zeros(samples), rate), spans, 0.0001)
     for detector in (Pocsag(), Flex(), DigitalVoice(), ShortRange()):
         assert not list(detector.examine(channel, Context(0, rate, seconds)))
+
+
+def test_unequal_tones_need_repeated_coincident_bursts() -> None:
+    from dataclasses import replace
+
+    a = _piece(0, 100000000, 20000, 22)
+    b = _piece(1, a.high_hz + 3000, 41000, 21)
+    assert len(finding._join_tones([a, b])) == 1
+    shifted = tuple(Span(t.start + 0.003, t.stop + 0.003) for t in b.spans)
+    for other in (
+        replace(b, spans=shifted),
+        replace(b, peak_db=b.peak_db - 5),
+        replace(b, spans=b.spans[:1]),
+    ):
+        assert finding._join_tones([a, other]) == [a, other]
+    single = [replace(c, spans=c.spans[:1]) for c in (a, b)]
+    assert finding._join_tones(single) == single
