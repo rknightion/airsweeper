@@ -347,6 +347,17 @@ def _mbus_good(data: bytes) -> bool:
     return _crc(data[:-2], 0x3D65, 0) ^ 0xFFFF == data[-2] << 8 | data[-1]
 
 
+def _format_b_good(data: bytes) -> bool:
+    """EN 13757-4 counts both CRCs in L and excludes the length byte itself."""
+    if len(data) < 13 or len(data) != data[0] + 1:
+        return False
+    if len(data) <= 128:
+        return _mbus_good(data)
+    # The first 126 bytes are followed by their CRC. A further block
+    # needs at least one data byte and a separate two-byte CRC.
+    return len(data) >= 131 and _mbus_good(data[:128]) and _mbus_good(data[128:])
+
+
 def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     """Check a frame that starts at its length byte. Format A has a CRC for each block, B one for up to 128 bytes."""
     if len(data) < 12 or data[0] < 10:
@@ -354,7 +365,7 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
     length = data[0]
     if layout == "B":
         size = min(length + 1, 128)
-        good = len(data) >= size and _mbus_good(data[:size])
+        good = _format_b_good(data[: length + 1])
         body = data[10 : size - 2]
     else:
         good = _mbus_good(data[:12])
@@ -666,12 +677,9 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
         if at < 28 or at + 96 > bits.size or (np.diff(bits[at - 28 : at - 16]) == 0).any():
             continue
         size = 1 + int(np.packbits(bits[at : at + 8])[0])
-        if (
-            12 <= size <= 256
-            and at + size * 8 <= bits.size
-            and _mbus_good(_pack(bits[at : at + size * 8]))
-        ):
-            yield _Frame("mbus-n-b", "B", True, size=size)
+        if at + size * 8 <= bits.size and _format_b_good(_pack(bits[at : at + size * 8])):
+            blocks = 1 if size <= 128 else 2
+            yield _Frame("mbus-n-b", "B", True, size=size, blocks=blocks, good_blocks=blocks)
 
 
 def _reflected(data: bytes, polynomial: int) -> int:

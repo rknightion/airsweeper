@@ -280,6 +280,9 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
     if name == "mbus-2400":
         assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
         allowed.update(("blocks", "good_blocks"))
+    if name == "mbus-n-b":
+        assert hit.facts["good_blocks"] == hit.facts["blocks"] == 1
+        allowed.update(("blocks", "good_blocks"))
     assert set(hit.facts) <= allowed
 
 
@@ -502,8 +505,9 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)
-        if name == "mbus-2400":
-            assert hit.facts["good_blocks"] == hit.facts["blocks"] == 17
+        if name in ("mbus-2400", "mbus-n-b"):
+            blocks = 17 if name == "mbus-2400" else 2
+            assert hit.facts["good_blocks"] == hit.facts["blocks"] == blocks
 
 
 def test_short_hops_on_the_channel_grid_are_not_pagers() -> None:
@@ -658,3 +662,36 @@ def test_short_lead_and_shared_sync(name: str, error: float) -> None:
         assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
     else:
         assert hit.facts["bytes"] == 9
+
+
+@pytest.mark.parametrize("size", [128, 129, 130, 131, 256])
+def test_format_b_requires_a_complete_second_block(size: int) -> None:
+    from airsweeper.synth import srd as synth
+
+    def check(frame: bytes, expected: bool) -> None:
+        assert frame[0] == size - 1
+        prefix = bytes.fromhex("5555555555f672")
+        narrow = list(srd._mode_n_b(np.unpackbits(np.frombuffer(prefix + frame, np.uint8))))
+        assert bool(narrow) == expected
+        wide = srd._mbus(frame, "C", "B")
+        assert bool(wide and wide.checked) == expected
+
+    rng = np.random.default_rng(12)
+    # A valid CRC over the entire telegram is sufficient only through byte 128.
+    whole = [size - 1, *rng.bytes(size - 3)]
+    check(bytes(whole + synth._mbus_crc(whole)), size == 128)
+    first = [size - 1, *rng.bytes(125)]
+    head = bytes(first + synth._mbus_crc(first))
+    if size in (129, 130):
+        check(head + bytes(size - 128), False)
+        with pytest.raises(ValueError):
+            synth.mbus_n_b(rng, size=size)
+    if size >= 131:
+        more = list(rng.bytes(size - 130))
+        frame = head + bytes(more + synth._mbus_crc(more))
+        check(frame, True)
+        check(frame[:128], False)
+        for index in (126, 128, size - 1):
+            bad = bytearray(frame)
+            bad[index] ^= 1
+            check(bytes(bad), False)

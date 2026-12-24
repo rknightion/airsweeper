@@ -121,7 +121,9 @@ These checks run in process and have synthetic tests. None needs another program
 *   The 2400 baud EN 13757 decoder checks mode N sync and the first format A block. It then checks
     each remaining block separately, including a short last block. Missing blocks count towards
     the expected total. Mode N format B uses a different sync word at 2400 or 4800 baud.
-    The reader checks the declared length and CRC of the whole frame.
+    In modes C and N a format B frame up to 128 bytes long has one CRC. A longer frame has
+    a CRC after the first 126 bytes and another after the remaining data. The length includes
+    both CRCs, so a second block needs at least 131 bytes in the complete frame.
 
 The telemetry reader uses the same clock estimate on longer bursts. For Wize LD1200 it checks every
 parity block before the frame CRC. It makes no error corrections. A run of idle flags distinguishes

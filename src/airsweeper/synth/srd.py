@@ -65,6 +65,16 @@ def _mbus_crc(block: Sequence[int]) -> list[int]:
     return [value >> 8, value & 0xFF]
 
 
+def mbus_format_b(payload: list[int]) -> list[int]:
+    """Include the length byte and a CRC for each non-empty block."""
+    size = len(payload) + (3 if len(payload) <= 125 else 5)
+    first = [size - 1, *payload[:125]]
+    out = first + _mbus_crc(first)
+    if more := payload[125:]:
+        out.extend(more + _mbus_crc(more))
+    return out
+
+
 def mbus_frame(rng: np.random.Generator, layout: str) -> list[int]:
     """An encrypted meter reading (OMS security mode 5) in frame format A or B."""
     maker = [ord(c) - 64 for c in "TST"]
@@ -75,8 +85,7 @@ def mbus_frame(rng: np.random.Generator, layout: str) -> list[int]:
     body = [0x7A, int(rng.integers(256)), 0, blocks << 4, 5]
     body += rng.integers(0, 256, 16 * blocks).tolist()
     if layout == "B":
-        frame = [len(head) + len(body) + 2, *head, *body]
-        return frame + _mbus_crc(frame)
+        return mbus_format_b(head + body)
     first = [len(head) + len(body), *head]
     out = first + _mbus_crc(first)
     for start in range(0, len(body), 16):
@@ -467,8 +476,9 @@ def paired_slow(rng: np.random.Generator, *, bad: bool = False, lead: bool = Tru
 def mbus_n_b(
     rng: np.random.Generator, *, bad: bool = False, baud: int = 2400, size: int = 42
 ) -> IQ:
-    data = [size - 1, *rng.bytes(size - 3)]
-    frame = data + _mbus_crc(data)
+    if size in (129, 130):
+        raise ValueError("no room for format B data and both CRCs")
+    frame = mbus_format_b(list(rng.bytes(size - (3 if size <= 128 else 5))))
     frame[-1] ^= int(bad)
     bits = _bits([0x55] * 5 + [0xF6, 0x72, *frame])
     return gfsk(bits, 48_000 // baud, 48_000, baud, 0)
