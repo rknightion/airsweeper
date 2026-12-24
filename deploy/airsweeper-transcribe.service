@@ -1,0 +1,19 @@
+[Unit]
+Description=Transcribe private calls on the receiver
+After=local-fs.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/airsweeper listen transcribe --watch --database calls/listen.db --config .config/airsweeper/speech.toml
+Restart=on-failure
+RestartSec=30
+Nice=15
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=
+MemoryMax=4G
+CPUQuota=300%
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

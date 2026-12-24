@@ -784,6 +784,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from airsweeper.listen_conversations import command as conversations
 
         return conversations(values[2:])
+    if values[:2] == ["listen", "transcribe"]:
+        from airsweeper.listen_transcribe import command as transcribe
+
+        return transcribe(values[2:])
     if len(values) >= 2 and values[0] == "listen" and values[1] in ("sync", "embed"):
         from airsweeper.listen_search import command as search_command
 

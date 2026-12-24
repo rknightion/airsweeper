@@ -108,6 +108,123 @@ checked frame in that window with `candidate_limit_reached`.
 It saves the header and carrier offset. Simultaneous carriers use the offset
 as the event index. The check detects radio errors and leaves the MAC unverified.
 
+## Local speech transcription
+
+Run `airsweeper listen transcribe --database calls/listen.db --config speech.toml`.
+Add `--call 42` to process only row 42 of `calls`. Use FFmpeg and a local OpenAI-compatible
+transcription server that accepts MP3 and returns verbose JSON with timed segments.
+
+```toml
+[speech]
+endpoint = "http://127.0.0.1:9000/v1/audio/transcriptions"
+model = "general"
+version = "1"
+verifier = "second"
+verifier_version = "1"
+```
+
+Use two distinct model names and change their versions when replacing weights. The client
+accepts only numeric loopback HTTP addresses with an explicit port. It ignores proxies and
+refuses redirects. Keep both models local and disable request and response logging.
+
+Each clear MP3 gets one row in `call_transcripts`. The reader checks the rhythm, frequency
+content and level changes before sending speech to either model. It also checks each segment.
+It withholds text on weak scores, stock replies or disagreement about the language or words.
+The trust score is the minimum of the geometric mean token probability and the complement
+of the no-speech probability across both models' segments. It cannot prove a word is correct.
+Segment times are seconds from the start of the MP3.
+
+The `transcript_document` view exposes accepted text locally. The search copy and embedding
+job do not read this view. A `no_speech` or `speech_not_understood` row has no text.
+These results count as complete too. Each call commits separately. Rerun after an error to
+resume. Changing either model version replaces each result on success.
+
+The queue tries each failed call once per pass, up to three automatic attempts for the
+same recording and model settings. The local `transcript_failures` table records the count
+and a reason without any response body. A failed call does not block later calls. Use
+`--call` to retry it explicitly after a repair. New audio or a model version change
+allows fresh attempts. Success clears the failure. Missing models and configuration
+errors stop the command. An older watcher skips calls handled by a newer run.
+
+### Continuous transcription
+
+Use the user unit in `deploy/airsweeper-transcribe.service` with the paths of your private
+database, installed executable and settings. It checks every 15 seconds. Restart it after
+changing settings. The unit has no visible CUDA devices. For an external speech server
+set its own memory limit too. Add a `[gpu]` section with `lock` set to the path shared by
+all batch jobs on a single NVIDIA card. The watcher requires this for HTTP. It takes the
+lock for one call and defers work if another job holds it or less than 6 GiB is free.
+
+For a CPU-only service install `sherpa-onnx` in the same environment and use this configuration
+instead. The directory holds the local Parakeet TDT integer export with the encoder, decoder
+and joiner named `encoder.int8.onnx`, `decoder.int8.onnx` and `joiner.int8.onnx`, plus its
+token list. No model is downloaded by the service.
+
+```toml
+[speech]
+directory = "/opt/speech/parakeet"
+version = "v3-int8"
+
+[speakers]
+model = "/opt/speech/wespeaker.onnx"
+version = "1"
+threshold = 0.55
+```
+
+This profile assumes English. For speech of up to 30 seconds it compares a first reading with
+a second at a slightly different speed. The lowest token probability in either reading sets
+the trust score. Longer speech and uncertain readings stay without text. The MP3 is unchanged.
+Only aggregate counts and timings go to job telemetry. Set the usual OTLP environment variables
+and install the telemetry extra to export them.
+
+When conversation membership exists, the worker numbers speakers in transmission order
+within each conversation. It uses the source radio first. For analogue or anonymous calls
+the optional WeSpeaker model needs Sherpa ONNX metadata. One transmission is treated as
+one turn. A short or ambiguous voice can stay unlabelled. The worker discards the acoustic
+vectors at the end of the conversation. The local `transcript_speakers` table records the
+label, method, speaker profile and a fixed reason for an unknown voice. Changing the model
+path, version or match threshold (0.35 to 1), or removing the model, refreshes anonymous
+labels and preserves radio numbers. Increment the version when replacing weights in place.
+A missing or unreadable MP3 leaves that turn unknown and processing continues.
+
+### Batched local transcription
+
+Install the `speech` extra for CPU verification. Install the pinned dependencies at the
+top of `src/airsweeper/cohere_batch.py` in a separate Python 3.12 environment with CUDA.
+The listener uses the following settings for short English calls. Point the unit at a
+visible GPU by overriding `CUDA_VISIBLE_DEVICES` in its service environment.
+
+```toml
+[speech]
+python = "/opt/speech/runtime/bin/python"
+directory = "/opt/speech/cohere"
+version = "local-revision"
+parakeet = "/opt/speech/parakeet"
+verifier_version = "v3-int8"
+batch_size = 16
+
+[gpu]
+lock = "/opt/speech/batch.lock"
+```
+
+The GPU process reads local weights offline and exits before releasing the shared lock
+after each batch of up to 32 calls. It limits the Torch allocator to 48% of the device.
+CUDA context memory is additional. The decoder allows 12 new tokens per second plus eight
+for overhead. It withholds incomplete results. It bounds one segment per call using the
+first and last non-blank frames of the timestamp head, padded by two frames on each side.
+This gives approximate speech bounds in seconds. Calls over 30 seconds remain unclear.
+
+The listener compares normal and slightly faster speech and checks the words against
+Parakeet. The confidence is the lowest token probability across both GPU passes. Set
+`minimum` in `[speech]` to a value above zero and at most one after measuring the filter
+against labelled local calls. Without it, the listener withholds every transcript.
+Disagreement gives an `uncertain` row. Its private segment holds `text` and `verifier_text`,
+while the searchable view excludes the row. Changing the threshold, speech endpoint, weight
+paths or model versions reprocesses the calls. The reader version includes a digest of the
+settings, excluding batch size. Earlier rows refresh once. When one recording causes a
+timeout, invalid batch response or GPU memory error, the worker splits the batch to process
+the other calls. Memory pressure defers the affected recording without using an attempt.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
@@ -990,7 +1107,7 @@ Dependencies that Debian does not package are left out of version 1.
 | False names from local interference | interference detectors run on every slice; negative scenes gate CI |
 | A generator repeats a detector's mistake | independent decoder checks; status per detector is public |
 | Breadth leads to many shallow detectors | first-tier families must meet the bar; a detector that misses it is capped at `likely` and marked experimental |
-| A user breaks the law by reading messages | content is off, named per type, and explained; no speech is ever decoded |
+| A user breaks the law by reading messages | content is off, named per type, and explained; speech transcription requires a separate offline command |
 | The page is exposed: it has no login | local by default, `Host` check, samples only to localhost, read-only interface |
 | Hostile input: imported files, or radio signals crafted to break a decoder | import checks sizes and types and never unpickles; decoders run in a child with limits, as a non-root user with no added rights |
 | Examine falls far behind on a 10 MS/s sweep | expected and shown on the page; it does not hold raw samples or stop recording |
