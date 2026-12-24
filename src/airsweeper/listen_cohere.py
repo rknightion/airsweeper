@@ -49,26 +49,7 @@ class Cohere:
         return Parakeet(self.parakeet, self.verifier_version)
 
     def decode(self, samples):
-        payload = (json.dumps(list(map(len, samples))) + "\n").encode() + np.concatenate(
-            samples
-        ).astype("<f4").tobytes()
-        result = diagnostics.run_program(
-            [self.python, "-I", str(Path(__file__).with_name("cohere_batch.py")), self.directory],
-            input=payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=240,
-        )
-        if result.returncode == 75:
-            raise BlockingIOError
-        if result.returncode == 65:
-            raise ValueError
-        result.check_returncode()
-        rows = json.loads(result.stdout)
-        if not isinstance(rows, list) or len(rows) != len(samples):
-            raise ValueError
-        return rows
+        return decode_batch(self.python, self.directory, samples, len(samples))
 
     def decide(self, audio, first, repeat, verifier):
         from airsweeper.listen_transcribe import _plausible, _words
@@ -160,3 +141,33 @@ class Cohere:
                 yield row, self.decide(audio, results[i], results[i + len(samples)], verifier)
             except ValueError, KeyError, TypeError, OverflowError, AttributeError:
                 yield row, "invalid_response"
+
+
+def decode_batch(python, directory, samples, microbatch=6):
+    """Run a single offline worker for an ordered list of mono 16 kHz clips."""
+    payload = (json.dumps(list(map(len, samples))) + "\n").encode() + np.concatenate(
+        samples
+    ).astype("<f4").tobytes()
+    result = diagnostics.run_program(
+        [
+            python,
+            "-I",
+            str(Path(__file__).with_name("cohere_batch.py")),
+            directory,
+            str(microbatch),
+        ],
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+        timeout=240,
+    )
+    if result.returncode == 75:
+        raise BlockingIOError
+    if result.returncode == 65:
+        raise ValueError
+    result.check_returncode()
+    rows = json.loads(result.stdout)
+    if not isinstance(rows, list) or len(rows) != len(samples):
+        raise ValueError
+    return rows

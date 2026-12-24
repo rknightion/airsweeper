@@ -23,6 +23,10 @@ INSERT INTO event(id,t,sample_start,freq_hz,uid,event_key,recording_id,seconds,b
 INSERT INTO document(event_id,t,freq_hz,protocol_id,text,text_hash)
  SELECT eid,t,hz,pid,v->>'text',substr(encode(sha256(convert_to(v->>'text','UTF8')),'hex'),1,32)::uuid
  FROM ready WHERE nullif(trim(v->>'text'),'') IS NOT NULL AND v->>'encrypted'='0';
+INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+ SELECT eid,'transcript',t,hz,pid,v->>'transcript',
+ substr(encode(sha256(convert_to(v->>'transcript','UTF8')),'hex'),1,32)::uuid
+ FROM ready WHERE kind='call' AND nullif(trim(v->>'transcript'),'') IS NOT NULL AND v->>'encrypted'='0';
 INSERT INTO call SELECT eid,coalesce(v->>'status','unknown'),(v->>'slot')::smallint,
  CASE WHEN lower(protocol)='dmr' THEN
    coalesce(f->>'colour',substring(f->>'code' FROM '^CC ([0-9]|1[0-5])$'))::smallint

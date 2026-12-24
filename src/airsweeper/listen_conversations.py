@@ -301,9 +301,14 @@ def _search(db, words):
         speaker = "coalesce(s.label,m.speaker)"
     if words is not None:
         text = "t.text"
-        join += " LEFT JOIN transcript_document t ON t.call=c.id"
-        where = """WHERE g.id IN (SELECT x.conversation FROM conversation_members x
-          JOIN transcript_document d ON d.call=x.call WHERE instr(lower(d.text),lower(?))>0)"""
+        docs = (
+            "automatic_document"
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='automatic_document'").fetchone()
+            else "transcript_document"
+        )
+        join += f" LEFT JOIN {docs} t ON t.call=c.id"
+        where = f"""WHERE g.id IN (SELECT x.conversation FROM conversation_members x
+          JOIN {docs} d ON d.call=x.call WHERE instr(lower(d.text),lower(?))>0)"""
     return db.execute(
         f"""SELECT g.id,g.version,g.start_utc,g.end_utc,g.reason,g.uncertain,m.ordinal,
       m.call,{speaker} AS speaker,m.copy_of,m.gap_seconds,c.utc,c.seconds,c.frequency_hz,c.protocol,{text} AS text
@@ -374,7 +379,7 @@ def command(argv):
     )
     action.add_argument("--gaps", action="store_true", help="show measured pause counts")
     action.add_argument("--list", action="store_true", help="list all members in order")
-    action.add_argument("--words", help="find a phrase in accepted transcripts")
+    action.add_argument("--words", help="find a phrase in local transcripts")
     action.add_argument("--play", metavar="ID", help="render one conversation")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)

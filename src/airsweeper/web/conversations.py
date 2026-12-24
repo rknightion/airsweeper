@@ -57,7 +57,8 @@ def _parts(db, pg):
     speaker = "m.speaker"
     text = "NULL"
     if "transcript_document" in views:
-        joins += " LEFT JOIN transcript_document t ON t.call=c.id"
+        docs = "automatic_document" if "automatic_document" in views else "transcript_document"
+        joins += f" LEFT JOIN {docs} t ON t.call=c.id"
         text = "t.text"
     if "transcript_speakers" in views:
         joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
