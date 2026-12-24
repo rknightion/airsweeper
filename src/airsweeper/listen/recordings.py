@@ -115,12 +115,17 @@ def _entries(
             raise
         report(path, False)
         return
+    if isinstance(value, dict) and not value.get("airsweeper:removed"):
+        # A live header succeeds only after find has checked all its captures.
+        yield dict(value, path=path)
+        return
+    # Folders and removed recordings have no captures to report that recovery.
+    if report is not None:
+        report(path, True)
     if isinstance(value, list):
         for name in value:
             child = path / name
             yield from _entries(db, child.resolve() if child.is_dir() else child, seen, report)
-    elif isinstance(value, dict) and not value.get("airsweeper:removed"):
-        yield dict(value, path=path)
 
 
 def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterator[Cut]:

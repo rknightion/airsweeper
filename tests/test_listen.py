@@ -149,6 +149,36 @@ def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
     assert "failed" not in (out / "calls.csv").read_text()
 
 
+@pytest.mark.parametrize("fault", ["folder", "removed"])
+def test_readable_again_clears_failure(programs, monkeypatch, fault):
+    root = programs / "input"
+    root.mkdir()
+    out = programs / "result"
+    args = ["listen", "440", "--data", str(programs), "--in", str(root), "--out", str(out)]
+    header = root / "other.sigmf-meta"
+    if fault == "removed":
+        header.write_text("{}")
+    with monkeypatch.context() as denied:
+        if fault == "folder":
+            listing = Path.iterdir
+
+            def unavailable(path):
+                if path == root:
+                    raise PermissionError
+                return listing(path)
+
+            denied.setattr(Path, "iterdir", unavailable)
+        assert cli.main(args) == 1
+    rows = [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
+    assert [r["status"] for r in rows] == ["failed"]
+    if fault == "removed":
+        header.write_text(json.dumps({"global": {"airsweeper:removed": True}, "captures": [{}]}))
+    for _ in range(2):
+        assert cli.main(args) == 0
+        assert (out / "calls.jsonl").read_text() == ""
+        assert (out / ".listen.jsonl").read_text() == ""
+
+
 def test_broken_narrow_cut_leaves_wider_recording_available(programs):
     folder = Folder(programs)
     iq = f.make_dmr_base(np.random.default_rng(1), 2)
