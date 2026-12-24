@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache, partial
+from itertools import pairwise
 
 import numpy as np
 from numpy.typing import NDArray
@@ -1011,7 +1012,18 @@ DPMR_SYNC = "5FF77D"
 def _dpmr(bank: Bank) -> tuple[Reading, ...] | None:
     symbols = bank.symbols(NARROW)
     hits = symbols.fold(levels_of(DPMR_SYNC), 384, mixed=bank.mixed)
-    codes = [code for hit in hits if (code := symbols.read(hit, 192, 12)) is not None]
+    starts = hits
+    if bank.mixed:
+        # The code lies halfway between syncs. Beyond the last sync the
+        # next transmission may already have started. Prefer complete pairs
+        # when there are enough, even if a chance match follows the change.
+        pairs = [
+            (a, b) for a, b in pairwise(hits) if abs(b.at - a.at - 384 * symbols.sps) <= symbols.sps
+        ]
+        if len(pairs) >= 3:
+            starts = [a for a, _ in pairs]
+            hits = [hit for hit in hits if pairs[0][0].at <= hit.at <= pairs[-1][1].at]
+    codes = [code for hit in starts if (code := symbols.read(hit, 192, 12)) is not None]
     if len(hits) < 4 or len(codes) < 3:
         return None
     # The frames between carry a channel code instead: the same outer levels every time.
