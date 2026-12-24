@@ -207,3 +207,67 @@ def test_narrow_packets(mode, tmp_path):
                 db.execute("SELECT count(*) FROM messages").fetchone()
                 == db.execute("SELECT count(DISTINCT utc) FROM messages").fetchone()
             )
+
+
+def test_concurrent_fresh_connections(tmp_path):
+    import subprocess
+    import sys
+
+    script = """import sys,time
+from pathlib import Path
+from airsweeper import listen_store
+folder=Path(sys.argv[1])
+for i in range(3):
+    (folder/f"{i}-{sys.argv[2]}.ready").touch()
+    end=time.monotonic()+20
+    while len(list(folder.glob(f"{i}-*.ready")))<8:
+        assert time.monotonic()<end
+        time.sleep(.002)
+    with listen_store.run(folder/f"{i}.db",{}):
+        pass
+"""
+    jobs = [
+        subprocess.Popen([sys.executable, "-c", script, str(tmp_path), str(i)]) for i in range(8)
+    ]
+    try:
+        assert [p.wait(timeout=40) for p in jobs] == [0] * 8
+    finally:
+        for p in jobs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    for i in range(3):
+        with closing(sqlite3.connect(tmp_path / f"{i}.db")) as db:
+            assert db.execute("select count(*) from runs where result='ok'").fetchone() == (8,)
+
+
+def test_kill_between_content_and_checkpoint(tmp_path):
+    import subprocess
+    import sys
+
+    script = """import os,signal,sys
+from pathlib import Path
+from airsweeper import listen_store as store
+
+path=Path(sys.argv[1])
+row=dict(mode='test',frequency_hz=100,utc="2025-01-01T00:00:00Z",status="audio",file="a.mp3")
+with store.run(path,{}) as state:
+    if sys.argv[2]=='kill':
+        def interrupt(sql):
+            if "INTO progress" in sql:
+                os.kill(os.getpid(),signal.SIGKILL)
+        state[0].set_trace_callback(interrupt)
+    store.save_batch(state,path.parent,dict(path="generated"),"retry",dict(messages=[],positions=[],calls=[row]))
+"""
+    path = tmp_path / "test.db"
+    (tmp_path / "a.mp3").write_bytes(b"encoded")
+    for step, n in (("kill", 0), ("retry", 1), ("again", 1)):
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(path), step], check=False, timeout=15
+        )
+        assert result.returncode == (-9 if step == "kill" else 0)
+        with closing(sqlite3.connect(path)) as db:
+            for table in ("calls", "progress"):
+                assert db.execute(f"select count(*) from {table}").fetchone() == (n,)
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert len(list(tmp_path.glob("*.mp3"))) == 1

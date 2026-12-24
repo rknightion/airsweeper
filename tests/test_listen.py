@@ -594,3 +594,43 @@ def test_dpmr_last_sync_has_no_room_for_its_channel_code(second):
     # later would be read from an unrelated waveform.
     iq = np.concatenate([_continuous("dpmr", 1, 5), _continuous(second, 4, 11)])
     assert [c.mode for c in transmissions(iq, "auto")] == ["dpmr", second]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_database_audio_survives_data_toggle_and_retry(programs, retry):
+    import sqlite3
+    from contextlib import closing
+
+    write_scene(
+        programs / "recordings", "sample", f.make_dmr_base(np.random.default_rng(2), 2), HZ, RATE
+    )
+    out = programs / "result"
+    path = out / "listen.db"
+    args = ["listen", "440", "--data", str(programs), "--out", str(out), "--database", str(path)]
+    tool = (programs / "dsd-fme").read_text()
+    if retry:
+        _tool(programs, "dsd-fme", "raise SystemExit(3)")
+        assert cli.main(args) == 1
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT status FROM calls").fetchall() == [("failed",)]
+        (programs / "dsd-fme").write_text(tool)
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT status FROM calls ORDER BY slot").fetchall() == [
+            ("audio",),
+            ("encrypted-skip",),
+        ]
+        [saved] = list(out.glob("*.mp3"))
+        if retry:
+            _tool(programs, "dsd-fme", "raise SystemExit(3)")
+            assert cli.main([*args, "--save-data"]) == 1
+            assert list(out.glob("*.mp3")) == [saved]
+            assert db.execute("select status from calls order by slot").fetchall() == [
+                ("audio",),
+                ("encrypted-skip",),
+            ]
+            (programs / "dsd-fme").write_text(tool)
+        for extra in (["--save-data"], []):
+            assert cli.main([*args, *extra]) == 0
+            assert list(out.glob("*.mp3")) == [saved]
+            assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)

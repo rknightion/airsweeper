@@ -30,6 +30,7 @@ from airsweeper.storage import Folder
 
 FIELDS = (
     "utc",
+    "onset_utc",
     "mhz",
     "mode",
     "status",
@@ -119,6 +120,7 @@ class Batch:
     positions: list[dict] = field(default_factory=list)
     retry: list[int] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
+    data_saved: bool = False
 
 
 def _key(cut: Cut, hz: int, mode: str, codec: str) -> str:
@@ -128,7 +130,15 @@ def _key(cut: Cut, hz: int, mode: str, codec: str) -> str:
 
 
 def _channel(
-    cut: Cut, hz: int, path: Path, mode: str, codec: str, decoder: Decoder, previous: Batch | None
+    cut: Cut,
+    hz: int,
+    path: Path,
+    mode: str,
+    codec: str,
+    decoder: Decoder,
+    previous: Batch | None,
+    upgrade: bool = False,
+    database: bool = False,
 ) -> Batch:
     batch = Batch()
     calls, positions = batch.calls, batch.positions
@@ -164,14 +174,15 @@ def _channel(
             }
         )
 
-    if previous is None and mode in ("auto", "aprs"):
+    if (previous is None or upgrade) and mode in ("auto", "aprs"):
         for start, stop in stretches(iq):
             for fix in aprs(iq[start:stop]):
                 position(fix, start)
     if mode == "aprs":
         return batch
     for tx in transmissions(iq, mode):
-        if previous is not None and tx.first not in previous.retry:
+        data_only = previous is not None and tx.first not in previous.retry
+        if data_only and not upgrade:
             continue
         nc, np_before = len(calls), len(positions)
         try:
@@ -191,15 +202,27 @@ def _channel(
                                     position(fix, at)
                 for fix in fixes:
                     position(fix, tx.onset)
+                if data_only:
+                    continue
                 for call in decoded:
                     when = cut.start + timedelta(seconds=call.sample / RATE)
                     file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
                     if file:
                         target = path.parent / file
-                        suffix = 0
-                        while target.exists() or (path.parent.parent / target.name).exists():
-                            suffix += 1
-                            target = target.with_name(f"{Path(file).stem}_{suffix}.{codec}")
+                        if database:
+                            # Stable even if the process dies after linking the MP3
+                            # but before the SQLite transaction commits.
+                            token = hashlib.sha256(
+                                repr((cut.data.absolute(), hz, when, tx.mode, call.slot)).encode()
+                            ).hexdigest()[:20]
+                            target = target.with_name(
+                                f"{when:%Y%m%dT%H%M%S%f}Z_{hz}_{tx.mode}_{token}.{codec}"
+                            )
+                        else:
+                            suffix = 0
+                            while target.exists() or (path.parent.parent / target.name).exists():
+                                suffix += 1
+                                target = target.with_name(f"{Path(file).stem}_{suffix}.{codec}")
                         (folder / file).rename(target)
                         file = target.name
                     signal = iq[
@@ -209,6 +232,9 @@ def _channel(
                     calls.append(
                         {
                             "utc": when.isoformat(),
+                            "onset_utc": (cut.start + timedelta(seconds=tx.onset / RATE))
+                            .isoformat(timespec="microseconds")
+                            .replace("+00:00", "Z"),
                             "seconds": call.seconds,
                             "frequency_hz": hz,
                             "dbfs": round(10 * np.log10(max(power, 1e-15)), 2),
@@ -233,6 +259,9 @@ def _channel(
                     (path.parent / row["file"]).unlink(missing_ok=True)
             del calls[nc:]
             del positions[np_before:]
+            if data_only:
+                # An unsuccessful enrichment must leave the old checkpoint intact.
+                raise ValueError("data replay failed") from None
             batch.retry.append(tx.first)
             calls.append(
                 {
@@ -361,14 +390,37 @@ def listen(
         for cut, wanted in find(folder, paths, sorted(set(frequencies)), after, before):
             keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
             if store:
-                keys = {hz: key + str(out.resolve()) + str(save_data) for hz, key in keys.items()}
-            pending = [hz for hz, key in keys.items() if key not in batches or batches[key].retry]
+                keys = {hz: key + str(out.resolve()) for hz, key in keys.items()}
+                for key in keys.values():
+                    # Read checkpoints written before data was an upgrade.
+                    if key not in batches:
+                        for enabled in (True, False):
+                            if old := batches.get(key + str(enabled)):
+                                old.data_saved = enabled
+                                batches[key] = old
+                                break
+            pending = [
+                hz
+                for hz, key in keys.items()
+                if key not in batches
+                or batches[key].retry
+                or (save_data and not batches[key].data_saved)
+            ]
             if not pending:
                 continue
             files = extract(cut, pending, work, max(1, workers - 1))
             jobs = [
                 pool.submit(
-                    _channel, cut, hz, path, mode, codec, decoder or Dsd(), batches.get(keys[hz])
+                    _channel,
+                    cut,
+                    hz,
+                    path,
+                    mode,
+                    codec,
+                    decoder or Dsd(),
+                    batches.get(keys[hz]),
+                    save_data and keys[hz] in batches and not batches[keys[hz]].data_saved,
+                    store is not None,
                 )
                 for hz, path in zip(pending, files, strict=True)
             ]
@@ -381,12 +433,23 @@ def listen(
                 failed += len(batch.retry)
                 if old := batches.get(keys[hz]):
                     batch.calls.extend(row for row in old.calls if row["status"] != "failed")
-                    batch.positions.extend(old.positions)
+                    if save_data or not store:
+                        batch.positions.extend(old.positions)
+                batch.data_saved = save_data
                 batches[keys[hz]] = batch
             if store:
                 for file in work.glob("*.mp3"):
                     file.chmod(0o600)
-                    os.link(file, out / file.name)
+                    try:
+                        os.link(file, out / file.name)
+                    except FileExistsError:
+                        existing = out / file.name
+                        if (
+                            existing.is_symlink()
+                            or not existing.is_file()
+                            or existing.read_bytes() != file.read_bytes()
+                        ):
+                            raise ValueError("conflicting audio at output path") from None
                     file.unlink()
                 for hz in pending:
                     b = batches[keys[hz]]

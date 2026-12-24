@@ -2,10 +2,12 @@
 
 import argparse
 import csv
+import fcntl
 import hashlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
@@ -28,13 +30,22 @@ def _key(*parts: object) -> str:
 def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
-        if p.is_symlink() or (
-            p.exists() and (p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077)
-        ):
+        try:
+            info = p.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
-    if not read_only:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        os.close(fd)
+    if read_only:
+        return _connect(path, read_only=True)
+    # Serialise the first WAL change too. SQLite cannot change journal
+    # mode inside a transaction, and simultaneous first opens can race it.
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _connect(path, read_only=False)
+
+
+def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
     db = sqlite3.connect(
         path.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=20
     )
@@ -74,6 +85,8 @@ def run(
             yield db, ident
             result = "ok"
         finally:
+            if result == "failed":
+                db.rollback()
             with db:
                 db.execute(
                     "UPDATE runs SET result=?,ended=CURRENT_TIMESTAMP WHERE id=?", (result, ident)
@@ -107,11 +120,43 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             if name and name.endswith(".mp3") and Path(name).name == name
             else None
         )
-        key = _key(path, utc, hz, protocol, row.get("slot") or "", name or "", row.get("status"))
+        # A failed stretch can resolve to several slots with later first
+        # voice samples. Its transmission onset is shared by all of them.
+        onset = _stamp(row.get("onset_utc", utc))
+        if row.get("status") == "failed":
+            if db.execute(
+                """SELECT 1 FROM calls WHERE recording=? AND frequency_hz=? AND protocol=?
+                AND coalesce(json_extract(fields,'$.onset_utc'),utc)=? AND status IS NOT 'failed'""",
+                (rec, hz, protocol, onset),
+            ).fetchone():
+                return
+        else:
+            db.execute(
+                "DELETE FROM calls WHERE recording=? AND frequency_hz=? AND protocol=? AND utc=? AND status='failed'",
+                (rec, hz, protocol, onset),
+            )
+        key = _key(
+            path,
+            row.get("sample_offset", utc),
+            hz,
+            protocol,
+            str(row.get("slot") or ""),
+            row.get("event_index", 0),
+        )
+        if "sample_offset" not in row and not row.get("event_index"):
+            # Accept checkpoints and imports written with the old filename-based key.
+            old = db.execute(
+                """SELECT event_key FROM calls WHERE recording=? AND frequency_hz=?
+                AND protocol=? AND utc=? AND coalesce(slot,0)=? AND json_extract(fields,'$.event_index') IS NULL LIMIT 1""",
+                (rec, hz, protocol, utc, int(row.get("slot") or 0)),
+            ).fetchone()
+            if old:
+                key = old[0]
         db.execute(
             """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,slot,seconds,source,destination,encrypted,mp3,fields)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,mp3=excluded.mp3,run=excluded.run,
-        seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted""",
+        status=excluded.status,seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted
+        WHERE calls.mp3 IS NULL OR excluded.mp3 IS NOT NULL""",
             (
                 key,
                 run_id,
@@ -189,6 +234,21 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
         )
 
 
+def insert(
+    db: sqlite3.Connection,
+    run_id: int,
+    folder: Path,
+    rows: Iterable[tuple[str, dict]],
+    recording: dict,
+) -> int:
+    """Join the caller's transaction so progress and decoded rows commit together."""
+    total = 0
+    for kind, row in rows:
+        _item(db, run_id, recording, row, kind, folder)
+        total += 1
+    return total
+
+
 def write(
     db: sqlite3.Connection,
     run_id: int,
@@ -202,9 +262,7 @@ def write(
     total = 0
     for batch in batched(rows, 256, strict=False):
         with db:
-            for kind, row in batch:
-                _item(db, run_id, recording or {}, row, kind, folder)
-            total += len(batch)
+            total += insert(db, run_id, folder, batch, recording or {})
     return total
 
 
@@ -350,8 +408,8 @@ def save_batch(
         for v in batch["positions"]
     )
     rows.extend(("messages", v) for v in batch["messages"])
-    write(db, ident, folder, rows, recording)
     with db:
+        insert(db, ident, folder, rows, recording)
         db.execute(
             "INSERT OR REPLACE INTO progress VALUES (?,?)",
             (key, json.dumps({**batch, "messages": []}, allow_nan=False)),
