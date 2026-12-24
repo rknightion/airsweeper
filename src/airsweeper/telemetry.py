@@ -43,6 +43,7 @@ _PHASES = (
     "error",
 )
 _GAUGES = {
+    "oldest": ("queue.oldest", "s"),
     "files_done": ("files.done", "{file}"),
     "files_waiting": ("files.waiting", "{file}"),
     "seconds_done": ("seconds.done", "s"),
@@ -393,6 +394,27 @@ def update(**gauges):
         _run.put("update", None, {k: v for k, v in gauges.items() if k in _GAUGES and _number(v)})
 
 
+def enabled() -> bool:
+    """Skip optional queue accounting when the telemetry SDK is off."""
+    return _run is not None and _run.pid == os.getpid() and not _run.closed
+
+
+def oldest(since: float | None) -> None:
+    """Oldest outstanding enqueue time, in Unix seconds. Export only the age."""
+    if _run and _run.pid == os.getpid():
+        _run.put("oldest", None, since if _number(since) else None)
+
+
+@contextlib.contextmanager
+def queued():
+    """All items in a finite snapshot become available together."""
+    oldest(time.time())
+    try:
+        yield
+    finally:
+        oldest(None)
+
+
 def _terminate(sig, _frame):
     shutdown()
     signal.signal(sig, signal.SIG_DFL)
@@ -572,6 +594,7 @@ class _Providers:
         self.live = {}
         self.stats = Counter(files_done=0, seconds_done=0)
         self.absolute = {}
+        self.oldest = None
         self.began = time.monotonic()
         self.sdk_version = version("opentelemetry-sdk")
         self.labels = {"radio.program": service, "radio.role": instance}
@@ -693,7 +716,19 @@ class _Providers:
                 )
             self.begin(stamp, key, *args)
             return
+        if action == "oldest":
+            self.oldest = args[0]
+            self.absolute["oldest"] = 0.0
+            return
         if action == "update":
+            # Harvest and backfill submit a fixed list at the start of each run.
+            # Completing an item cannot reset the age of the remaining items.
+            if "files_waiting" in args[0]:
+                count = args[0]["files_waiting"]
+                if not count:
+                    self.oldest = None
+                elif not self.absolute.get("files_waiting"):
+                    self.oldest = stamp / 1e9
             self.absolute.update(args[0])
             return
         if key not in self.live:
@@ -833,6 +868,8 @@ class _Providers:
             "active": len(self.live),
             "heartbeat": now / 1e9,
         }
+        if "files_waiting" in values or "oldest" in self.absolute:
+            values["oldest"] = max(0.0, now / 1e9 - self.oldest) if self.oldest else 0.0
         values["elapsed"] = max(((now - j["start"]) / 1e9 for j in self.live.values()), default=0)
         # Workers never credit input seconds. Only report a measured rate.
         if self.stats["seconds_done"]:

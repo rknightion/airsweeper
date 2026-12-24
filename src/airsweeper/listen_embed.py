@@ -10,6 +10,7 @@ from decimal import Decimal
 from itertools import batched
 from urllib.parse import urlsplit
 
+from airsweeper import telemetry
 from airsweeper.listen_search import activity
 
 
@@ -116,7 +117,7 @@ def embed(pg, settings, execute):
                     (model, dims),
                 ).fetchone()
             model_id = row[0]
-        with pg.cursor("prose", withhold=True) as cur:
+        with pg.cursor("prose", withhold=True) as cur, telemetry.queued():
             with pg.transaction():
                 cur.execute(
                     """SELECT DISTINCT d.text FROM radio.document d JOIN radio.event ev ON d.event_id=ev.id

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airsweeper import diagnostics, listen_dmr, listen_store
+from airsweeper import diagnostics, listen_dmr, listen_store, telemetry
 from airsweeper.listen import analogue
 from airsweeper.listen.bank import IQ, RATE, extract, stretches
 from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
@@ -862,7 +862,7 @@ def listen(
             required_width=analogue.PROFILES[mode][0] if mode == "broadcast-fm" else 0,
             **selection,
         ):
-            with diagnostics.operation(None, diagnostics.token()) as active:
+            with diagnostics.operation(None, diagnostics.token()) as active, telemetry.queued():
                 pending = wanted
                 # Keep a read failure separate from a partially decoded channel.
                 # A replacement file gets a new fingerprint but clears the old fault.
