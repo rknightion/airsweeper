@@ -8,7 +8,10 @@ from airsweeper.synth import scene, srd, telemetry
 @pytest.mark.parametrize("mode", listen_meters.MODES)
 def test_meters(mode):
     rng = np.random.default_rng(41)
-    if mode == "wize-ld1200":
+    if mode == "knx-rf":
+        x = np.pad(srd.knx(), 6000)
+        rate = 16 * 32768
+    elif mode == "wize-ld1200":
         x = np.pad(telemetry.wize(rng), (6000, 6000))
         rate = 48000
     else:
@@ -105,3 +108,75 @@ def test_variable_data():
         ("°C", -2),
     ]
     assert item["body_hex"].endswith("0f02130900")
+
+
+def test_sun_mac():
+    # 2015 data, compressed short addresses and a Wi-SUN unicast timing IE.
+    header = bytes.fromhex("41 aa 37 34 12 02 00 06 00 05 15 01 04 11 22 33 80 3f")
+    for bad in (False, True):
+        wave = srd.zigbee_burst(
+            np.random.default_rng(4), 35000, 0x904E, checked=True, bad=bad, mac=header + b"private"
+        )
+        rows = list(listen_devices.packets(np.pad(wave, 8000), 800000, "zigbee-subghz"))
+        if bad:
+            assert not rows
+            continue
+        [(_, check, row, _, _)] = rows
+        assert check == "PSDU CRC-16/KERMIT"
+        assert row["mac"]["sequence"] == 55
+        assert row["mac"]["destination_pan"] == "1234"
+        assert row["mac"]["source"] == "0006"
+        assert [p["role"] for p in row["parties"]] == ["receiver", "sender"]
+        assert row["wisun"] == {"frame_type": 4, "ufsi": 0x332211}
+        assert row["header_hex"] == header.hex()
+        assert "private" not in repr(row) and "frame_hex" not in row
+
+
+def test_sun_mac_bounds():
+    from airsweeper.listen_sun import header
+
+    # Secured legacy frame. The header stops before the encrypted content and MIC.
+    h = bytes.fromhex("49 98 11 12 34 56 78 42 00 0d 01 02 03 04 03")
+    frame = h + b"private" + bytes(6)
+    fields = header(frame)
+    assert fields["mac"]["frame_counter"] == 0x04030201
+    assert fields["mac"]["security_level"] == 5
+    assert fields["header_hex"] == h.hex()
+    assert not header(h + bytes(5))
+    assert not header(bytes.fromhex("01 04 22 00 00"))
+    assert not header(bytes.fromhex("01 22 22 05 15 01 00 00"))
+    assert header(bytes.fromhex("02 00 03 00 00"))["mac"]["frame_type"] == "ack"
+
+
+@pytest.mark.parametrize("mode", ["enocean", "knx-rf"])
+def test_short_range_private(mode):
+    rng = np.random.default_rng(22)
+    if mode == "enocean":
+        rate = 500000
+        iq = srd.erp1()
+        broken = srd.erp1(bad=True)
+    else:
+        rate = 32768 * 16
+        iq = srd.knx()
+        broken = srd.knx(bad=True)
+
+    def receive(x):
+        return list(listen_devices.packets(x, rate, mode))
+
+    x = np.pad(iq, 6000)
+    noise = (rng.normal(size=len(x)) + 1j * rng.normal(size=len(x))) * 0.002
+    [(_, check, row, _, _)] = receive(x + noise)
+    assert check and row["parties"][0]["role"] == "sender"
+    if mode == "enocean":
+        assert row["sender"] == "01020304" and row["rorg"] == 0xA5
+        assert row["data_hex"] == "10203040" and row["status"] == 128
+        [(_, check, _, _, _)] = receive(np.pad(srd.erp1(legacy=True), 6000))
+        assert check == "ERP1 sum8"
+    else:
+        assert row["source"] == "1234" and row["destination"] == "5678"
+        assert row["serial_or_domain"] == "010203040506"
+        assert row["apci"] == 0x80 and row["tpci"] == 0
+    assert not receive(np.pad(broken, 6000))
+    assert not receive(noise)
+    assert not receive(x * np.exp(2j * np.pi * 0.4 * np.arange(len(x))) + noise)
+    assert not receive(rng.permutation(x))
