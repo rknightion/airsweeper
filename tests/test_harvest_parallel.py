@@ -201,3 +201,48 @@ def test_sensor_gate_policy_only_reclaims_its_own_requests(bank):
         assert claim(True) is None
         full = claim(False)
         assert not full.gate_sensors and full.requests == bank.requests
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_weak_short_sensor_burst_keeps_its_window(tmp_path, monkeypatch, width):
+    from airsweeper.synth.scene import resample
+    from airsweeper.synth.srd import x3d_burst
+
+    # One short packet surrounded by noise. Its mean is close to the floor.
+    rng = np.random.default_rng(342)
+    iq = rng.standard_normal((800_000, 2), np.float32).view(np.complex64).ravel()
+    burst = resample(x3d_burst(rng, (1,)), 800_000, 2_000_000)
+    iq[200_000 : 200_000 + len(burst)] += 1.1 * burst
+    meta = write_scene(tmp_path, "weak", iq, 200_000_000, 2_000_000)
+    path = tmp_path / "weak.sigmf-meta"
+    requests = parse(
+        [f"{centre}:500000:packet-sensor-rtl433" for centre in (200_000_000, 200_600_000)]
+    )
+    first, neighbour = requests
+    work = decode.Work(path, meta, requests, 0, False, tmp_path, True, gate_sensors=True)
+
+    def packet(iq, rate, model):
+        yield 0.1, "CRC", {"value": 123}
+
+    monkeypatch.setenv("AIRSWEEPER_SENSOR_WORKERS", str(width))
+    monkeypatch.setattr(listen_sensors, "external", packet)
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    assert 3 < rows[first, 0].peak_db < 4
+    assert rows[first, 0].frames == 1
+    assert rows[neighbour, 0].visits == 0
+
+
+def test_sensor_gate_reads_short_cuts_without_an_idle_reference(bank, monkeypatch):
+    iq = (
+        np.random.default_rng(31)
+        .standard_normal((45_600, 2), np.float32)
+        .view(np.complex64)
+        .ravel()
+    )
+    meta = write_scene(bank.folder, "short", iq, 200_000_000, 480_000)
+    work = replace(bank, meta=meta, path=bank.folder / "short.sigmf-meta", gate_sensors=True)
+    monkeypatch.setattr(listen_sensors, "external", lambda *args: ())
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    assert all(r.peak_db < 3 and r.visits == 1 for r in rows.values())

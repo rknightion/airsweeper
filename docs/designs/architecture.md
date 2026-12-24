@@ -394,6 +394,15 @@ stand alone when its length, flags and four-byte broadcast destination all match
 An isolated message from another such sender may be missed, especially near a window edge.
 The six-wheel Truck format accepts positions 0 to 6 and pressures up to 12 bar.
 
+For sensor clips shorter than 100 ms below 1 Msample/s, the general reader
+also tries the native rate without padding. Each pass must satisfy all
+checks on its own. The two block sizes can give the same report
+different times. Keep the original times and add only reports beyond the
+first pass's count for each identical set of fields.
+For a reported tone pair on these clips,
+its midpoint must be within 20% of the original sample rate of the tuned
+centre on both passes. This excludes pairs with only one tone near the centre.
+
 On mixed channels, the harvest can add a 95 kHz pass at the measured centre with
 `packet-tyre-rtl433` alongside the broad `packet-sensor-rtl433` pass. The separate key lets the
 harvest keep both widths. The narrow pass accepts only Toyota and BMW-GEN5, with the same
@@ -663,10 +672,11 @@ Allow for idle processes, the writer and system work outside the budget.
 The operating system still enforces the hard memory limit.
 
 Use `gate_sensors=True` on `harvest.run` to skip the external sensor
-reader on quiet windows while still observing the channel. This uses
-the existing activity test on both serial and parallel paths. A weak
-packet may fall below both thresholds, so the default still runs every
-window. Saved cuts and audit samples always reach the reader.
+reader on quiet windows while still observing the channel. On both serial
+and parallel paths, read windows shorter than 100 ms and those with
+a 5 ms peak at least 3 dB above the estimated noise. Saved cuts and
+audit samples always reach the reader. A weaker packet can still fall
+below the threshold, so the default reads every window.
 
 For managed runs, the pinned worker count remains the ceiling.
 `service.control` accepts an optional `worker_limit` on start or

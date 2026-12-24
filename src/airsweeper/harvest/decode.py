@@ -361,6 +361,12 @@ def _active(channel: Channel) -> bool:
     return candidate.snr_db >= 4 or candidate.peak_db >= 8
 
 
+def _sensor_active(channel: Channel) -> bool:
+    # A weak packet can occupy only one peak step. A short cut may
+    # contain no idle samples at all, so always read it in full.
+    return channel.seconds < 0.1 or channel.candidate.peak_db >= 3
+
+
 def _restricted(tune, protected):
     return any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected)
 
@@ -388,7 +394,11 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
             tune not in eligible
             or by_tune[tune][0] in errors
             or _restricted(tune, protected)
-            or (work.gate_sensors and not _active(channel) and not sampled(work, tune, minute))
+            or (
+                work.gate_sensors
+                and not _sensor_active(channel)
+                and not sampled(work, tune, minute)
+            )
         ):
             while pending:
                 yield pending.popleft()
@@ -733,7 +743,7 @@ def _scan(
                     or (
                         work.gate_sensors
                         and request.decoder == SENSOR
-                        and not (active or audit or work.saved)
+                        and not (audit or work.saved or _sensor_active(channel))
                     )
                     or (
                         not (forced or audit)
