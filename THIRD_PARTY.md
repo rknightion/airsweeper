@@ -76,6 +76,6 @@ For telemetry set `SATELLITE_NORAD` to the orbital catalogue number. Set `SATELL
 
 For pictures set `SATDUMP_PICTURES` to a directory accessible only to you. Choose the SatDump pipeline with `SATDUMP_WEATHER` if the default Meteor profile does not fit. The file reader expects a tuned pass. It indexes PNG products alongside consecutive transfer frames. No receiver position is needed by these readers.
 
-For ORBCOMM tune one STX link. The automatic SatDump splitter requires live input. For Inmarsat-C tune a standard C downlink. The reader stops at the bulletin board. For Iridium centre the cut at 1624.5 MHz and make the toolkit parser available through `IRIDIUM_PARSER`. Only broadcast channel fields are retained.
+For ORBCOMM tune one STX link. The automatic SatDump splitter requires live input. For Inmarsat-C tune a standard C downlink. The reader stops at the bulletin board. For Iridium centre the cut at 1624.5 MHz and make the toolkit parser available through `IRIDIUM_PARSER`. Tune a narrow simplex cut at 1626.104167 MHz for time and location signalling. The reader checks the downlink access word and header and requires the toolkit to recognise the plane and all spreading sequences without correction. Only broadcast and timing fields are retained.
 
 Set `AUTORX_DIR` if the balloon decoders are outside the executable search path and the standard auto_rx installation. The telemetry object keeps the original JSON fields, including calibration, auxiliary measurements and firmware-specific values.

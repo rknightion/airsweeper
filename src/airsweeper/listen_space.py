@@ -97,11 +97,18 @@ def _one(work, suffix):
     return paths[0]
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, *, centre=1624500000, norad=None):
+    from airsweeper import listen_itl
+
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         source = work / "input.c64"
-        if mode == "iridium" and rate % 500000:
+        simplex = mode == "iridium" and centre >= 1626000000
+        if simplex:
+            iq = listen_itl.baseband(iq, rate)
+            rate = 1000000
+            centre -= 100000
+        elif mode == "iridium" and rate % 500000:
             from math import gcd
 
             factor = gcd(rate, 1000000)
@@ -113,17 +120,21 @@ def read(iq, rate, mode):
                 [
                     "iridium-extractor",
                     "--offline",
+                    *(["-b", "16", "-w", "38000", "-d", "9"] if simplex else []),
                     "-f",
                     "cf32_le",
                     "-r",
                     str(rate),
                     "-c",
-                    "1624500000",
+                    str(centre),
                     str(source),
                 ],
                 work,
             )
             parser = os.getenv("IRIDIUM_PARSER", "/usr/src/iridium-toolkit/iridium-parser.py")
+            if simplex:
+                yield from listen_itl.frames(bursts, parser, work, _run)
+                return
             rows = _run(
                 [parser, "-e", "-p", "--filter", "IridiumBCMessage", "-o", "json"], work, bursts
             )
@@ -150,7 +161,7 @@ def read(iq, rate, mode):
                     )
             return
         if mode == "sat-telemetry":
-            number = os.environ.get("SATELLITE_NORAD", "")
+            number = str(norad) if norad is not None else os.environ.get("SATELLITE_NORAD", "")
             if not number.isdecimal():
                 raise ReaderError("select a SatYAML transmitter with SATELLITE_NORAD")
             # KISS strips the checksum and mixes transmitters. Only attribute frames

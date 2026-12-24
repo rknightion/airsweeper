@@ -24,7 +24,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, checkpoint, events, progress, signalling, slices
+from . import amateur, amateur_policy, checkpoint, events, progress, satellite, signalling, slices
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -150,6 +150,12 @@ def build(name: str) -> str:
         files.extend([Path(signalling.__file__), Path(signalling.MODULES[name].__file__)])
     elif name in PACKETS:
         files.append(Path(listen_fields.__file__))
+        if name[7:] in satellite.RATES:
+            files.append(Path(satellite.__file__))
+            if name == "packet-iridium":
+                files.append(Path(listen_fields.__file__).with_name("listen_itl.py"))
+            if manifest := os.getenv("AIRSWEEPER_PASSES"):
+                files.append(Path(manifest))
         if name == "mpt":
             companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
             if companion.is_file():
@@ -308,6 +314,11 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
         minimum.update(
             {r.tuning: work.meta.rate_hz for r in work.requests if r.decoder == "dvbt-tps"}
         )
+        for req in work.requests:
+            if req.decoder[7:] in satellite.RATES:
+                minimum[req.tuning] = max(
+                    minimum.get(req.tuning, 0), satellite.RATES[req.decoder[7:]]
+                )
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
 
             def observed(block):
@@ -506,6 +517,44 @@ def _scan(
             if ctx.ahead:
                 future[req.tuning] = max(future.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
+        tracks = {
+            req: [satellite.Track(link, staging) for link in links]
+            for req, links in satellite.routes(work).items()
+        }
+
+        def follow(req, segments):
+            name = req.decoder
+            starts = []
+            for cut, raw in segments:
+                out = events.packet_events(meta, cut, name, work.retain, raw)
+                job.outcome(name, len(out))
+                if not out:
+                    continue
+                span = cut.times[0]
+                first_sample = round(span.start * meta.rate_hz)
+                stop_sample = round(span.stop * meta.rate_hz)
+                starts.append(first_sample)
+                result = rows[req, int(span.start // 60)]
+                result.state = "found"
+                result.protocol = name[7:]
+                result.frames += len(out)
+                result.certainty = max(
+                    result.certainty,
+                    Certainty.DECODED
+                    if any(kind != "observations" for kind, _ in out)
+                    else Certainty.MEASURED,
+                )
+                result.attempts = [
+                    (a, b, c, "found" if a <= first_sample < b else state)
+                    for a, b, c, state in result.attempts
+                ]
+                if work.retain:
+                    events.annotate(
+                        out, cut, name, build(name), first_sample, stop_sample, meta.rate_hz
+                    )
+                    result.output.extend(out)
+            return starts
+
         frames = source(
             work,
             set(by_tune),
@@ -543,11 +592,19 @@ def _scan(
                 and not any(c.open for c in joins.values())
             ):
                 break
+            # Keep pre-correction IQ so a revised pass can be replayed.
+            passes = [
+                track.link
+                for req in by_tune[tune]
+                for track in tracks.get(req, ())
+                if track.link["start"] < stop / meta.rate_hz
+                and track.link["end"] > channel.times[0].start
+            ]
             encoded = (
                 slices.quantise(channel)
                 if work.retain
                 and not work.saved
-                and (forced or sampled(work, tune, minute))
+                and (forced or passes or sampled(work, tune, minute))
                 and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
                 else None
             )
@@ -591,7 +648,11 @@ def _scan(
                 if (
                     metadata_only
                     or (restricted and not recogniser(request.decoder))
-                    or (not (forced or audit) and request.decoder != "dvbt-tps")
+                    or (
+                        not (forced or audit)
+                        and request.decoder != "dvbt-tps"
+                        and request not in tracks
+                    )
                 ):
                     row.attempts.append((first, stop, None, "skipped"))
                     continue
@@ -603,8 +664,14 @@ def _scan(
                 try:
                     out = []
                     best = None
+                    tracked_hit = False
                     with job.reader(name):
-                        if name in signalling.MODULES:
+                        if request in tracks:
+                            row.sampled = False
+                            for track in tracks[request]:
+                                starts = follow(request, track.feed(channel))
+                                tracked_hit |= any(first <= a < stop for a in starts)
+                        elif name in signalling.MODULES:
                             if name == "dvbt-tps":
                                 metadata_only = True
                                 row.restrictions.append((0, 2**63 - 1))
@@ -731,7 +798,8 @@ def _scan(
                         else len(out)
                     )
                     present = bool(found) or (request in joins and joins[request].present)
-                    job.outcome(name, found or int(present or best is not None))
+                    if request not in tracks:
+                        job.outcome(name, found or int(present or best is not None))
                     if present and name in EXTRA and name not in signalling.MODULES:
                         row.state = "found"
                         row.protocol = (
@@ -750,13 +818,21 @@ def _scan(
                         events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
                         row.output.extend(out)
                         if not restricted and (
-                            active or present or best or (name == "observe" and not work.gated)
+                            active
+                            or present
+                            or best
+                            or (request in tracks and passes)
+                            or (name == "observe" and not work.gated)
                         ):
                             if not work.saved and not metadata_only:
                                 cache = bool(
                                     {
                                         name,
-                                        row.protocol if out else name,
+                                        name[7:]
+                                        if request in tracks
+                                        else row.protocol
+                                        if out
+                                        else name,
                                         best.type if best else "unknown" if not out else name,
                                     }.intersection(work.cache_types)
                                 )
@@ -772,6 +848,8 @@ def _scan(
                                     # The last decimated sample can round one input
                                     # sample away from the actual end of the file.
                                     current["stop"] = stop / meta.rate_hz
+                                    if passes:
+                                        current["passes"] = passes
                                     if saved is None:
                                         saved = current
                                     else:
@@ -791,7 +869,7 @@ def _scan(
                                 first,
                                 stop,
                                 saved["name"] if saved else None,
-                                "found" if present or best else "empty",
+                                "found" if present or best or tracked_hit else "empty",
                             )
                         )
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
@@ -799,6 +877,16 @@ def _scan(
                 timings[request.decoder] += time.monotonic() - before
             completed()
             started = time.monotonic()
+        for req, group in tracks.items():
+            if req not in errors:
+                before = time.monotonic()
+                try:
+                    with job.reader(req.decoder):
+                        for track in group:
+                            follow(req, track.finish())
+                except Exception as exc:  # noqa: BLE001 - isolate reader failures
+                    errors[req] = type(exc).__name__
+                timings[req.decoder] += time.monotonic() - before
         for req, collector in joins.items():
             if req not in errors:
                 try:
