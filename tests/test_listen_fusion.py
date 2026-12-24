@@ -70,3 +70,26 @@ def test_channel_checks():
     assert not list(frames(channel(frame(0, NAMES[:10], damage=True))))
     assert not list(frames(np.random.default_rng(37).permutation(iq)))
     assert not list(frames((iq * np.exp(0.5j * np.pi * np.arange(len(iq)))).astype("c8")))
+
+
+def test_data_fr_blocks():
+    parts = [NAMES, b"A    B    C    D    " + b"1" * 20] + [bytes([n]) * 40 for n in range(2, 8)]
+    first = [frame(n, p, mode=1, final=1) for n, p in enumerate(parts)]
+
+    def final(names=NAMES):
+        return [
+            frame(n, p, mode=1, block=1, final=1, last=1) for n, p in enumerate((names, parts[1]))
+        ]
+
+    def payloads(wave):
+        return [f for _, f in frames(channel(*wave)) if "data_hex" in f]
+
+    (row,) = payloads(first + final())
+    assert bytes.fromhex(row["data_hex"]) == b"1" * 20 + b"".join(parts[2:]) + b"1" * 20
+    assert row["blocks"] == 2
+    assert any(p["role"] == "source" and p["value"] == "TEST" for p in row["parties"])
+    assert not payloads(first[1:] + final())
+    assert not payloads(first[:4] + first[5:] + final())
+    assert not payloads(first + final(b"!" * 40))
+    first[6] = frame(6, parts[6], mode=1, final=1, damage=True)
+    assert not payloads(first + final())

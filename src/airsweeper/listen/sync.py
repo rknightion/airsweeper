@@ -72,6 +72,58 @@ def _grids(
         start = i
 
 
+def _p25_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid]:
+    # An HDU starts a call, a TDU ends one. Between them each voice
+    # LDU occupies 864 symbols. A new clock can also mark a late entry.
+    reading = radio.read_p25(bank)
+    if not reading:
+        return
+    symbols = bank.symbols(match.wave)
+    parts: list[list[tuple[radio.Hit, int]]] = [[]]
+    for hit, unit in reading.units:
+        if parts[-1]:
+            previous, kind = parts[-1][-1]
+            gap = (hit.at - previous.at) / match.wave.sps
+            clock_changed = (
+                kind in (5, 10) and unit in (5, 10) and abs(gap - 864 * round(gap / 864)) > 2
+            )
+            if unit == 0 or kind in (3, 15) or clock_changed:
+                parts.append([])
+        parts[-1].append((hit, unit))
+    for part in parts:
+        yield from _grids(
+            "p25-1",
+            [h for h, _ in part],
+            match.wave,
+            at,
+            True,
+            bool(radio._p25_cipher(symbols, part)),
+        )
+
+
+def _m17_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid]:
+    # Folding returns only the strongest stream clock in a probe. Check
+    # either side separately when there is room for another stream.
+    hits = match.hits
+    symbols = bank.symbols(match.wave)
+    expected = hits[0].at - 192 * symbols.sps
+    if expected >= 0:
+        setup = [
+            h
+            for h in symbols.hits(radio.levels_of(radio.M17_STREAM))
+            if abs(h.at - expected) <= symbols.sps and h.inner * hits[0].inner < 0
+        ]
+        hits = setup + hits
+    yield from _grids(
+        "m17", hits, match.wave, at, True, bool(match.evidence.facts.get("encrypted"))
+    )
+    first = round(hits[0].at * RATE / match.wave.rate)
+    stop = round((hits[-1].at + 192 * symbols.sps) * RATE / match.wave.rate)
+    for start, end in ((0, first), (stop, bank.iq.size)):
+        if end - start >= RATE // 5:
+            yield from recognise(bank.iq[start:end], "m17", at + start)
+
+
 def recognise(iq: IQ, mode: str = "auto", at: int = 0) -> list[Grid]:
     """All supported frame grids in one probe, in recording sample order."""
     if iq.size < RATE // 40:
@@ -84,17 +136,12 @@ def recognise(iq: IQ, mode: str = "auto", at: int = 0) -> list[Grid]:
         for match in reader(bank) or ():
             hits = match.hits
             evidence = match.evidence
+            if name == "p25-1" and "encrypted" in evidence.facts:
+                grids.extend(_p25_grids(bank, match, at))
+                continue
             if name == "m17":
-                # A setup frame has the opposite sync, one frame before voice.
-                expected = hits[0].at - 192 * match.wave.sps
-                if expected >= 0:
-                    symbols = bank.symbols(match.wave)
-                    setup = [
-                        h
-                        for h in symbols.hits(radio.levels_of(radio.M17_STREAM))
-                        if abs(h.at - expected) <= symbols.sps and h.inner * hits[0].inner < 0
-                    ]
-                    hits = setup + hits
+                grids.extend(_m17_grids(bank, match, at))
+                continue
             grids.extend(
                 _grids(
                     name,
@@ -140,7 +187,16 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
     latest: dict[str, int] = {}
     for grid in sorted(accepted, key=lambda g: g.first):
         index = latest.get(grid.mode)
-        if index is None or (index != len(runs) - 1 and runs[index].last < runs[-1].first):
+        changed = (
+            index is not None
+            and grid.mode in ("m17", "p25-1")
+            and bool(runs[index].encrypted) != bool(grid.encrypted)
+        )
+        if (
+            index is None
+            or changed
+            or (index != len(runs) - 1 and runs[index].last < runs[-1].first)
+        ):
             latest[grid.mode] = len(runs)
             runs.append(grid)
         else:
@@ -179,4 +235,10 @@ def transmissions(iq: IQ, mode: str) -> Iterator[Transmission]:
             right = (
                 stop if i + 1 == len(runs) else min(stop, max(run.last, runs[i + 1].first) + pad)
             )
+            # Acquisition overlap is useful across formats but would mix two
+            # calls with different privacy indications on the same waveform.
+            if i and runs[i - 1].mode == run.mode:
+                left = run.first
+            if i + 1 < len(runs) and runs[i + 1].mode == run.mode:
+                right = runs[i + 1].first
             yield Transmission(left, right, onset, run.mode, run.encrypted)

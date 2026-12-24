@@ -72,6 +72,10 @@ def p25_block(rng: np.random.Generator, opcode: int, last: bool) -> Bits:
     head = np.concatenate([bits_of(last << 7 | opcode, 8), bits_of(0, 8), bits_of(SYSTEM, 16)])
     head = np.concatenate([head, random_bits(rng, 48)])
     data = np.concatenate([head, bits_of(crc(head, 0x1021, 16) ^ 0xFFFF, 16)])
+    return p25_encode(data)
+
+
+def p25_encode(data: Bits) -> Bits:
     before, pairs = 0, []
     for now in [*(data[::2] * 2 + data[1::2]).tolist(), 0]:
         pairs.append(bits_of(POINTS[TRELLIS[before][now]], 4))
@@ -225,3 +229,41 @@ def mpt_traffic(rng: np.random.Generator, damaged: bool) -> IQ:
         )
     tones = np.repeat(np.where(np.concatenate(parts), 1200.0, 1800.0), 40)
     return fm(1500.0 * np.sin(2 * np.pi * np.cumsum(tones) / RATE), RATE)
+
+
+def tdma(
+    *, damage: bool = False, mac: bytes = bytes.fromhex("00 40 00 12 34 00 07 00 00 21")
+) -> IQ:
+    from airsweeper.synth import fourfsk as tx
+
+    frames = []
+    for index in range(12):
+        duid = (0xC6, 0xFF, 0xD1)[index % 3]
+        size = {0xC6: 168, 0xFF: 144, 0xD1: 164}[duid]
+        body = np.zeros(size, np.uint8)
+        body[: 8 * len(mac)] = np.unpackbits(np.frombuffer(mac, np.uint8))
+        if duid == 0xD1:
+            body[-12:] = bits_of(0x293, 12)
+        width, poly = (16, 0x1021) if duid == 0xD1 else (12, 0x897)
+        check = crc(body, poly, width) ^ ((1 << width) - 1) ^ int(damage)
+        coded = tx.reed_solomon(
+            tx.sixes(np.concatenate([body, bits_of(check, width)])), 28, 6, 0x43
+        )
+        data = np.concatenate([bits_of(v, 6) for v in coded])
+        block = np.zeros(320, np.uint8)
+        block[[0, 1, 74, 75, 244, 245, 318, 319]] = bits_of(duid, 8)
+        pos = (
+            np.r_[2:74, 76:138, 180:244, 246:318] if duid == 0xFF else np.r_[2:74, 76:244, 246:318]
+        )
+        block[pos] = data[: len(pos)]
+        frames.extend(
+            [
+                tx.ISCH_SYNC
+                if index % 4 >= 2
+                else tx.hex_bits(tx.ISCH_PLACES[index // 4 * 2 + index % 4]),
+                block,
+            ]
+        )
+    turns = np.cumsum(tx.dibits_to_levels(np.concatenate(frames))) * np.pi / 4
+    taps = tx.spectrum_taps(lambda f: 0.5 + 0.5 * np.cos(np.pi * np.minimum(f / 7200, 1)), 8, 6000)
+    return np.pad(tx.unit(tx.shape(np.exp(1j * turns), 8, taps)), 800)

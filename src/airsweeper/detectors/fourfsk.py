@@ -698,10 +698,10 @@ class P25Reading:
     units: list[tuple[Hit, int]]  # those whose network identifier decodes, with the unit's kind
 
 
-def read_p25(bank: Bank) -> P25Reading | None:
+def read_p25(bank: Bank, *, allow_single: bool = False) -> P25Reading | None:
     symbols = bank.symbols(P25)
     hits = symbols.hits(levels_of(P25_SYNC), 0.82)
-    if len(hits) < 2:
+    if not hits or (len(hits) < 2 and not allow_single):
         return None
     best: list[tuple[Hit, int]] = []
     for sign in (1, -1):

@@ -1,4 +1,4 @@
-"""NXDN TS 1-A version 2.0, clauses 4.5 and 6.4. Clear FACCH signalling."""
+"""NXDN TS 1-A version 2.0, clauses 4.5 and 6.4. FACCH, SACCH and Type D SCCH."""
 
 from collections.abc import Iterator
 
@@ -14,8 +14,11 @@ def _mask() -> np.ndarray:
     return 1 - 2 * np.array(seq[:182])
 
 
-def _data(soft: np.ndarray) -> bytes | None:
-    if len(soft) == 144:
+def _data(soft: np.ndarray, *, idas: bool = False) -> bytes | None:
+    if len(soft) == 60:
+        columns, pattern = 12, [1, 1, 1, 1, 1, 0]
+        width, poly = (7, 9) if idas else (6, 0x27)
+    elif len(soft) == 144:
         columns, pattern, width, poly = 16, [1, 0, 1, 1], 12, 0x80F
     else:
         columns, pattern, width, poly = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1], 15, 0x4CC5
@@ -52,6 +55,8 @@ def _fields(raw: bytes) -> dict | None:
         0x33: "status-response",
         0x38: "short-data-header",
     }
+    if large:
+        labels[9] = "data-header"
     if op not in labels:
         return None
     source = int.from_bytes(msg[3:5])
@@ -84,9 +89,12 @@ def _fields(raw: bytes) -> dict | None:
         fields["status"] = msg[8]
     if op in (0x31, 0x33):
         fields["cause"] = msg[7]
-    if op in (1, 0x38):
+    if op in (1, 9, 0x38):
         fields.update(cipher_type=msg[7] >> 6, key_id=msg[7] & 63)
-    if op == 0x38:
+    if op == 9:
+        fields["tx_fragment"] = int.from_bytes(msg[9:11]) & 511
+    if op in (9, 0x38):
+        fields["encrypted"] = bool(fields["cipher_type"])
         fields.update(
             confirmed=bool(msg[8] & 128),
             selective_retry=bool(msg[8] & 32),
@@ -98,9 +106,178 @@ def _fields(raw: bytes) -> dict | None:
     return fields
 
 
+def _scch(raw: bytes) -> dict | None:
+    value = int.from_bytes(raw) >> 7
+    index = value >> 23
+    area = value >> 22 & 1
+    a, b = value >> 17 & 31, value >> 12 & 31
+    ident = value >> 1 & 2047
+    individual = bool(value & 1)
+    fields: dict = {
+        "type": "scch",
+        "variant": "idas",
+        "info": 4 - index,
+        "area": area,
+        "frame_hex": raw.hex(),
+        "frame_bits": 32,
+        "repeater_1": a,
+        "repeater_2": b,
+    }
+    if index == 3:
+        if individual:
+            return None
+        fields.update(
+            message="call-options",
+            call_options=value >> 9 & 7,
+            cipher_type=value >> 7 & 3,
+            key_id=value >> 1 & 63,
+        )
+        fields["protected_voice"] = bool(fields["cipher_type"])
+        return fields
+    if index in (1, 2) and ident == 31:
+        return None
+    fields.update(identifier=ident, individual=individual)
+    if not index and ident in (2041, 2044, 2045, 2046):
+        fields["message"] = {2041: "site", 2044: "free", 2045: "halt", 2046: "idle"}[ident]
+        if ident == 2041:
+            fields.update(
+                site_type=a,
+                site_code=b,
+                parties=[{"role": "site", "scheme": "idas-site", "value": str(b)}],
+            )
+        return fields
+    fields["message"] = ("busy", "source", "target")[index]
+    if index == 0 and a == 31:
+        fields["message"] = "termination"
+    elif index == 0 and a == 0 and individual:
+        fields["message"] = "registration"
+    group = not individual and index != 1
+    fields["parties"] = [
+        {
+            "role": "sender" if index == 1 else "group" if group else "receiver",
+            "scheme": "idas-group" if group else "idas-radio",
+            "value": f"{b}-{ident}",
+        }
+    ]
+    return fields
+
+
+def _slow(segments, wave):
+    """A seven-bit SCCH check needs a second checked word on the same frame grid."""
+    previous = None
+    sent = False
+    fragments = []
+    for hit, link, word, idas in segments:
+        gap = (
+            previous is None
+            or abs(hit.at - previous[0].at - 192 * wave.sps) > wave.sps
+            or (link ^ previous[1]) & 1
+            or idas != previous[3]
+        )
+        if gap:
+            sent = False
+            fragments = []
+        if idas:
+            if not gap:
+                for h, l, w in [(hit, link, word)] if sent else [previous[:3], (hit, link, word)]:
+                    if fields := _scch(w):
+                        fields.update(
+                            lich=l,
+                            outbound=bool(l & 1),
+                            measurements=[
+                                {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
+                            ],
+                        )
+                        yield (h.at + 18 * wave.sps) / wave.rate, fields
+                sent = True
+        else:
+            sequence = word[0] >> 6
+            if sequence == 3:
+                fragments = []
+            if sequence != 3 - len(fragments) or (
+                fragments and (fragments[0][1][0] ^ word[0]) & 63
+            ):
+                fragments = []
+            else:
+                fragments.append((hit, word))
+                if len(fragments) == 4:
+                    message = 0
+                    for _, part in fragments:
+                        message = message << 18 | int.from_bytes(part[1:]) >> 6
+                    if message >> 64 & 63 in (1, 0x30, 0x31, 0x32, 0x33) and (
+                        fields := _fields(message.to_bytes(9))
+                    ):
+                        fields.update(
+                            variant="sacch",
+                            ran=word[0] & 63,
+                            lich=link,
+                            outbound=bool(link & 1),
+                            frame_hex=b"".join(p for _, p in fragments).hex(),
+                            frame_bits=128,
+                            measurements=[
+                                {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
+                            ],
+                        )
+                        yield (fragments[0][0].at + 18 * wave.sps) / wave.rate, fields
+                    fragments = []
+        previous = hit, link, word, idas
+
+
+def _packets(blocks, wave):
+    """Accept only a complete countdown on one channel with a valid packet CRC."""
+    header = None
+    chunks = []
+    for sample, link, raw, fields in blocks:
+        if fields:
+            header = fields if fields["opcode"] in (9, 0x38) and not fields["encrypted"] else None
+            first = sample
+            chunks = []
+            continue
+        if header is None:
+            continue
+        large = len(raw) == 25
+        msg = raw[1:23] if large else raw[:10]
+        remaining = header["blocks"] - len(chunks)
+        if (
+            header["lich"] != link
+            or (header["variant"] == "facch2") != large
+            or (large and header["ran"] != raw[0] & 63)
+            or msg[0] & 63 != (11 if header["opcode"] == 9 else 0x39)
+            or msg[1] != remaining * 17
+            or sample - first > (len(chunks) + 1) * 193 * wave.sps
+        ):
+            header = None
+            continue
+        chunks.append(raw)
+        if remaining:
+            continue
+        body = b"".join(b[3:23] if large else b[2:10] for b in chunks)
+        length = len(body) - header["padding"]
+        if length >= 4 and header["padding"] < len(msg) - 2:
+            crc = 0xFFFFFFFF
+            for octet in body[:length]:
+                crc ^= octet << 24
+                for _ in range(8):
+                    crc = ((crc << 1) & 0xFFFFFFFF) ^ (0x04C11DB7 if crc >> 31 else 0)
+            if crc == 0:
+                yield (
+                    first / wave.rate,
+                    dict(
+                        header,
+                        type="data-packet",
+                        data_hex=body[: length - 4].hex(),
+                        frame_hex=header["frame_hex"] + b"".join(chunks).hex(),
+                        frame_bits=header["frame_bits"] * (len(chunks) + 1),
+                    ),
+                )
+        header = None
+
+
 def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     for wave in (radio.NARROW, radio.NXDN_WIDE):
         symbols = bank.symbols(wave)
+        segments = []
+        blocks = []
         for hit in symbols.hits(radio.levels_of(radio.NXDN_SYNC), 0.92):
             levels = symbols.read(hit, 10, 182)
             if levels is None or abs(bank.centre + hit.centre) > 2000:
@@ -113,9 +290,35 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                 continue
             link = int(radio.number(bits[:7]))
             soft = radio.soft_bits(levels[8:])
+            idas = link in (
+                0x60,
+                0x61,
+                0x62,
+                0x63,
+                0x68,
+                0x69,
+                0x6E,
+                0x6F,
+                0x70,
+                0x71,
+                0x72,
+                0x73,
+                0x75,
+                0x76,
+                0x77,
+            )
+            if (idas or 0x30 <= link <= 0x37 or 0x50 <= link <= 0x57) and (
+                word := _data(soft[:60], idas=idas)
+            ):
+                segments.append((hit, link, word, idas))
             for offset, block in ((0, soft), (60, soft[60:204]), (204, soft[204:])):
                 raw = _data(block)
-                if raw is None or (fields := _fields(raw)) is None:
+                if raw is None:
+                    continue
+                sample = hit.at + (18 + offset // 2) * wave.sps
+                fields = _fields(raw)
+                blocks.append((sample, link, raw, fields))
+                if fields is None:
                     continue
                 fields.update(
                     lich=link,
@@ -125,4 +328,6 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                     outbound=bool(link & 1),
                     measurements=[{"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}],
                 )
-                yield (hit.at + (18 + offset // 2) * wave.sps) / wave.rate, fields
+                yield sample / wave.rate, fields
+        yield from _packets(blocks, wave)
+        yield from _slow(segments, wave)

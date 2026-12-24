@@ -35,6 +35,10 @@ def nxdn(baud: int, *, large: bool = False, damage: bool = False) -> np.ndarray:
     msg = bytes.fromhex("32 00 20 00 15 00 17 00 2a 00")
     if large:
         msg = b"\x01" + msg + bytes(12)
+    return _iq(np.tile(_frame(msg, large, damage), 6), baud)
+
+
+def _frame(msg: bytes, large: bool, damage: bool) -> np.ndarray:
     bits = np.unpackbits(np.frombuffer(msg, np.uint8))
     width, poly = (15, 0x4CC5) if large else (12, 0x80F)
     check = tx.crc(bits, poly, width, (1 << width) - 1) ^ int(damage)
@@ -54,4 +58,62 @@ def nxdn(baud: int, *, large: bool = False, damage: bool = False) -> np.ndarray:
     for i in range(0, len(data), 2):
         data[i] ^= reg & 1
         reg = (reg >> 1) | (((reg ^ (reg >> 4)) & 1) << 8)
-    return _iq(np.tile(np.concatenate([tx.hex_bits("CDF59"), data]), 6), baud)
+    return np.concatenate([tx.hex_bits("CDF59"), data])
+
+
+def packet(*, damage=False, cipher=0, reorder=False, short=False):
+    payload = b"123456789" if short else b"123456789" * 3
+    crc = tx.crc(np.unpackbits(np.frombuffer(payload, np.uint8)), 0x04C11DB7, 32, 0xFFFFFFFF)
+    size = 8 if short else 20
+    body = (payload + (crc ^ int(damage)).to_bytes(4)).ljust(2 * size, b"\0")
+    padding = len(body) - len(payload) - 4
+    header = bytes([0x38 if short else 9, 0, 32, 0, 21, 0, 23, cipher << 6, 1, padding << 3])
+    parts = [header.ljust(size + 2, b"\0")]
+    for i in range(2):
+        number = i if reorder else 1 - i
+        parts.append(bytes([0x39 if short else 11, 17 * number]) + body[i * size : (i + 1) * size])
+    if short:
+        # Only the first half carries a FACCH. Leave the second half empty.
+        frames = [_frame(part, False, False) for part in parts]
+        for frame in frames:
+            frame[-144:] = 0
+    else:
+        frames = [_frame(b"\x01" + part, True, False) for part in parts]
+    return _iq(np.concatenate(frames), 2400)
+
+
+def slow(*, idas: bool, damage: bool = False) -> np.ndarray:
+    message = np.unpackbits(np.frombuffer(bytes.fromhex("32 00 20 00 15 00 17 00 2a"), np.uint8))
+    parts = []
+    for n in range(4):
+        if idas:
+            word = np.concatenate(
+                [
+                    tx.bits_of(0, 2),
+                    tx.bits_of(1, 1),
+                    tx.bits_of(2, 5),
+                    tx.bits_of(5, 5),
+                    tx.bits_of(2041, 11),
+                    tx.bits_of(0, 1),
+                ]
+            )
+            width, poly = 7, 9
+        else:
+            word = np.concatenate(
+                [tx.bits_of(3 - n, 2), tx.bits_of(7, 6), message[18 * n : 18 * n + 18]]
+            )
+            width, poly = 6, 0x27
+        check = tx.crc(word, poly, width, (1 << width) - 1) ^ int(damage and n % 2)
+        encoded = tx.convolve(
+            np.concatenate([word, tx.bits_of(check, width), np.zeros(4, np.uint8)]), tx.K5
+        )
+        data = np.ones(364, np.uint8)
+        data[16:76] = encoded.reshape(12, 6)[:, :5].reshape(5, 12).T.ravel()
+        data[:14:2] = tx.bits_of(0x77 if idas else 0x57, 7)
+        data[14] = int(data[:8:2].sum()) % 2
+        reg = 0b011100100
+        for i in range(0, len(data), 2):
+            data[i] ^= reg & 1
+            reg = (reg >> 1) | (((reg ^ (reg >> 4)) & 1) << 8)
+        parts.extend([tx.hex_bits("CDF59"), data])
+    return _iq(np.concatenate(parts), 2400)

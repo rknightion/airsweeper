@@ -497,9 +497,9 @@ def voice(
         ):
             for row in rows:
                 if row.get("encrypted") or row.get("status") == "encrypted-skip":
-                    if not pcm or kind != "calls":
+                    if kind != "calls":
                         continue
-                    row.update(encrypted=True, file="")
+                    row.update(encrypted=True, status="encrypted-skip", file="")
                 if (
                     kind in {"observations", "messages"}
                     and picture_mode(mode)
