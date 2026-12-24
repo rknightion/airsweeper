@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import errno
 import fcntl
 import hashlib
 import json
@@ -12,6 +13,7 @@ import shutil
 import tempfile
 import wave
 from collections.abc import Generator, Sequence
+from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -316,12 +318,80 @@ def listen(
                     raise ValueError(f"{program} is required for digital voice export")
         batches = _resume(out)
         published = False
-        for cut, wanted in find(folder, paths, sorted(set(frequencies)), after, before):
-            keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
-            pending = [hz for hz, key in keys.items() if key not in batches or batches[key].retry]
-            if not pending:
+        unreadable: set[Cut] = set()
+
+        def header(path: Path, ok: bool) -> None:
+            nonlocal failed
+            key = "header:" + hashlib.sha256(os.fsencode(path)).hexdigest()
+            if ok:
+                batches.pop(key, None)
+                return
+            failed += 1
+            batches[key] = Batch(
+                calls=[
+                    {
+                        "utc": "",
+                        "frequency_hz": None,
+                        "status": "failed",
+                        "recording": _csv_text(path.name),
+                        "file": "",
+                    }
+                ]
+            )
+
+        for cut, wanted in find(
+            folder,
+            paths,
+            sorted(set(frequencies)),
+            after,
+            before,
+            report=header,
+            unreadable=unreadable,
+        ):
+            pending = wanted
+            # Keep a read failure separate from a partially decoded channel.
+            # A replacement file gets a new fingerprint but clears the old fault.
+            faults = {
+                hz: "input:"
+                + hashlib.sha256(repr((cut.data, cut.start, hz, mode, codec)).encode()).hexdigest()
+                for hz in wanted
+            }
+            for key in faults.values():
+                batches.pop(key, None)
+            try:
+                keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
+                pending = [
+                    hz for hz, key in keys.items() if key not in batches or batches[key].retry
+                ]
+                if not pending:
+                    continue
+                files = extract(cut, pending, work, max(1, workers - 1))
+            except (OSError, ValueError, EOFError, zstd.ZstdError) as error:
+                # An output or scratch failure is fatal for the whole export.
+                if isinstance(error, OSError) and (
+                    error.errno in (errno.ENOSPC, errno.EDQUOT)
+                    or (error.filename and Path(error.filename) != cut.data)
+                ):
+                    raise
+                unreadable.add(cut)
+                for hz in pending:
+                    batches[faults[hz]] = Batch(
+                        calls=[
+                            {
+                                "utc": cut.start.isoformat(),
+                                "frequency_hz": hz,
+                                "mhz": f"{hz / 1e6:.6f}",
+                                "status": "failed",
+                                "recording": _csv_text(cut.data.name),
+                                "receiver": _csv_text(cut.receiver),
+                                "file": "",
+                            }
+                        ]
+                    )
+                failed += len(pending)
+                _publish(work, out, batches)
+                published = True
                 continue
-            files = extract(cut, pending, work, max(1, workers - 1))
             jobs = [
                 pool.submit(
                     _channel, cut, hz, path, mode, codec, decoder or Dsd(), batches.get(keys[hz])

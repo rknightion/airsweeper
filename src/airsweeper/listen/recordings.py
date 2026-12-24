@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,15 +36,18 @@ class Cut:
     stop: int | None
     frames: tuple[int, ...]
     receiver: str = ""
+    # Read constraints do not change the identity of a completed export.
+    compressed: bool = field(default=False, repr=False)
+    known_end: bool = field(default=False, repr=False)
 
     def covers(self, hz: int) -> bool:
         return 2 * abs(hz - self.centre) < self.width
 
 
-def _entries(db: sqlite3.Connection, path: Path, seen: set[Path]) -> Iterator[dict]:
-    if path in seen:
-        return
-    seen.add(path)
+type HeaderStatus = Callable[[Path, bool], None]
+
+
+def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
     stamp = path.stat().st_mtime_ns
     row = db.execute(
         "SELECT value FROM cache WHERE name=? AND stamp=?", (str(path), stamp)
@@ -96,13 +99,33 @@ def _entries(db: sqlite3.Connection, path: Path, seen: set[Path]) -> Iterator[di
         db.execute(
             "INSERT OR REPLACE INTO cache VALUES (?,?,?)", (str(path), stamp, json.dumps(value))
         )
-    if directory:
+    return value
+
+
+def _entries(
+    db: sqlite3.Connection, path: Path, seen: set[Path], report: HeaderStatus | None
+) -> Iterator[dict]:
+    if path in seen:
+        return
+    seen.add(path)
+    try:
+        value = _index(db, path)
+    except OSError, TypeError, ValueError:
+        if report is None:
+            raise
+        report(path, False)
+        return
+    if isinstance(value, dict) and not value.get("airsweeper:removed"):
+        # A live header succeeds only after find has checked all its captures.
+        yield dict(value, path=path)
+        return
+    # Folders and removed recordings have no captures to report that recovery.
+    if report is not None:
+        report(path, True)
+    if isinstance(value, list):
         for name in value:
             child = path / name
-            if child.exists():
-                yield from _entries(db, child.resolve() if child.is_dir() else child, seen)
-    elif isinstance(value, dict) and not value.get("airsweeper:removed"):
-        yield dict(value, path=path)
+            yield from _entries(db, child.resolve() if child.is_dir() else child, seen, report)
 
 
 def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterator[Cut]:
@@ -132,6 +155,16 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
         end, tail = divmod(data.stat().st_size, size)
         if tail:
             raise ValueError(f"incomplete sample in {data}")
+    if end is not None and (not isinstance(end, int) or end <= 0):
+        raise ValueError(f"invalid sample count in {path}")
+    width = info.get("airsweeper:usable_hz") or rate
+    frames = tuple(info.get("airsweeper:frames", ()))
+    if (
+        not isinstance(width, (float, int))
+        or not 0 < width <= rate
+        or any(not isinstance(n, int) or n < 0 for n in frames)
+    ):
+        raise ValueError(f"invalid data layout in {path}")
     captures = info["captures"]
     gaps = dict(info.get("airsweeper:gaps", ()))
     clock = None
@@ -162,13 +195,15 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
                     clock + timedelta(seconds=(low - first) / rate),
                     rate,
                     round(cap["core:frequency"]),
-                    info.get("airsweeper:usable_hz") or rate,
+                    round(width),
                     datatype,
                     scale,
                     low,
                     high,
-                    tuple(info.get("airsweeper:frames", ())),
+                    frames,
                     str(info.get("airsweeper:radio", "")),
+                    compressed=data.name.endswith(".zst"),
+                    known_end=stop is not None,
                 )
             if stop is not None:
                 clock += timedelta(seconds=(stop - first) / rate)
@@ -181,6 +216,9 @@ def find(
     channels: Sequence[int],
     after: datetime | None,
     before: datetime | None,
+    *,
+    report: HeaderStatus | None = None,
+    unreadable: set[Cut] | None = None,
 ) -> Iterator[tuple[Cut, list[int]]]:
     """Prefer an existing narrow cut when it covers the whole requested interval."""
     folder.root.mkdir(parents=True, exist_ok=True)
@@ -197,13 +235,20 @@ def find(
                     path.name.removesuffix(".zst").removesuffix(".sigmf-data").removesuffix(META)
                     + META
                 )
-            for info in _entries(db, path.absolute(), seen):
+            for info in _entries(db, path.absolute(), seen, report):
                 try:
-                    cuts.update(_cuts(info, after, before))
-                except (KeyError, TypeError) as error:
-                    raise ValueError(
-                        f"invalid or unsupported SigMF header in {info['path']}"
-                    ) from error
+                    # Commit an input only when every capture in its header is usable.
+                    pieces = set(_cuts(info, after, before))
+                except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
+                    if report is None:
+                        raise ValueError(
+                            f"invalid or unsupported SigMF header in {info['path']}"
+                        ) from error
+                    report(info["path"], False)
+                    continue
+                cuts.update(pieces)
+                if report is not None:
+                    report(info["path"], True)
     covered: dict[int, dict[int, list[tuple[datetime, datetime]]]] = {}
     for cut in sorted(cuts, key=lambda c: (c.rate, c.start, str(c.data), c.first)):
         wanted = []
@@ -220,11 +265,17 @@ def find(
                     for a, b in periods
                 ):
                     continue
-                periods = by_rate.setdefault(cut.rate, [])
-                if periods and periods[-1][1] >= cut.start:
-                    periods[-1] = (periods[-1][0], max(end, periods[-1][1]))
-                else:
-                    periods.append((cut.start, end))
             wanted.append(hz)
-        if wanted:
-            yield cut, wanted
+        if not wanted:
+            continue
+        yield cut, wanted
+        # Only a readable narrow cut can replace the wider recording.
+        if cut.stop is None or (unreadable is not None and cut in unreadable):
+            continue
+        end = cut.start + timedelta(seconds=(cut.stop - cut.first) / cut.rate)
+        for hz in wanted:
+            periods = covered[hz].setdefault(cut.rate, [])
+            if periods and periods[-1][1] >= cut.start:
+                periods[-1] = (periods[-1][0], max(end, periods[-1][1]))
+            else:
+                periods.append((cut.start, end))
