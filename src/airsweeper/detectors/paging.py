@@ -210,7 +210,7 @@ class Pocsag:
                 np.abs(ndimage.uniform_filter1d(iq * m, 35)) ** 2 for m in (mixer.conj(), mixer)
             )
             hard = (ndimage.uniform_filter1d(high - low, 32) > 0).astype(np.int8) * 2 - 1
-            for phase in range(0, round(period), 3):
+            for phase in range(round(period)):
                 indices = np.rint(clock + phase).astype(np.int64)
                 bits = hard[indices[indices < hard.size]]
                 if bits.size < self.BATCH:

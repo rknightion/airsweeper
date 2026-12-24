@@ -244,3 +244,17 @@ def test_weak_batch_rejects_neighbours_and_noise(offset: int | None) -> None:
     candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
     channel = Channel(candidate, 48000, iq, spans, 0.01)
     assert module.Pocsag()._tone_batch(channel) is None
+
+
+def test_tone_reader_recovers_a_word_between_coarse_phases() -> None:
+    from airsweeper.synth.paging import weak_batch
+
+    rng = np.random.default_rng(0)
+    iq = weak_batch(rng, 16)
+    iq *= np.exp(2j * np.pi * 350 * np.arange(iq.size) / 48000)
+    iq += 1.72 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.01)
+    hit = module.Pocsag()._tone_batch(channel)
+    assert hit and int(hit.facts["checked_words"]) >= 13
