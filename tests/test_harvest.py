@@ -2025,13 +2025,56 @@ def test_call_identity_gap_limit_and_late_privacy(tmp_path: Path, call_codec) ->
     assert all(v["file"].endswith(".mp3") for _, v in first)
     second = calls.feed([event(6), event(6, slot=2), event(7.2, 0.8)], 6 * rate, 8 * rate)
     assert len(second) == 3
-    calls.feed([event(8, encrypted=True, status="encrypted-skip", file="")], 8 * rate, 9 * rate)
+    # A second read covering the SAME onset now supplies an explicit encryption bit.
+    calls.feed(
+        [event(7.2, 1.8, encrypted=True, status="encrypted-skip", file="")],
+        8 * rate,
+        9 * rate,
+    )
     calls.finish()
     assert second[-1][1]["encrypted"] is True
     assert second[-1][1]["status"] == "encrypted-skip"
     assert not second[-1][1]["file"]
     assert second[-1][1]["seconds"] == 1.8
     assert len(list(audio.glob("*.mp3"))) == 5
+
+
+@pytest.mark.parametrize("clear", [False, None])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_adjacent_encryption_change_preserves_audio(tmp_path, call_codec, clear, reverse):
+    from airsweeper.harvest.calls import Calls
+
+    meta, reader = record(tmp_path, [], seconds=0.1, centre_hz=CENTRE, rate_hz=48000)
+    reader.close()
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    _silence(audio / "fragment.wav", 1)
+    calls = Calls(meta, tmp_path)
+    sequence = [True, clear] if reverse else [clear, True]
+    output = []
+    for i, encrypted in enumerate(sequence):
+        onset = i * meta.rate_hz
+        row = {
+            "sample_offset": onset,
+            "frequency_hz": CENTRE,
+            "mode": "dmr",
+            "slot": 1,
+            "encrypted": encrypted,
+            "seconds": 1,
+            "file": "" if encrypted else "fragment.wav",
+        }
+        output.extend(calls.feed([("calls", row)], onset, onset + meta.rate_hz))
+    calls.finish()
+    assert [(v["sample_offset"], v["seconds"], v["encrypted"]) for _, v in output] == [
+        (i * meta.rate_hz, 1, encrypted) for i, encrypted in enumerate(sequence)
+    ]
+    for _, row in output:
+        if row["encrypted"]:
+            assert row["status"] == "encrypted-skip"
+            assert not row["file"]
+        else:
+            assert (audio / row["file"]).is_file()
+    assert len(list(audio.glob("*.mp3"))) == 1
 
 
 @pytest.mark.parametrize("length", [6, 90])
