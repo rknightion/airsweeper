@@ -327,6 +327,18 @@ def window_probe(mode):
     from airsweeper.synth import cc50, pulses, sensors
 
     rng = np.random.default_rng(7)
+    if mode == "beacon-406":
+        from airsweeper.synth.satellite import beacon
+
+        return beacon(rng, 2), 24000
+    if mode == "beacon-406-sgb":
+        from tests.test_listen_sgb import RATE, waveform, word
+
+        return np.pad(waveform(word()), RATE // 4), RATE
+    if mode == "beacon-homing":
+        t = np.arange(96000) / 48000
+        hz = 1550 - (t * 3 % 1) * 1200
+        return 1 + 0.8 * np.cos(2 * np.pi * np.cumsum(hz) / 48000), 48000
     if mode == "cc-50000":
         g = cc50.GENERATORS[0]
         return g.make(rng, 1.0), int(g.rate_hz)
@@ -346,9 +358,34 @@ def window_probe(mode):
     return generated("lora" if mode == "meshtastic" else mode)
 
 
-# The amateur modems bypass the device window loop in listen_devices.packets.
 @pytest.mark.parametrize(
-    "mode", sorted(m for m, (family, _) in DEVICES.items() if family != "amateur")
+    "mode", sorted(m for m, (family, _) in DEVICES.items() if family in {"space", "sondes"})
+)
+def test_external_reader_gets_one_contiguous_cut(mode, monkeypatch):
+    from importlib import import_module
+
+    family, rate = DEVICES[mode]
+    reader = import_module("airsweeper.listen_" + family)
+    seen = []
+
+    def read(iq, fs, requested, **kwargs):
+        seen.append((len(iq), fs, requested))
+        yield 1.25, "generated", {"type": mode}
+
+    monkeypatch.setattr(reader, "read", read)
+    for pad in (0, 7, rate // 3):
+        x = np.zeros(2 * rate + pad, "c8")
+        assert list(packets(x, rate, mode)) == [
+            (1.25, "generated", {"type": mode}, reader.NAME, reader.VERSION)
+        ]
+        assert seen.pop() == (len(x), rate, mode)
+        assert not seen
+
+
+# External decoders and amateur modems own the framing state for a whole cut.
+@pytest.mark.parametrize(
+    "mode",
+    sorted(m for m, (family, _) in DEVICES.items() if family not in {"amateur", "space", "sondes"}),
 )
 def test_packet_windows(mode):
     """Same checked identities, including repeats, after moving the file boundary."""

@@ -1,0 +1,63 @@
+---
+description: A tour of the web page, the signal collection and what each view shows.
+kind: guide
+reader: user
+---
+
+# The web page
+
+airsweeper serves its own page, on port 8080 unless you change it. To look round without a radio, start the [demo](getting-started.md). Every picture here shows invented signals, calls and messages.
+
+## Spectrum
+
+The first view charts everything heard, with a mark under the chart for each signal. Drag across the chart to look closer.
+
+![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)
+
+Below the chart, every signal is listed with its frequency, name, certainty, width, strength and band.
+
+![The list of signals with their names and how sure each name is](images/signals.png)
+
+## One signal
+
+Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
+
+![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
+
+## Recordings
+
+Every recording is listed, also when nothing was found in it.
+
+![The list of recordings with their ranges, lengths and counts of signals](images/recordings.png)
+
+## Conversations
+
+This view groups calls that you exported with [`airsweeper listen`](listen.md). Search by words, time, frequency, type, talk group or radio ID. Each conversation shows its audio, any transcript and the messages sent during it. The demo does not fill this view.
+
+![The conversations view, with a list of calls beside the transcript and messages of one](images/conversations.png)
+
+To turn it on, name the call database in `config.toml`. Paths start at the data folder.
+
+```toml
+[web]
+conversation_database = "calls/listen.db"
+conversation_audio = "calls"   # optional: the folder that holds the MP3 files
+```
+
+Read [law and privacy](law-and-privacy.md) first. The page has no login, so keep it inside your own network.
+
+## What it knows
+
+This view lists every signal type, how well it is recognised, what it was tested against and how often it was heard.
+
+![The table of signal types with their state and test evidence](images/types.png)
+
+## Signal collection
+
+The collection is a separate set of files that you open in a browser. It keeps examples of each kind of signal over time. [How to build it](operations.md#keep-a-personal-signal-collection).
+
+![The signal collection, with a small spectrogram for each entry](images/collection.png)
+
+Each entry has its identification, its measurements and examples to look at, play or download.
+
+![An entry for APRS with two spectrograms and an audio player](images/collection-entry.png)

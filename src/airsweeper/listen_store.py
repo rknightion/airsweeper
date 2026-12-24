@@ -744,7 +744,12 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
+    "rs41": "block CRC",
+    "dfm": "Hamming",
+    "m10": "Meteomodem checksum",
+    "m20": "Meteomodem checksum",
     "beacon-406": "BCH-1 and BCH-2",
+    "beacon-406-sgb": "BCH(250,202)",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",
