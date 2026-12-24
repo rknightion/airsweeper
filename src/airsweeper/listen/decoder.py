@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import wave
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -16,6 +16,7 @@ import numpy as np
 from scipy import signal
 
 from airsweeper.diagnostics import run_program
+from airsweeper.listen import frames as speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import Fix, checked
 from airsweeper.listen.sync import Transmission
@@ -46,6 +47,7 @@ class Call:
     encrypted: bool | None = None
     headers: int | None = None
     basis: str = "onset"
+    frames: bytes = field(default=b"", repr=False)
 
 
 class Decoder(Protocol):
@@ -101,6 +103,8 @@ def decode(
                 )
             out.writeframes(bytes(decoder.rate))
     seconds = data.size / decoder.rate
+    if isinstance(decoder, Dsd) and tx.mode != "m17":
+        (folder / ".voice").mkdir(mode=0o700)
     if tx.mode == "ysf" and isinstance(decoder, Dsd) and (neo := shutil.which("dsd-neo")):
         # Neo retains short Fusion fragments lost by FME. Its command must not
         # go through the resident FME pool, which ignores the executable name.
@@ -113,6 +117,7 @@ def decode(
                 "-o",
                 "null",
                 "-fy",
+                "-Z",
                 "-7",
                 "./calls",
                 "-P",
@@ -267,7 +272,7 @@ class Dsd:
         calls = []
         wave_indices = defaultdict(list)
         elapsed: dict[int | None, float] = defaultdict(float)
-        files = sorted((folder / "calls").glob("*.wav"), key=lambda p: p.stat().st_mtime_ns)
+        files = sorted((folder / "calls").glob("*.wav"), key=speech.order)
         for wav in files:
             seconds = _length(wav)
             if seconds <= 0:
@@ -330,6 +335,16 @@ class Dsd:
                     basis="range" if tx.mode == "dmr" else "onset",
                 )
             )
+        if tx.mode == "ysf" and not encrypted and not tx.encrypted:
+            matched = speech.fusion(log, [round(c.seconds * 8000) for c in calls])
+            if matched:
+                calls = [replace(c, frames=data) for c, data in zip(calls, matched, strict=True)]
+        calls = [
+            replace(c, frames=speech.capture(c.wav, round(c.seconds * 8000)))
+            if c.wav and not c.frames and not c.encrypted
+            else c
+            for c in calls
+        ]
         fixes = (
             []
             if tx.encrypted or (tx.mode == "dmr" and encrypted)

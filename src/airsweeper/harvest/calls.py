@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from airsweeper import listen
+from airsweeper.listen import frames
 from airsweeper.listen.decoder import Call
 from airsweeper.sigmf import Meta
 
@@ -67,10 +68,12 @@ class Calls:
                         if len(data) != 2 * length:
                             raise ValueError("incomplete call PCM")
                         output.writeframesraw(data)
+            segments = [frames.segment(*item) for item in part.audio]
+            archive = b"".join(segments) if all(segments) else b""
             when = datetime.fromisoformat(row["utc"])
             name = listen._encode(
                 folder,
-                Call(raw, 0, row["seconds"]),
+                Call(raw, 0, row["seconds"], encrypted=row.get("encrypted"), frames=archive),
                 when,
                 row["frequency_hz"],
                 row["mode"],
@@ -79,6 +82,7 @@ class Calls:
             )
             with raw.open("rb") as f:
                 token = hashlib.file_digest(f, "sha256")
+            token.update(archive)
             token.update(repr((self.meta.start, key, part.first)).encode())
             target = token.hexdigest() + ".mp3"
             (folder / name).chmod(0o600)

@@ -9,6 +9,9 @@ from tempfile import TemporaryDirectory
 from build_dsd_pool import build
 
 WRAP = (
+    "sf_open",
+    "sf_write_short",
+    "sf_close",
     "mbe_initMbeParms",
     "mbe_processAmbe2400Dataf",
     "mbe_processAmbe2450Dataf",
