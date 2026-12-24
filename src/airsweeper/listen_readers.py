@@ -1,0 +1,62 @@
+"""Private single-channel readers. Discovery does not import optional demodulators."""
+
+from importlib import import_module
+from importlib.util import find_spec
+
+_PULSES = ("repeated-ppm", "fsk-30000", "fsk-2504")
+_FAMILIES = {
+    "listen_pulses": _PULSES,
+    "listen_paging": ("pocsag", "flex"),
+    "listen_paging_batch": ("pocsag-512-batch",),
+    "listen_packet": ("ax25",),
+    "listen_packet_fec": ("il2p", "fx25"),
+    "listen_srd": (
+        "fhss-23000",
+        "e9ca",
+        "si443x",
+        "paired-fsk",
+        "paired-2400",
+        "cc-50000",
+        "cc-76800",
+        "v23-kermit",
+    ),
+    "listen_meters": ("mbus-2400", "mbus-n-b", "wmbus", "wize-ld1200", "zigbee-subghz"),
+    "listen_home": ("zwave", "ramses2", "x3d"),
+    "listen_sensors": ("toyota-tpms", "telemetry-crc8", "eurochron", "sensor-rtl433"),
+    "listen_mesh": ("lora", "meshtastic", "meshcore"),
+    "listen_dme": ("dme",),
+    "listen_nav_ident": ("nav-ident",),
+}
+PACKET_READERS = {
+    mode: module
+    for module, modes in _FAMILIES.items()
+    if find_spec(f"airsweeper.{module}") is not None
+    for mode in modes
+}
+MEASUREMENT_READERS = {
+    k: v for k, v in PACKET_READERS.items() if k in ("dme", "nav-ident", "eurochron", *_PULSES)
+}
+# The file bank cuts narrow channels. Only advertise modes it can carry.
+NARROW_MODES = tuple(
+    mode
+    for mode in PACKET_READERS
+    if mode
+    in {
+        "pocsag",
+        "flex",
+        "pocsag-512-batch",
+        "ax25",
+        "il2p",
+        "fx25",
+        "mbus-2400",
+        "mbus-n-b",
+        "wize-ld1200",
+        "v23-kermit",
+    }
+)
+
+
+def reader(mode: str):
+    if mode not in PACKET_READERS:
+        raise ValueError("unknown packet mode")
+    return import_module(f"airsweeper.{PACKET_READERS[mode]}")

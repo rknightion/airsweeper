@@ -9,7 +9,24 @@ from collections.abc import Iterator
 import numpy as np
 from scipy import signal
 
-from airsweeper.detectors.trunking import _mpt_passes
+from airsweeper.listen_mpt import mpt, mpt_word
+from airsweeper.listen_readers import MEASUREMENT_READERS, PACKET_READERS, reader
+
+__all__ = [
+    "LAYOUT",
+    "MEASUREMENT_READERS",
+    "PACKET_MODES",
+    "PACKET_READERS",
+    "am_channel",
+    "dmr",
+    "fields",
+    "mpt",
+    "mpt_word",
+    "narrow",
+    "packets",
+    "page",
+    "word_counts",
+]
 
 LAYOUT = {
     "telemetry_4fsk": "HDLC octets LSB first, final two octets X.25 FCS",
@@ -76,6 +93,22 @@ def page(line: str) -> dict:
             "type": match[4],
             "text": match[5],
         }
+    if line.startswith("FLEX_NEXT|"):
+        parts = line.split("|", 8)
+        if len(parts) == 9:
+            _, _, modulation, route, address, service, kind, flags, text = parts
+            rate, _, levels = modulation.partition("/")
+            if rate.isdecimal() and levels.isdecimal() and address.isdecimal():
+                return {
+                    "speed": int(rate),
+                    "levels": int(levels),
+                    "routing": route,
+                    "address": address,
+                    "service": service,
+                    "type": kind,
+                    "flags": flags,
+                    "text": text,
+                }
     if match := re.search(
         r"\b(1600|3200|6400)/(\d)\b(.*?)[| ](ALN|NUM|TON|BIN|HEX|SPN|INS|SIN|NNM|UNK)[| ](.*)", line
     ):
@@ -87,76 +120,6 @@ def page(line: str) -> dict:
             "text": match[5],
         }
     return {"text": line}
-
-
-def mpt_word(word: int, traffic: bool) -> dict | None:
-    if not _mpt_passes(word):
-        return None
-    d = word >> 16
-    row = {
-        "frame_hex": word.to_bytes(8, "big").hex(),
-        "layout": "48 information bits, BCH15 and even parity",
-        "variant": "traffic" if traffic else "control",
-    }
-    if d >> 47 == 0:
-        row.update(type="data", data=d & ((1 << 47) - 1))
-    elif d >> 26 & 1 == 0:
-        row.update(
-            type="GTC",
-            prefix=d >> 40 & 127,
-            ident1=d >> 27 & 8191,
-            data_call=bool(d >> 25 & 1),
-            channel=d >> 15 & 1023,
-            ident2=d >> 2 & 8191,
-            n=d & 3,
-        )
-    else:
-        category = d >> 23 & 7
-        row.update(type="address", parameters=d >> 27 & 0xFFFFF, category=category)
-        if category == 0:
-            row.update(
-                type=("aloha", "acknowledgement", "request or ahoy", "miscellaneous")[d >> 21 & 3],
-                function=d >> 18 & 7,
-                arguments=d & 0x3FFFF,
-            )
-        else:
-            row["arguments"] = d & 0x7FFFFF
-    return row
-
-
-def mpt(iq: np.ndarray, fs: int) -> Iterator[tuple[float, dict]]:
-    if len(iq) < fs / 16:
-        return
-    z = signal.resample_poly(iq, 12000, fs)
-    fm = np.angle(z[1:] * z[:-1].conj())
-    fm -= fm.mean()
-    t = np.arange(10) / 12000
-    one, zero = [
-        abs(np.convolve(fm, np.exp(2j * np.pi * f * t).astype("c8"), "same")) for f in (1200, 1800)
-    ]
-    hard = (one > zero).astype("u1")
-    sync = np.unpackbits(np.array([0xC4, 0xD7], "u1"))
-    hits = []
-    for phase in range(10):
-        bits = hard[phase::10].tobytes()
-        for traffic, pat in ((False, sync), (True, 1 - sync)):
-            for match in re.finditer(pat.tobytes(), bits):
-                i = match.start() * 10 + phase
-                if i + 790 >= len(hard):
-                    continue
-                word = int.from_bytes(np.packbits(hard[i + 160 : i + 800 : 10]), "big")
-                row = mpt_word(word, traffic)
-                if row:
-                    conf = float(np.mean(abs(one[i : i + 800 : 10] - zero[i : i + 800 : 10])))
-                    hits.append((i, conf, row))
-    hits.sort(key=lambda v: v[0])
-    last = -10
-    for j, (i, _, _) in enumerate(hits):
-        if i - last < 10:
-            continue
-        last = i
-        at, _, result = max((v for v in hits[j : j + 10] if v[0] < i + 10), key=lambda v: v[1])
-        yield at / 12000, result
 
 
 def dmr(dibits: np.ndarray, kind: int) -> dict | None:
@@ -217,16 +180,18 @@ def narrow(iq: np.ndarray, rate: int, mode: str) -> Iterator[tuple[float, str, d
     """Return only checked frames. Bound working memory on long recordings."""
     from airsweeper.detectors import telemetry
 
+    if mode == "mpt":
+        from airsweeper.listen_mpt import read
+
+        yield from read(iq, rate, mode)
+        return
+
     for start in range(0, len(iq), 4 * rate):
         before = min(start, rate // 2)
         x = iq[start - before : start + 6 * rate]
         if x.size < rate // 16:
             continue
-        if mode == "mpt":
-            for when, item in mpt(x, rate):
-                if before / rate <= when < 4 + before / rate:
-                    yield when + (start - before) / rate, "MPT BCH and parity", item
-        elif mode == "telemetry-4fsk":
+        if mode == "telemetry-4fsk":
             track = telemetry._discriminator(x, rate, 4500)
             frames = sorted(
                 hit
@@ -247,3 +212,29 @@ def narrow(iq: np.ndarray, rate: int, mode: str) -> Iterator[tuple[float, str, d
                         "layout": "unstuffed octets, LSB first, flags and FCS removed",
                     },
                 )
+
+
+PACKET_MODES = tuple(PACKET_READERS)
+
+
+def packets(iq, rate, mode):
+    """Yield a checked event or an explicitly unverified measurement for harvest."""
+    module = reader(mode)
+    if rate <= 0 or iq.ndim != 1:
+        raise ValueError("expected one channel at a positive sample rate")
+    result = module.read(iq, rate, mode)
+    for delay, check, item in result[0] if module.NAME == "multimon-ng" else result:
+        if item.get("encrypted") or item.get("protected"):
+            continue
+        if mode in MEASUREMENT_READERS:
+            if check is None and item.get("certainty") == "measured":
+                yield delay, None, item
+        elif check:
+            yield delay, check, item
+
+
+def word_counts(iq, rate, mode):
+    """Return good and bad paging codewords."""
+    from airsweeper.listen_paging import read
+
+    return read(iq, rate, mode)[1]

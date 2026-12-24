@@ -29,7 +29,9 @@ from airsweeper.listen.decoder import FLAGS, Call, Decoder, Dsd, decode, run
 from airsweeper.listen.positions import Fix, aprs, embedded
 from airsweeper.listen.recordings import Cut, find
 from airsweeper.listen.sync import receive, transmissions
-from airsweeper.listen_devices import DEVICES, packets
+from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_devices import packets as device_packets
+from airsweeper.listen_readers import NARROW_MODES, reader
 from airsweeper.storage import Folder
 
 FIELDS = (
@@ -64,6 +66,7 @@ MODES = {"ysf": "fusion", "p25-1": "p25", "p25-2": "p25p2", "x2-tdma": "x2"}
 
 
 DATA_MODES = (
+    *(m for m in NARROW_MODES if m not in DEVICES),
     "dmr-data",
     *DEVICES,
     "mpt",
@@ -334,7 +337,7 @@ def decode_channel(
         rate = DEVICES[mode][1] if channel_rate is None else channel_rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
-        for delay, check, fields, name, version in packets(iq, rate, mode):
+        for delay, check, fields, name, version in device_packets(iq, rate, mode):
             row = {
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                 "frequency_hz": hz,
@@ -409,16 +412,18 @@ def decode_channel(
             )
         return batch
 
-    if mode in ("mpt", "telemetry-4fsk", "dcs"):
-        from airsweeper.listen_fields import narrow
+    if mode in DATA_MODES:
+        from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
+        levels = {}
+        module = reader(mode) if mode in PACKET_MODES else None
         if mode == "dcs":
             from airsweeper import listen_squelch
 
             events = listen_squelch.read(iq, RATE)[0]
         else:
-            events = narrow(iq, RATE, mode)
-        for delay, check, fields in events:
+            events = (packets if module else narrow)(iq, RATE, mode)
+        for index, (delay, check, fields) in enumerate(events):
             metadata = {}
             if mode == "dcs":
                 metadata = {
@@ -426,6 +431,29 @@ def decode_channel(
                     "decoder": fields["decoder"],
                     "decoder_version": fields["decoder_version"],
                 }
+            elif module:
+                metadata.update(
+                    decoder=module.NAME,
+                    decoder_version=module.VERSION,
+                    sample_offset=cut.first + round(delay * cut.rate),
+                    event_index=index,
+                )
+            elif mode == "mpt":
+                from airsweeper import listen_mpt
+
+                metadata.update(
+                    decoder=listen_mpt.NAME,
+                    decoder_version=listen_mpt.VERSION,
+                    sample_offset=cut.first + round(delay * cut.rate),
+                )
+            if mode in ("pocsag", "flex"):
+                # Multiple pages can share a window, even the same address and text.
+                start = round(delay * RATE)
+                stop = start + round(fields["time_window_s"] * RATE)
+                if start not in levels:
+                    power = float(np.mean(np.abs(iq[start:stop]) ** 2))
+                    levels[start] = round(10 * np.log10(max(power, 1e-15)), 2)
+                metadata.update(width_hz=18000, level_db=levels[start])
             batch.messages.append(
                 {
                     **metadata,
@@ -460,8 +488,8 @@ def decode_channel(
     decoder = decoder or Dsd()
     fs = analogue.rate(mode)
     analogue_mode = mode in analogue.PROFILES
-    reader = analogue.intervals if analogue_mode else transmissions
-    for tx in reader(iq, mode):
+    intervals = analogue.intervals if analogue_mode else transmissions
+    for tx in intervals(iq, mode):
         data_only = previous is not None and tx.first not in previous.retry
         if data_only and not upgrade:
             continue

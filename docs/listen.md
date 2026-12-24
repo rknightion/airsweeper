@@ -94,6 +94,20 @@ An offline caller can use `listen_dmr.read(iq, rate, "dmr")` on one channel
 or cut. It returns rows with offsets in seconds and separate CRC pass and
 failure totals. The decoder name and version travel with each row.
 
+## Save paging data
+
+For authorised recordings, use `--mode pocsag` or `--mode flex` with both
+`--save-data` and `--database calls/listen.db`. Install multimon-ng separately
+with the POCSAG and FLEX_NEXT demodulators. Tests used version 1.6.2.
+The reader sends it raw demodulated samples on standard input. It saves private
+pages and recipient addresses in SQLite, with no decoder output on the console.
+
+Page times mark the start of a window of up to 30 seconds. The reader keeps the
+fixed clock and a clock fitted to the signal. It counts checked words once per
+rate and window and takes pages from just one clock with BCH evidence. This
+check does not guarantee every character. The reader keeps the modulation,
+routing and service fields separately from FLEX text.
+
 ## Reuse the decoder on Linux
 
 For many short transmissions you can avoid loading the same shared libraries for every stretch.
@@ -151,7 +165,7 @@ airsweeper listen query --kind positions --format geojson --output fixes.geojson
 
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
-The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. When the preceding system word also passes its own check, the row includes the control system code. Aloha and acknowledgement rows include their function and parameters. Where direction is unknown, both request and ahoy interpretations are labelled separately. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
 
 ### Writing results from a recording
 
@@ -160,6 +174,10 @@ The harvest and listen writers share SQLite. Use a stable recording UID or the c
 Pass the absolute input sample offset in `sample_offset`. For several events at that sample, assign a stable `event_index` to each. Include `decoder`, `decoder_version`, `width_hz`, `level_db` (dBFS) and `snr_db` when known. An observation may include its modulation, symbol rate, deviation, sync, frame layout, duration and group. A later decode replaces the named reader's results over a half-open sample range in the caller's transaction. Observations remain available for replay.
 
 The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.
+
+With both `--database` and `--save-data`, use `--mode ax25` for 1200 or 9600 baud packet radio, including APRS. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
+
+Use `--mode pocsag-512-batch` with the same storage options to recover individual words when a full page is unavailable. Each batch needs at least four uncorrected words with valid BCH and parity, or five if the sync has one error. At least two words must differ. The reader saves their indices and values without guessing missing words.
 
 ## Decode a channel in memory
 

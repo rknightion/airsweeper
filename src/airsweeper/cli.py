@@ -14,6 +14,7 @@ from pathlib import Path
 from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_readers import NARROW_MODES
 from airsweeper.storage import GB, Folder
 
 OK, FAILED, USAGE = 0, 1, 2
@@ -110,6 +111,7 @@ def _parser() -> argparse.ArgumentParser:
             "x2",
             "aprs",
             "dcs",
+            *(m for m in NARROW_MODES if m not in DEVICES),
             "mpt",
             "telemetry-4fsk",
             *DEVICES,
