@@ -239,6 +239,7 @@ def test_dmr_window_without_link_keeps_metadata_only(programs, cut, mode, databa
     assert {c["status"] for c in batch.calls} == {"privacy-unknown", "encrypted-skip"}
     row = next(c for c in batch.calls if not c["encrypted"])
     assert row["privacy"] == "unknown" and not row["file"] and row["slot"] == 1
+    assert row["privacy_reason"] == "no matching checked link" and row["sample_offset"] >= cut.first
     if database:
         with listen_store.run(programs / "listen.db", {}) as store:
             listen_store.save_batch(store, work, {"path": str(cut.data)}, "one", vars(batch))

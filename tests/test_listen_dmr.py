@@ -438,12 +438,14 @@ def test_voice_requires_positive_privacy_evidence(tmp_path):
     call = Call(tmp_path / "audio.wav", 0, 1, slot=1)
     for evidence in (
         [],
-        [(t, check, dict(link, type="voice link terminator"))],
         [(t, check, dict(link, slot=None))],
         [*rows, (t, check, dict(link, source=3))],
     ):
         held, fields = listen_dmr.voice_call(call, evidence, tx)
         assert fields["privacy"] == "unknown" and held.wav is None and not held.encrypted
+    end = (t, check, dict(link, type="voice link terminator"))
+    clear, fields = listen_dmr.voice_call(call, [end], tx)
+    assert fields["privacy"] == "clear" and clear.wav == call.wav
     for later in (dict(link, protected=True), dict(link, type="privacy header")):
         held, fields = listen_dmr.voice_call(call, [*rows, (t + 0.3, check, later)], tx)
         assert fields["privacy"] == "encrypted" and held.wav is None and held.encrypted

@@ -53,6 +53,7 @@ FIELDS = (
     "headers",
     "encrypted",
     "privacy",
+    "privacy_reason",
     "frequency_hz",
     "dbfs",
     "code",
@@ -588,7 +589,11 @@ def decode_channel(
                     if tx.mode == "dmr" and dmr_rows is not None:
                         call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, privacy, decoded)
                         if not database:
-                            metadata = {"privacy": metadata["privacy"]}
+                            metadata = {k: v for k, v in metadata.items() if k in FIELDS}
+                        if metadata["privacy"] == "unknown":
+                            metadata["sample_offset"] = cut.first + round(
+                                call.sample * cut.rate / fs
+                            )
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
                     if metadata.get("privacy") == "unknown":

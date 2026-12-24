@@ -1237,7 +1237,6 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
         return tx.first <= t * RATE < tx.stop and (not call.slot or not slot or slot == call.slot)
 
     protected = call.encrypted or tx.encrypted or any(relevant(t, slot) for t, slot in privacy)
-    clear = False
     identified = call.source not in ("", "0") and call.talkgroup not in ("", "0")
     conflict = False
     for delay, _, link in rows:
@@ -1270,18 +1269,21 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
             link["group"],
         )
         matches[key] = link
-        clear |= link["type"] == "voice link header" and bool(key[0])
     held = replace(call, encrypted=protected, wav=None)
     state = "encrypted" if protected else "unknown"
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None, "privacy": state}
+    if not protected:
+        extra["privacy_reason"] = "ambiguous link" if matches else "no matching checked link"
     if len(matches) != 1 or not (call.slot or identified):
         return held, extra
     link = next(iter(matches.values()))
     if extra["colour"] is not None and link["colour"] != extra["colour"]:
         return held, extra
-    if clear and not protected and not conflict:
+    # Headers, embedded LC and terminators all carry the service options.
+    if not protected and not conflict:
         state = "clear"
+        del extra["privacy_reason"]
     else:
         call = held
     extra.update(privacy=state, **{k: link[k] for k in ("colour", "group", "parties")})
