@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
-from airsweeper.detectors.analogue import CTCSS, ctcss, dcs, speech
+from airsweeper.detectors.analogue import CTCSS, ctcss, dcs_readings, speech
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.decoder import Call
 from airsweeper.listen.sync import Transmission
@@ -217,9 +217,10 @@ def _measure(audio: np.ndarray, iq: IQ, mode: str, audio_rate: int, begin: int, 
                 nearest = min(CTCSS, key=lambda f: abs(f - np.mean(tones)))
                 if abs(nearest - np.mean(tones)) < 0.8:
                     tone = nearest
-        code = dcs(centred)
-        if code is not None:
-            fields["dcs_code"] = f"{code:03d}"
+        codes = dcs_readings(centred)
+        if codes:
+            fields["dcs_code"], fields["inverted"] = codes[0]
+            fields["alternatives"] = [{"code": v, "inverted": inv} for v, inv in codes[1:]]
         elif tone:
             fields["ctcss_hz"] = tone
             fields["measurements"] = [{"name": "ctcss_hz", "value": tone, "unit": "Hz"}]

@@ -207,3 +207,14 @@ def test_long_broadcast_workspace(tmp_path):
         finally:
             tracemalloc.stop()
     assert peaks[1] < peaks[0] * 1.25
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_dcs_call_preserves_polarity_choices(tmp_path, inverted):
+    rng = np.random.default_rng(2)
+    x = analogue.nfm(rng, 2, "dcs")
+    [fields] = _calls(tmp_path, x.conj() if inverted else x, "nfm")
+    choices = [(fields["dcs_code"], fields["inverted"])]
+    choices.extend((item["code"], item["inverted"]) for item in fields["alternatives"])
+    assert ("023", inverted) in choices
+    assert ("047", not inverted) in choices

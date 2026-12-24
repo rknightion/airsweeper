@@ -44,7 +44,10 @@ The reader filters and levels each file and rejects unmodulated carriers. It che
 longer narrow channels for speech. Weak calls and short access tones can be missed.
 
 The call fields include the file start, carrier onset, duration, input level in
-dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
+dBFS and any recognised `ctcss_hz` or `dcs_code`. DCS has no start marker.
+The same repeating bits can describe more than one code and polarity.
+`inverted` applies to the selected code. `alternatives` lists the other valid
+readings with their own polarity. Sort by `snr_db` to find poor
 audio. This estimates signal to noise after demodulation and before de-emphasis,
 using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
 For long calls the reader reports the strongest qualifying four-second window,
