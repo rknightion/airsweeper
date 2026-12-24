@@ -303,6 +303,8 @@ def test_packet_window(tmp_path: Path) -> None:
             start_job.assert_called_with(parent=None, kind="worker")
             task = start_job.return_value
             task.rows.assert_called_with(2)
+            task.outcome.assert_called_with("packet-pocsag", 2)
+            task.reader.assert_called_with("packet-pocsag")
             stats = task.stage.call_args.kwargs
             assert (stats["passed"], stats["failed"], stats["results"]) == (14, 2, 2)
             assert len(stats["build"]) == 64 and stats["version"] == plan[0].version

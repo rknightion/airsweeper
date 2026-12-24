@@ -15,7 +15,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import LiteralString
 
-from airsweeper import listen_store, telemetry
+from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.sigmf import Meta, RecordingError
 
 from . import Incomplete, parse, slices, store
@@ -391,7 +391,7 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
         print(f"{info.unavailable_original} matched rows with original no longer available")
     if not args.apply or not jobs:
         return not info.missing
-    telemetry.init("radio-harvest", source=__file__, decoders=[args.reader])
+    telemetry.init("radio-harvest", instance="backfill", source=__file__, decoders=[args.reader])
     try:
         with store.connect(folder, {"backfill": args.reader}) as (db, ident):
             db.execute("""create table if not exists backfill_failures(
@@ -399,7 +399,8 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                 reason text,attempts integer,primary key(path,hz,width,decoder,build,first)
             ) without rowid""")
             failed = 0
-            for work in jobs:
+            telemetry.update(files_waiting=len(jobs))
+            for index, work in enumerate(jobs):
                 targets = tuple(c for c in work.saved if not c.get("warm_up"))
                 keys = [
                     (
@@ -477,6 +478,8 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
                 except BaseException as exc:
                     job.finish(error=exc)
                     raise
+                finally:
+                    telemetry.update(files_waiting=len(jobs) - index - 1)
             if failed:
                 print(f"{failed} failed, {len(jobs) - failed} completed")
                 raise Incomplete
@@ -484,4 +487,5 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
     except Incomplete:
         return False
     finally:
-        telemetry.shutdown()
+        if diagnostics.current() is None:
+            telemetry.shutdown()

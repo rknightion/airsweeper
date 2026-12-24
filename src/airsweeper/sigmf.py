@@ -209,6 +209,8 @@ def sequential_blocks(
     size: int,
     on_bytes: Callable[[bytes], None] | None = None,
     on_disk: Callable[[bytes], None] | None = None,
+    *,
+    job=None,
 ) -> Iterator[NDArray[np.complex64]]:
     """Read one plain or concatenated zstd stream and check its declared length at EOF."""
     path = folder / meta.file
@@ -218,7 +220,11 @@ def sequential_blocks(
         # The slicer identifies the stored stream, while the event store uses
         # the unpacked samples. Collect both identities during the same read.
         def read(self, size=-1):
-            data = super().read(size)
+            if job is None:
+                data = super().read(size)
+            else:
+                with job.input_read():
+                    data = super().read(size)
             if on_disk and data:
                 on_disk(data)
             return data

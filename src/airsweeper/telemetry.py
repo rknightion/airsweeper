@@ -200,6 +200,18 @@ class Job:
         self.token = token
         self.running = None
         self.outcomes = Counter()
+        self.input_seconds = 0.0
+        self.reading_since = None
+
+    @contextlib.contextmanager
+    def input_read(self):
+        """Time file reads separately from channelisation and reader execution."""
+        self.reading_since = time.monotonic()
+        try:
+            yield
+        finally:
+            self.input_seconds += time.monotonic() - self.reading_since
+            self.reading_since = None
 
     @contextlib.contextmanager
     def reader(self, name):
@@ -883,6 +895,15 @@ class _Providers:
             )
         for k, v in values.items():
             self.gauges[k].set(v, self.labels)
+        # A blocked read cannot enqueue an update. Sample its start time
+        # from the exporter thread, resetting the live gauge on completion.
+        if self.labels["radio.program"] == "radio-harvest":
+            waits = [
+                time.monotonic() - began
+                for job in self.live.values()
+                if (began := job["handle"].reading_since) is not None
+            ]
+            self.gauges["input_wait"].set(max(waits, default=0.0), self.labels)
         ages = {}
         for job in self.live.values():
             if running := job["handle"].running:

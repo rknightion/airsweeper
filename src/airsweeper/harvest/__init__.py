@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from airsweeper import telemetry
+from airsweeper import diagnostics, telemetry
 from airsweeper.sigmf import RecordingError
 
 from . import amateur, amateur_policy, progress, store
@@ -343,4 +343,5 @@ def run(
     except Incomplete:
         return False
     finally:
-        telemetry.shutdown()
+        if diagnostics.current() is None:
+            telemetry.shutdown()
