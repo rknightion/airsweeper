@@ -55,6 +55,11 @@ quality family: image
     docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/src/airsweeper/data/quality:$data" airsweeper:dev \
         bench --family {{ family }} --profile full --update-quality
 
+# Link a standalone Linux launcher from a trusted local DSD-FME build
+[group('build')]
+decoder-pool directory output:
+    python3 tools/build_dsd_pool.py "{{ directory }}" "{{ output }}"
+
 # Build the container image for this machine
 [group('build')]
 image:

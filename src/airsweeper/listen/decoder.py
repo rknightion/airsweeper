@@ -97,7 +97,8 @@ def decode(
                     np.clip(fm * (decoder.rate * 4 / np.pi), -32767, 32767).astype("<i2").tobytes()
                 )
             out.writeframes(bytes(decoder.rate))
-    run(decoder.command(tx.mode, name), folder, data.size / decoder.rate)
+    execute = getattr(decoder, "execute", run)
+    execute(decoder.command(tx.mode, name), folder, data.size / decoder.rate)
     return decoder.read(folder, tx)
 
 

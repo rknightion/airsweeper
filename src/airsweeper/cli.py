@@ -65,6 +65,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--out", type=Path, default=Path("calls"))
     command.add_argument(
+        "--decoder-pool", type=Path, metavar="PATH", help="use a persistent Linux DSD-FME launcher"
+    )
+    command.add_argument(
         "--mode",
         default="auto",
         choices=(
@@ -296,20 +299,23 @@ class App:
         from compression import zstd
 
         from airsweeper.listen import listen
+        from airsweeper.listen.pool import decoder_pool
         from airsweeper.listen.recordings import utc
 
         args = self.args
         try:
-            saved, skipped, positions, failed = listen(
-                self.folder,
-                args.inputs,
-                args.out,
-                args.frequencies,
-                args.mode,
-                args.format,
-                utc(args.after) if args.after else None,
-                utc(args.before) if args.before else None,
-            )
+            with decoder_pool(args.decoder_pool) as decoder:
+                saved, skipped, positions, failed = listen(
+                    self.folder,
+                    args.inputs,
+                    args.out,
+                    args.frequencies,
+                    args.mode,
+                    args.format,
+                    utc(args.after) if args.after else None,
+                    utc(args.before) if args.before else None,
+                    decoder=decoder,
+                )
         except (OSError, ValueError, sqlite3.Error, wave.Error, zstd.ZstdError, EOFError) as error:
             raise Failure(str(error)) from error
         print(

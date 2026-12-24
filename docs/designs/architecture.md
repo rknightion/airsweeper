@@ -20,6 +20,9 @@ This page records the design of airsweeper. It is updated in the same change whe
 It indexes SigMF headers, streams a shared overlap-save channel bank and uses the voice detectors'
 sync readers to choose a process. The process interface in `listen/decoder.py` declares IQ or FM
 and a rate, builds an argument list and reads call files and checked reports from a private folder.
+By default it starts the decoder once per stretch. The optional Linux pool keeps a loaded parent
+per busy channel thread. It passes the same arguments and a private directory descriptor over a
+Unix socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 
