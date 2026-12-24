@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
+from airsweeper import diagnostics
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.model import Candidate, Certainty
 from airsweeper.synth import generators
@@ -241,6 +242,18 @@ def _start() -> None:
     os.environ["OMP_NUM_THREADS"] = os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 
+def _init_worker() -> None:
+    diagnostics.init("bench")
+
+
+def _trial(task: Task, parent: dict) -> Result:
+    with diagnostics.operation(None, parent) as active:
+        result = work(task)
+        if active:
+            active.seconds = result.seconds
+        return result
+
+
 def execute(tasks: Sequence[Task], jobs: int = 0) -> list[Result]:
     _start()
     count = jobs or max(1, os.cpu_count() or 1)
@@ -250,8 +263,19 @@ def execute(tasks: Sequence[Task], jobs: int = 0) -> list[Result]:
     ordered = sorted(
         tasks, key=lambda t: -(generators()[t.name].min_seconds if t.kind == "type" else 3)
     )
-    with ProcessPoolExecutor(count, mp_context=context) as pool:
-        for number, result in enumerate(pool.map(work, ordered), 1):
+    parent = diagnostics.token()
+    with ProcessPoolExecutor(
+        count,
+        mp_context=context,
+        initializer=_init_worker if parent else None,
+    ) as pool:
+        results = (
+            pool.map(_trial, ordered, [parent] * len(ordered))
+            if parent
+            else pool.map(work, ordered)
+        )
+        for number, result in enumerate(results, 1):
+            diagnostics.waiting(len(ordered) - number)
             done.append(result)
             if number % 100 == 0:
                 print(f"{number} of {len(tasks)} trials", file=sys.stderr, flush=True)

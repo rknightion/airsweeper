@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy import fft
 
+from airsweeper import diagnostics
 from airsweeper.analyse import running
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, PassPlan, Radio
@@ -105,14 +106,20 @@ class Recorder:
                 for part, seconds in enumerate(lengths):
                     at += 1
                     key = (self.radio.label, item.centre_hz, visit, part)
+                    diagnostics.waiting(total - at)
                     if key in self.catalogue.recorded(pass_id):
+                        diagnostics.log("skip", "AlreadyDone")
                         continue
                     self._wait_for_room(item, seconds)
                     where = f"{plan.name}: {at} of {total}, {item.centre_hz / 1e6:.3f} MHz"
                     self._status("recording", where)
                     if item.centre_hz not in gains:
                         gains[item.centre_hz] = self._gain(plan, item)
-                    self._one(plan, pass_id, item, visit, part, seconds, gains[item.centre_hz])
+                    with (
+                        diagnostics.operation(None, diagnostics.token()),
+                        diagnostics.phase("record"),
+                    ):
+                        self._one(plan, pass_id, item, visit, part, seconds, gains[item.centre_hz])
         expected = len(everything) * plan.visits * len(lengths)
         if len(self.catalogue.recorded(pass_id)) >= expected:
             self.catalogue.finish_pass(pass_id)
@@ -167,6 +174,7 @@ class Recorder:
                 self._status("retrying", str(error))
                 if attempt == TRIES - 1 and best is None:
                     raise
+                diagnostics.log("retry", error)
                 time.sleep(2.0 * (attempt + 1))
                 continue
             if best is None or _missing(got, wanted) < _missing(best[0], wanted):
@@ -207,6 +215,8 @@ class Recorder:
         write_meta(base, meta)
         size = (base / meta.file).stat().st_size
         self.catalogue.add_recording(meta, size, self.radio.driver, pass_id)
+        if op := diagnostics.current():
+            op.seconds = meta.seconds
 
 
 def _missing(got: Capture, wanted: int) -> int:

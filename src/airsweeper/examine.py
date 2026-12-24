@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from airsweeper import __version__, candidates, packs, survey
+from airsweeper import __version__, candidates, diagnostics, packs, survey
 from airsweeper.catalogue import Analysis, Observed
 from airsweeper.channel import WIDEST_HZ, Channel, Channeliser, measure
 from airsweeper.detectors import detectors, missing_programs
@@ -69,17 +69,31 @@ class Examiner:
         """Run one detector. Whatever goes wrong is recorded as an error, without its text."""
         self.step(f"detector:{detector.name}")
         found: list[Finding] = []
+        active = diagnostics.current()
+        began = time.monotonic() if active else 0.0
         try:
             for item in detector.examine(subject, self.context):  # ty: ignore[invalid-argument-type]
+                verifying = time.monotonic() if active else 0.0
                 kept = check(item, detector.types, detector.facts, self.store_for, self.taxonomy)
                 found.append(Finding(detector.name, detector.version, kept))
+                if active and kept.certainty == Certainty.DECODED:
+                    active.checks[kept.type] += 1
+                    active.checking[kept.type] = active.checking.get(kept.type, 0) + (
+                        time.monotonic() - verifying
+                    )
         except ToolError as error:
+            diagnostics.failure(error)
             self.errors.add(f"{detector.name}: {error}")
             found.append(Finding(detector.name, detector.version, error=str(error)))
         except Exception as error:  # noqa: BLE001 - one detector must not end the analysis
             # the text of an exception may hold part of a message, so only its kind is kept
+            diagnostics.failure(error)
             self.errors.add(f"{detector.name}: {type(error).__name__}")
             found.append(Finding(detector.name, detector.version, error=type(error).__name__))
+        if active:
+            active.decoding[detector.name] = active.decoding.get(detector.name, 0) + (
+                time.monotonic() - began
+            )
         return found
 
     def slice_step(
@@ -180,9 +194,13 @@ class Examiner:
     def run(self) -> Analysis:
         began = time.monotonic()
         self.step("survey")
-        made = make_survey(self.reader)
+        with diagnostics.phase("transform"):
+            made = make_survey(self.reader)
         self.step("candidates")
-        found = candidates.find(made)
+        with diagnostics.phase("gate"):
+            found = candidates.find(made)
+        if active := diagnostics.current():
+            active.job.phase("decode")
         found, findings = self.slice_step(made, found)
         inside = self._covered(found, findings) | self._explained(found, findings)
         inside |= candidates.companions([c for c in found if c.id not in inside], made.burst_row_s)
@@ -206,6 +224,7 @@ class Examiner:
             measured[c.id] = channel.measurements
             examined.add(c.id)
             if time.monotonic() > self.deadline:
+                diagnostics.log("skip", "TimeLimit")
                 break
             self.step("channels")
         made.bursts = None

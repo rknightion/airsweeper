@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from airsweeper import __version__
+from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.storage import GB, Folder
 
@@ -333,6 +333,7 @@ class App:
         except Busy as error:
             raise Failure(str(error)) from error
         for name in analyser.damaged:
+            diagnostics.log("skip", "DamagedInput")
             print(f"left alone, it is damaged or incomplete: {name}", file=sys.stderr)
         try:
             analyser.run(once=self.args.once)
@@ -378,8 +379,13 @@ class App:
         for path in self.args.paths:
             for one in sorted(path.glob("*.sigmf-meta")) if path.is_dir() else [path]:
                 try:
-                    print(f"imported {bring_in(self.folder, catalogue, one, self.args.move)}")
+                    with (
+                        diagnostics.operation(one.name, diagnostics.token()),
+                        diagnostics.phase("write"),
+                    ):
+                        print(f"imported {bring_in(self.folder, catalogue, one, self.args.move)}")
                 except (RecordingError, OSError) as error:
+                    diagnostics.log("skip", "DamagedInput")
                     failures += 1
                     print(f"not imported: {error}", file=sys.stderr)
         catalogue.close()
@@ -404,8 +410,12 @@ class App:
                 type_id=args.type,
             )
             for row in rows:
-                ready = storage.is_prepared(self.folder, row["name"])
-                catalogue.set_state(row["id"], "prepared" if ready else "ready")
+                with (
+                    diagnostics.operation(row["name"] + ".sigmf-meta", diagnostics.token()),
+                    diagnostics.phase("queue"),
+                ):
+                    ready = storage.is_prepared(self.folder, row["name"])
+                    catalogue.set_state(row["id"], "prepared" if ready else "ready")
             print(f"{len(rows)} recordings will be analysed again" if rows else UNRECORDED)
         finally:
             catalogue.close()
@@ -441,6 +451,7 @@ class App:
         finally:
             catalogue.close()
         if not count:
+            diagnostics.log("skip", "NoCoverage")
             raise Failure(UNRECORDED)
         return OK
 
@@ -452,23 +463,31 @@ class App:
         catalogue = self.catalogue()
         for meta in covering(self.folder, args.low, args.high):
             try:
-                made = cut(
-                    self.folder,
-                    meta,
-                    args.low,
-                    args.high,
-                    args.out,
-                    args.start,
-                    args.seconds,
-                    catalogue,
-                )
+                with (
+                    diagnostics.operation(meta.file, diagnostics.token()) as op,
+                    diagnostics.phase("cut"),
+                ):
+                    made = cut(
+                        self.folder,
+                        meta,
+                        args.low,
+                        args.high,
+                        args.out,
+                        args.start,
+                        args.seconds,
+                        catalogue,
+                    )
+                    if op:
+                        op.seconds = made.seconds
             except ValueError as error:
+                diagnostics.log("skip", error)
                 print(f"{meta.name}: {error}", file=sys.stderr)
                 continue
             print(f"wrote {made.file}: {made.seconds:.1f} s at {made.rate_hz} samples a second")
             count += 1
         catalogue.close()
         if not count:
+            diagnostics.log("skip", "NoCoverage")
             raise Failure(UNRECORDED)
         return OK
 
@@ -478,9 +497,16 @@ class App:
 
         path = meta_path(self.folder.recordings, self.args.recording)
         if path.parent != self.folder.recordings or not path.exists():
+            diagnostics.log("skip", "NoCoverage")
             raise Failure(UNRECORDED)
         catalogue = self.catalogue()
-        with Reader(self.folder.recordings, read_meta(path)) as reader:
+        with (
+            diagnostics.operation(path.name, diagnostics.token()) as op,
+            diagnostics.phase("write"),
+            Reader(self.folder.recordings, read_meta(path)) as reader,
+        ):
+            if op:
+                op.seconds = reader.meta.seconds
             try:
                 heard = annotations(catalogue, self.args.recording, reader.meta)
                 made = export_pair(reader, self.args.out, self.args.recording, heard)
@@ -510,7 +536,11 @@ class App:
                 print("nothing was deleted")
                 return OK
             for row in rows:
-                remove(self.folder, catalogue, row["id"])
+                with (
+                    diagnostics.operation(row["name"] + ".sigmf-meta", diagnostics.token()),
+                    diagnostics.phase("write"),
+                ):
+                    remove(self.folder, catalogue, row["id"])
             print(f"freed {size}")
         finally:
             catalogue.close()
@@ -622,12 +652,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     # a stop asked for by Docker or systemd should end every command as Ctrl+C does
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        app = App(args)
-        command: Callable[[], int] = getattr(
-            app,
-            {"import": "import_", "_job": "job"}.get(args.command, args.command.replace("-", "_")),
-        )
-        return command()
+        worker = args.command == "_job"
+        role = args.kind if worker else args.command
+        with diagnostics.command(role, worker=worker) as run:
+            with diagnostics.phase("load"):
+                app = App(args)
+                command: Callable[[], int] = getattr(
+                    app,
+                    {"import": "import_", "_job": "job"}.get(
+                        args.command, args.command.replace("-", "_")
+                    ),
+                )
+            with diagnostics.phase("stage"):
+                result = command()
+            if run and result:
+                run.error = "ExitCode"
+                run.reported = run.child_error is not None
+            return result
     except ConfigError as error:
         print(f"airsweeper: {error}", file=sys.stderr)
         return USAGE

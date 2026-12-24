@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import signal
 
+from airsweeper import diagnostics
 from airsweeper.channel import Channel
 from airsweeper.model import Candidate, Evidence, Fact
 from airsweeper.sigmf import Reader
@@ -49,6 +50,7 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
     """
     program = argv[0]
     if which(program) is None:
+        diagnostics.log("skip", "MissingTool")
         raise ToolError(program, "missing")
     with tempfile.TemporaryDirectory(prefix="airsweeper-") as folder:
         source = Path(folder) / f"input{suffix}"
@@ -74,6 +76,7 @@ def run_tool(argv: Sequence[str], data: bytes, suffix: str, timeout: float) -> b
                 )
             except subprocess.TimeoutExpired as error:
                 raise ToolError(program, "timeout") from error
+        diagnostics.log("child", code=done.returncode)
         if done.returncode < 0:
             raise ToolError(program, "crash")
         if done.returncode > 0:

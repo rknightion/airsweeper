@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from shutil import which
 
+from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 
 PROGRAM = "rtl_sdr"
@@ -41,6 +42,7 @@ def serials() -> list[str]:
         )
     except subprocess.TimeoutExpired:
         return []
+    diagnostics.log("child", code=done.returncode)
     return re.findall(
         r"^\s*\d+:.*SN:\s*(\S+)\s*$", done.stderr.decode(errors="replace"), re.MULTILINE
     )
@@ -107,7 +109,7 @@ class RtlSdr:
         finally:
             process.kill()
             process.stdout.close()
-            process.wait()
+            diagnostics.log("child", code=process.wait())
         if writer.problem:
             raise writer.problem
         if first is None:

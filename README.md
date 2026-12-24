@@ -58,6 +58,7 @@ Every detector is measured with generated signals at several strengths, in noise
 - [Radios](docs/radios.md) and [settings](docs/configuration.md)
 - [Running it day to day](docs/operations.md)
 - [Add a detector](docs/adding-a-detector.md) and [add a country](docs/country-packs.md)
+- [Optional traces, metrics and logs](docs/telemetry.md)
 - [How it is built](docs/designs/architecture.md)
 
 ## Licence

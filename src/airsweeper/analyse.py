@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from airsweeper import diagnostics
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
@@ -77,6 +78,7 @@ class Analyser:
         self.preparers, self.examiners = min(preparers, most), min(examiners, most)
         self.off: dict[int, set[str]] = {}
         self.children: list[_Child] = []
+        self.jobs: dict[int, diagnostics.Activity] = {}
         self.said: str | None = None
         self.compared: tuple[int, int | None] | None = None
         self.compared_at = 0.0
@@ -95,6 +97,10 @@ class Analyser:
             child.process.kill()
             child.process.wait()
         self.children.clear()
+        for active in self.jobs.values():
+            active.error = "Interrupted"
+            active.finish()
+        self.jobs.clear()
         self.catalogue.status("analyse", "stopped")
         self.catalogue.put_back_running()
         self.catalogue.close()
@@ -149,7 +155,21 @@ class Analyser:
                 argv += ["--config", str(self.config_path)]
             for name in sorted(self.off.get(row["id"], ())):
                 argv += ["--off", name]
-            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, env=os.environ | ONE_THREAD)
+            parent = diagnostics.token()
+            if parent:
+                from airsweeper import telemetry
+
+                if row["id"] not in self.jobs:
+                    job = telemetry.start(row["name"] + ".sigmf-meta", parent=parent)
+                    self.jobs[row["id"]] = diagnostics.Activity(job, seconds=row["seconds"])
+                active = self.jobs[row["id"]]
+                active.job.phase("transform" if kind == "prepare" else "decode")
+                parent = active.job.token
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                env=os.environ | ONE_THREAD | diagnostics.child_env(parent),
+            )
             mhz = row["centre_hz"] / 1e6
             self.children.append(_Child(process, kind, row["id"], row["name"], limit, mhz))
 
@@ -169,6 +189,16 @@ class Analyser:
                 child.process.kill()
             return
         self.children.remove(child)
+        if active := self.jobs.get(child.recording):
+            active.job.log("child", exit_code=code)
+            active.job.stage(
+                "transform" if child.kind == "prepare" else "decode", time.monotonic() - child.began
+            )
+            if code or child.kind == "examine":
+                if code:
+                    active.error = "Signal" if code < 0 else "ExitCode"
+                    active.reported = code > 0
+                self.jobs.pop(child.recording).finish()
         path.unlink(missing_ok=True)
         if code == 0:
             self.off.pop(child.recording, None)
@@ -185,6 +215,7 @@ class Analyser:
         step = said.split("|", 1)[-1]
         why = child.killed or ("was killed" if code < 0 else "failed")
         if child.kind == "examine" and step.startswith("detector:"):
+            diagnostics.log("retry", "Disabled", code=code)
             self.off.setdefault(child.recording, set()).add(step.removeprefix("detector:"))
             self.catalogue.db.execute(
                 "UPDATE recording SET state = 'prepared' WHERE id = ?", (child.recording,)
@@ -222,9 +253,11 @@ def job(
         path.write_text(f"{count}|{what}")
 
     step("start")
-    meta = read_meta(meta_path(folder.recordings, name))
+    with diagnostics.phase("load"):
+        meta = read_meta(meta_path(folder.recordings, name))
     if kind == "prepare":
-        prepare(folder.root, meta, config.storage.lossless)
+        with diagnostics.phase("transform"):
+            prepare(folder.root, meta, config.storage.lossless)
         return
     with Reader(folder.recordings, meta) as reader:
         analysis = Examiner(
@@ -236,6 +269,9 @@ def job(
             deadline=time.monotonic() + limit,
         ).run()
     step("store")
-    catalogue = Catalogue(folder.catalogue)
-    catalogue.store(recording, analysis)
-    catalogue.close()
+    with diagnostics.phase("write"):
+        catalogue = Catalogue(folder.catalogue)
+        catalogue.store(recording, analysis)
+        catalogue.close()
+        if op := diagnostics.current():
+            op.job.rows(len(analysis.observations))
