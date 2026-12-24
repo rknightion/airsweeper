@@ -41,17 +41,21 @@ def bursts(iq, rate, mode):
 
 def frames(iq, rate, mode):
     for burst in bursts(iq, rate, mode):
-        if mode == "zwave" and (retry := srd._r2_retry(burst, rate)):
-            yield burst.start_s, retry, float(srd.R2.baud)
-            continue
         seen = set()
         for spec in srd.MODES:
             if spec.type != mode or burst.track.size < 70 * rate / spec.baud:
                 continue
             for frame, baud in srd._fixed(burst, rate, spec):
-                if frame.checked and frame.wire and frame.wire not in seen:
-                    seen.add(frame.wire)
-                    yield burst.start_s, frame, float(baud)
+                if not frame.checked or not frame.wire:
+                    continue
+                lead = burst.lead_s if spec.name in {"Paired", "Sum8", "NB", "CC"} else 0
+                delay = max(0.0, burst.start_s - lead + frame.onset / baud)
+                key = round(delay * rate), frame.wire
+                if key not in seen:
+                    seen.add(key)
+                    yield float(delay), frame, float(baud)
+        if mode == "zwave" and not seen and (retry := srd._r2_retry(burst, rate)):
+            yield burst.start_s, retry, float(srd.R2.baud)
 
 
 def read(iq, rate, mode):

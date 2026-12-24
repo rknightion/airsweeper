@@ -219,7 +219,7 @@ def read(iq, rate, mode):
                 grid = srd.ZIGBEE_CHANNELS[0][0]
                 for frame, baud in srd._sun_fsk(burst, rate, grid, spec):
                     yield (
-                        burst.start_s,
+                        max(0.0, burst.start_s - burst.lead_s + frame.onset / baud),
                         "PSDU CRC-16/KERMIT",
                         {
                             "type": "SUN-FSK PHY header",

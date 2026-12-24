@@ -109,3 +109,37 @@ def test_voice_slice_cannot_mask_wide_packet(tmp_path):
         assert conn.execute("SELECT count(*) FROM messages WHERE protocol='lora'").fetchone() == (
             1,
         )
+
+
+def test_repeated_frames_in_one_burst(tmp_path):
+    from datetime import datetime
+
+    rate = 240000
+    frame = srd.e9ca(np.random.default_rng(11))
+    iq = np.pad(np.tile(frame, 2), 12000)
+    write_scene(tmp_path / "recordings", "test", iq.astype("c8"), 440000000, rate)
+    db = tmp_path / "store.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "e9ca",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out"),
+        "--database",
+        str(db),
+        "--save-data",
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute(
+            "SELECT sample_offset,utc,fields FROM messages ORDER BY sample_offset"
+        ).fetchall()
+    assert len(rows) == 2
+    a, b = rows
+    assert json.loads(a[2])["decoded"] == json.loads(b[2])["decoded"]
+    assert abs(b[0] - a[0] - len(frame)) < 48
+    elapsed = (datetime.fromisoformat(b[1]) - datetime.fromisoformat(a[1])).total_seconds()
+    assert elapsed == pytest.approx(len(frame) / rate, abs=0.0002)

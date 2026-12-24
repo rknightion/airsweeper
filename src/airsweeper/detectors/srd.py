@@ -161,6 +161,7 @@ class _Burst:
     track: Floats  # frequency in Hz, without the wild values
     seconds: float
     start_s: float
+    lead_s: float = 0.0
 
 
 def _bursts(
@@ -220,6 +221,7 @@ def _bursts(
                 np.clip(track, 1.5 * low - 0.5 * high, 1.5 * high - 0.5 * low),
                 whole,
                 start,
+                min(a - piece.start, pad) / rate,
             )
         )
     return out
@@ -275,6 +277,8 @@ class _Frame:
     good_blocks: int | None = None
     layout: str = ""
     wire: bytes = field(default=b"", repr=False, compare=False)
+    # Start of the matched prefix in the slicing clock.
+    onset: int = field(default=0, compare=False)
     plain: bool = False  # its start is so long that one frame is enough to be measured
 
 
@@ -390,14 +394,14 @@ def _mbus_tc(bits: Bits) -> Iterator[_Frame]:
         rest = bits[at : at + 8 * 300]
         for word, layout in ((SYNC_CA, "A"), (SYNC_CB, "B")):
             if np.array_equal(rest[:16], word) and (f := _mbus(_pack(rest[16:]), "C", layout)):
-                yield f
+                yield replace(f, onset=at - len(SYNC_TC))
         # 12 chips a byte; stop at the first group that is not three out of six
         groups = rest[: rest.size // 12 * 12].reshape(-1, 6)
         nibbles = NIBBLES[groups @ np.array([32, 16, 8, 4, 2, 1], np.uint8)]
         wrong = np.flatnonzero(nibbles > 15)
         nibbles = nibbles[: int(wrong[0]) // 2 * 2 if wrong.size else nibbles.size]
         if f := _mbus((nibbles[::2] << 4 | nibbles[1::2]).astype(np.uint8).tobytes(), "T", "A"):
-            yield f
+            yield replace(f, onset=at - len(SYNC_TC))
 
 
 def _mbus_s(bits: Bits) -> Iterator[_Frame]:
@@ -407,7 +411,7 @@ def _mbus_s(bits: Bits) -> Iterator[_Frame]:
         wrong = np.flatnonzero(halves[:, 0] == halves[:, 1])
         data = halves[: int(wrong[0]) if wrong.size else halves.shape[0], 1]
         if f := _mbus(_pack(data), "S", "A"):
-            yield f
+            yield replace(f, onset=at - len(SYNC_S))
 
 
 def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
@@ -431,7 +435,7 @@ def _zwave_frame(bits: Bits, mode: str) -> tuple[_Frame, bytes] | None:
 def _zwave(bits: Bits, mode: str) -> Iterator[_Frame]:
     for at in _find(bits, SYNC_ZWAVE, 1):
         if result := _zwave_frame(bits[at:], mode):
-            yield result[0]
+            yield replace(result[0], onset=at - len(SYNC_ZWAVE))
 
 
 def _r2_retry(burst: _Burst, rate: int) -> _Frame | None:
@@ -529,7 +533,7 @@ def _zigbee(values: Floats, bits: Bits) -> Iterator[_Frame]:
                 if np.array_equal(bits[at - 25 : at - 9], SYNC_ZIGBEE[-25:-9]) and (
                     size := _sun_size(bits[at - 9 :])
                 ):
-                    yield _Frame("zigbee-subghz", "KERMIT", True, size=size)
+                    yield _Frame("zigbee-subghz", "KERMIT", True, size=size, onset=start)
                 else:
                     yield _Frame("zigbee-subghz", "", False, plain=True)
                 break
@@ -553,10 +557,11 @@ def _sun_fsk(
     for phase in (peak % 1, (peak - 0.15) % 1, (peak + 0.15) % 1):
         indices = np.arange(phase * period, smooth.size, period).astype(int)
         values = smooth[indices] + centre_hz
-        for frame in _frames(values, mode):
-            if frame.checked:
+        found = [frame for frame in _frames(values, mode) if frame.checked]
+        if found:
+            for frame in found:
                 yield frame, rate_hz / period
-                return
+            return
 
 
 # The UART sends each Manchester-coded nibble least significant bit first.
@@ -593,6 +598,7 @@ def _ramses(bits: Bits) -> Iterator[_Frame]:
                 "sum-one" if total else "sum-zero",
                 True,
                 wire=data,
+                onset=at - len(RAMSES_SYNC),
                 message=RAMSES_MESSAGES[data[0] >> 4 & 3],
                 size=len(data),
             )
@@ -651,6 +657,7 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
                     True,
                     size=end,
                     wire=data[: end + 2],
+                    onset=at - 32,
                 )
                 break
 
@@ -676,6 +683,7 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
                 True,
                 size=11,
                 wire=data[1:9],
+                onset=at - 72,
                 sequence=data[3] >> 3 & 7,
             )
 
@@ -698,12 +706,21 @@ def _cc_length(bits: Bits) -> int | None:
     return data[0] if (data := _cc_packet(bits)) else None
 
 
+def _training(bits: NDArray, sync: int) -> int:
+    """Include the alternating training symbols ahead of a sync word."""
+    while sync > 1 and bits[sync - 1] != bits[sync - 2]:
+        sync -= 1
+    return max(0, sync - 1)
+
+
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, _bits(f"{0xE9CAE9CA:032b}"), 0):
         if at < 44 or (np.diff(bits[at - 44 : at - 32]) == 0).any():
             continue
         if data := _cc_packet(bits[at:]):
-            yield _Frame("e9ca", "PN9", True, size=data[0], wire=data)
+            yield _Frame(
+                "e9ca", "PN9", True, size=data[0], wire=data, onset=_training(bits, at - 32)
+            )
 
 
 def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
@@ -713,6 +730,7 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
     edges = np.cumsum(np.r_[0, bits[1:] != bits[:-1]])
     starts = np.flatnonzero(different[16:] == different[:-16])
     starts = starts[(starts >= 24) & (starts + 64 <= bits.size)]
+    pending = []
     for start in starts[edges[starts - 1] - edges[starts - 24] >= 21]:
         # An alternating preamble and a steady tone also repeat every 16 bits.
         if edges[start + 15] - edges[start] in (0, 15):
@@ -726,12 +744,19 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
             # A damaged length can select a shorter packet with a chance
             # checksum inside a longer transmission. Check for the falling edge.
             end = start + 32 + 8 * (length + 3)
-            if (
-                end + 7 <= power.size
-                and power[end + 1 : end + 7].mean() > 0.70 * power[end - 24 : end].mean()
-            ):
-                continue
-            yield _Frame("cc-76800", "CMS", True, size=length, wire=data)
+            edge = end + 7 > power.size or (
+                power[end + 1 : end + 7].mean() <= 0.70 * power[end - 24 : end].mean()
+            )
+            frame = _Frame(
+                "cc-76800", "CMS", True, size=length, wire=data, onset=_training(bits, int(start))
+            )
+            pending.append((frame, end, edge))
+    # A following checked preamble can replace the falling edge on a continuous carrier.
+    accepted = []
+    for frame, end, edge in reversed(pending):
+        if edge or (accepted and abs(accepted[-1].onset - end) <= 8):
+            accepted.append(frame)
+    yield from reversed(accepted)
 
 
 def _pattern(values: Floats) -> Iterator[_Frame]:
@@ -761,7 +786,7 @@ def _sum8(values: Floats) -> Iterator[_Frame]:
             continue
         body = _pack(bits[at : at + 96])
         if sum(body[:-1]) % 256 == body[-1]:
-            yield _Frame("paired-2400", "sum8", True, size=12, wire=body)
+            yield _Frame("paired-2400", "sum8", True, size=12, wire=body, onset=at - 40)
 
 
 def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
@@ -776,6 +801,7 @@ def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
                 "B",
                 True,
                 wire=_pack(bits[at : at + size * 8]),
+                onset=at - 28,
                 size=size,
                 blocks=blocks,
                 good_blocks=blocks,
@@ -889,7 +915,14 @@ def _mbus_2400(bits: Bits) -> Iterator[_Frame]:
         if not long_lead and good < 2:
             continue
         yield _Frame(
-            "mbus-2400", "A", True, wire=data, size=data[0], blocks=total, good_blocks=good
+            "mbus-2400",
+            "A",
+            True,
+            wire=data,
+            onset=at - 16,
+            size=data[0],
+            blocks=total,
+            good_blocks=good,
         )
 
 
@@ -916,7 +949,7 @@ def _v23(bits: Bits) -> Iterator[_Frame]:
         check = int.from_bytes(data[-2:], "little")
         body = data[1:-2]
         if _has_transitions(body) and _reflected(body, 0x8408) == check:
-            yield _Frame("v23-kermit", "KERMIT", True, size=len(data), wire=data[1:])
+            yield _Frame("v23-kermit", "KERMIT", True, size=len(data), wire=data[1:], onset=at - 1)
 
 
 def _paired(bits: Bits) -> Iterator[_Frame]:
@@ -933,7 +966,7 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
             continue
         packet = _pack(bits[after - 8 : after + 336])
         if _crc(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
-            yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet)
+            yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet, onset=start)
 
 
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
@@ -974,7 +1007,8 @@ def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
             yield from _zigbee(values, bits)
         elif mode.name == "R1":
             for half in (bits[: bits.size // 2 * 2], bits[1 : (bits.size + 1) // 2 * 2 - 1]):
-                yield from _zwave(half[: half.size // 2 * 2 : 2], "R1")
+                for frame in _zwave(half[: half.size // 2 * 2 : 2], "R1"):
+                    yield replace(frame, onset=frame.onset * 2)
         else:
             yield from _zwave(bits, mode.name)
 
@@ -1056,8 +1090,9 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         at = np.arange(phase * period, track.size, period).astype(int)
         at = at[at < track.size]
         if power is not None:
-            if frame := next(_cc_fast(track[at], power[at]), None):
-                yield frame, rate_hz / period
+            if hits := list(_cc_fast(track[at], power[at])):
+                for frame in hits:
+                    yield frame, rate_hz / period
                 return
         else:
             grids.append(track[at])
@@ -1067,9 +1102,9 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         for frame in _frames(max(grids, key=lambda v: float(v.std())), mode):
             yield frame, rate_hz / period
     elif mode.name == "N":
-        choices = (f for values in grids for f in _frames(values, mode))
-        if best := max(choices, key=lambda f: f.good_blocks or 0, default=None):
-            yield best, rate_hz / period
+        groups = [list(_frames(values, mode)) for values in grids]
+        for frame in max(groups, key=lambda group: sum(f.good_blocks or 0 for f in group)):
+            yield frame, rate_hz / period
     else:
         for values in grids:
             if found := list(_frames(values, mode)):
