@@ -22,6 +22,7 @@ import numpy as np
 
 from airsweeper import listen_store, telemetry
 from airsweeper.detectors.analogue import AUDIO_HZ, speech
+from airsweeper.listen_cohere import Cohere
 from airsweeper.listen_parakeet import Parakeet
 from airsweeper.listen_speakers import Speakers
 
@@ -248,50 +249,59 @@ def _gpu(lock):
 def _process(
     db: sqlite3.Connection,
     run: int,
-    config: Settings | Parakeet,
+    config: Settings | Parakeet | Cohere,
     call: int | None,
     counts: Counter,
     lock=None,
 ):
     db.executescript(_SCHEMA)
-    version = (VERSION, config.model, config.version, config.verifier, config.verifier_version)
+    reader = f"{VERSION}-cohere-{config.minimum}" if isinstance(config, Cohere) else VERSION
+    version = (reader, config.model, config.version, config.verifier, config.verifier_version)
     last = 0 if call is None else call - 1
     while True:
-        row = db.execute(
+        rows = db.execute(
             """SELECT c.id,c.event_key,c.run,c.mp3 FROM calls c
             LEFT JOIN call_transcripts t ON t.call=c.id
             WHERE c.id>? AND (? IS NULL OR c.id=?) AND c.mp3 IS NOT NULL AND c.encrypted=0
             AND c.status IS NOT 'failed' AND (t.call IS NULL OR
             (t.reader_version,t.model,t.version,t.verifier,t.verifier_version)<>(?,?,?,?,?))
-            ORDER BY c.id LIMIT 1""",
-            (last, call, call, *version),
-        ).fetchone()
-        if row is None:
+            ORDER BY c.id LIMIT ?""",
+            (last, call, call, *version, config.batch_size if isinstance(config, Cohere) else 1),
+        ).fetchall()
+        if not rows:
             return
-        last = row["id"]
+        last = rows[-1]["id"]
         try:
-            with _gpu(lock):
-                result = _read(Path(row["mp3"]).read_bytes(), config)
+            if isinstance(config, Cohere):
+                for row, result in config.read(rows, lock, counts):
+                    _save(db, run, version, row, result, counts)
+            else:
+                row = rows[0]
+                with _gpu(lock):
+                    result = _read(Path(row["mp3"]).read_bytes(), config)
+                _save(db, run, version, row, result, counts)
         except BlockingIOError:
             counts["deferred"] += 1
             return
         except FileNotFoundError, subprocess.CalledProcessError:
             counts["failed"] += 1
-            continue
-        # No write lock during inference. Discard the result if harvest replaced the call.
-        with db:
-            saved = db.execute(
-                """INSERT INTO call_transcripts
-               SELECT id,?,?,?,?,?,?,?,?,?,?,? FROM calls
-               WHERE id=? AND event_key=? AND run=? AND mp3=? AND encrypted=0
-               ON CONFLICT(call) DO UPDATE SET run=excluded.run,reader_version=excluded.reader_version,
-               model=excluded.model,version=excluded.version,verifier=excluded.verifier,
-               verifier_version=excluded.verifier_version,status=excluded.status,text=excluded.text,
-               language=excluded.language,segments=excluded.segments,trust=excluded.trust
-               WHERE excluded.run>call_transcripts.run""",
-                (run, *version, *result, *row),
-            )
-            counts[result[0] if saved.rowcount else "superseded"] += 1
+
+
+def _save(db, run, version, row, result, counts):
+    # No write lock during inference. Discard the result if harvest replaced the call.
+    with db:
+        saved = db.execute(
+            """INSERT INTO call_transcripts
+           SELECT id,?,?,?,?,?,?,?,?,?,?,? FROM calls
+           WHERE id=? AND event_key=? AND run=? AND mp3=? AND encrypted=0
+           ON CONFLICT(call) DO UPDATE SET run=excluded.run,reader_version=excluded.reader_version,
+           model=excluded.model,version=excluded.version,verifier=excluded.verifier,
+           verifier_version=excluded.verifier_version,status=excluded.status,text=excluded.text,
+           language=excluded.language,segments=excluded.segments,trust=excluded.trust
+           WHERE excluded.run>call_transcripts.run""",
+            (run, *version, *result, *row),
+        )
+        counts[result[0] if saved.rowcount else "superseded"] += 1
 
 
 def command(argv: list[str]) -> int:
@@ -310,9 +320,16 @@ def command(argv: list[str]) -> int:
     try:
         settings = tomllib.loads(args.config.read_text())
         backend = settings["speech"]
-        config = Parakeet(**backend) if "directory" in backend else Settings(**backend)
+        if "parakeet" in backend:
+            config = Cohere(**backend)
+        elif "directory" in backend:
+            config = Parakeet(**backend)
+        else:
+            config = Settings(**backend)
         lock = settings.get("gpu", {}).get("lock")
-        if args.watch and isinstance(config, Settings) and not lock:
+        if not lock and (
+            isinstance(config, Cohere) or (args.watch and isinstance(config, Settings))
+        ):
             raise ValueError
         if not args.database.is_file():
             raise ValueError

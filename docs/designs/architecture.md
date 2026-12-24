@@ -174,6 +174,40 @@ the optional WeSpeaker model needs Sherpa ONNX metadata. One transmission is tre
 one turn. A short or ambiguous voice can stay unlabelled. The worker discards the acoustic
 vectors at the end of the conversation and stores only labels and methods in `transcript_speakers`.
 
+### Batched local transcription
+
+Install the `speech` extra for CPU verification. Install the pinned dependencies at the
+top of `src/airsweeper/cohere_batch.py` in a separate Python 3.12 environment with CUDA.
+The listener uses the following settings for short English calls. Point the unit at a
+visible GPU by overriding `CUDA_VISIBLE_DEVICES` in its service environment.
+
+```toml
+[speech]
+python = "/opt/speech/runtime/bin/python"
+directory = "/opt/speech/cohere"
+version = "local-revision"
+parakeet = "/opt/speech/parakeet"
+verifier_version = "v3-int8"
+batch_size = 16
+
+[gpu]
+lock = "/opt/speech/batch.lock"
+```
+
+The GPU process reads local weights offline and exits before releasing the shared lock
+after each batch of up to 32 calls. It limits the Torch allocator to 48% of the device.
+CUDA context memory is additional. The decoder allows 12 new tokens per second plus eight
+for overhead. It withholds incomplete results. It bounds one segment per call using the
+first and last non-blank frames of the timestamp head, padded by two frames on each side.
+This gives approximate speech bounds in seconds. Calls over 30 seconds remain unclear.
+
+The listener compares normal and slightly faster speech and checks the words against
+Parakeet. The confidence is the lowest token probability across both GPU passes. Set
+`minimum` in `[speech]` to a value above zero and at most one after measuring the filter
+against labelled local calls. Without it, the listener withholds every transcript.
+Disagreement gives an `uncertain` row. Its private segment holds `text` and `verifier_text`,
+while the searchable view excludes the row. Changing the threshold reprocesses the calls.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
