@@ -9,7 +9,23 @@ airsweeper sweeps a wide stretch of radio spectrum with one or more software-def
 - **It keeps every sample.** When a detector gets better, analyse the old recordings again. Nothing has to be received twice.
 - **It works without a radio.** The demo invents a small world of signals and analyses it for real.
 
-The picture shows invented signals, as does everything else in this repository.
+The pictures show invented signals and calls, as does everything else in this repository.
+
+## What you get
+
+Every signal has its own page, with what its name rests on and a waterfall.
+
+![The page of a DMR signal, with its facts above a waterfall](docs/images/signal.png)
+
+Calls that you export can be searched and played, with transcripts and messages.
+
+![The conversations view, with a list of calls beside the transcript and messages of one](docs/images/conversations.png)
+
+A personal collection keeps examples of each kind of signal over time.
+
+![The signal collection, with a small spectrogram for each entry](docs/images/collection.png)
+
+[See every view](docs/web-page.md).
 
 For authorised recordings, [export digital voice calls and checked positions](docs/listen.md) with the separate `airsweeper listen` command.
 
