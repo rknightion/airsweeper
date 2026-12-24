@@ -27,7 +27,7 @@ from pathlib import Path
 _PHASES = (
     "idle",
     "queue",
-    "record",
+    "process",
     "load",
     "stage",
     "transform",
@@ -183,6 +183,11 @@ def _decoder(value, allowed):
     return key if key in allowed else "other"
 
 
+def _phase(name):
+    # Keep the old spelling as input for one release.
+    return "process" if name == "record" else name
+
+
 class Job:
     """A recording or worker operation. Its token contains no recording metadata."""
 
@@ -195,11 +200,13 @@ class Job:
             self._owner.put(action, self.token["spanId"], *args)
 
     def phase(self, name):
+        name = _phase(name)
         if name in _PHASES:
             self._put("phase", name)
 
     def stage(self, name, seconds, decoder=None, passed=0, failed=0):
         """Record aggregate seconds and check counts, never individual samples."""
+        name = _phase(name)
         if self._owner and name in _PHASES and all(_number(v) for v in (seconds, passed, failed)):
             self._put(
                 "stage",
@@ -733,9 +740,11 @@ class _Providers:
             "heartbeat": now / 1e9,
         }
         values["elapsed"] = max(((now - j["start"]) / 1e9 for j in self.live.values()), default=0)
-        values.setdefault(
-            "speed", self.stats["seconds_done"] / max(0.001, time.monotonic() - self.began)
-        )
+        # Workers never credit input seconds. Only report a measured rate.
+        if self.stats["seconds_done"]:
+            values.setdefault(
+                "speed", self.stats["seconds_done"] / max(0.001, time.monotonic() - self.began)
+            )
         with contextlib.suppress(OSError, IndexError, ValueError):
             values["memory"] = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf(
                 "SC_PAGE_SIZE"
@@ -770,7 +779,7 @@ def main():
     parser.add_argument("--service", default="radio-script")
     parser.add_argument("--instance", default="main")
     parser.add_argument("--recording", type=Path)
-    parser.add_argument("--phase", choices=_PHASES, default="verify")
+    parser.add_argument("--phase", type=_phase, choices=_PHASES, default="verify")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     cmd = args.command

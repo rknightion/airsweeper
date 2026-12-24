@@ -349,3 +349,34 @@ def test_signal_specific_endpoint(receiver, monkeypatch):
     ot.start().finish()
     ot.shutdown()
     assert {path for path, _ in receiver} == {"/custom/traces"}
+
+
+@pytest.mark.parametrize("phase", ["record", "process"])
+def test_processing_phase_and_speed(receiver, phase):
+    ot.init("example")
+    job = ot.start()
+    job.phase(phase)
+    job.stage(phase, 2)
+    job.finish(seconds=4)
+    ot.shutdown()
+    logs, spans, metrics = signals(receiver)
+    assert sorted(s.name for s in spans) == ["process", "queue", "recording"]
+    phases = {a.value.string_value for r in logs for a in r.attributes if a.key == "radio.phase"}
+    assert phases == {"queue", "process"}
+    speed = next(m for m in metrics if m.name == "radio.job.speed")
+    assert speed.gauge.data_points[0].as_double > 0
+    duration = next(m for m in metrics if m.name == "radio.job.stage.duration")
+    assert any(
+        a.key == "radio.phase" and a.value.string_value == "process" and p.sum == 2
+        for p in duration.histogram.data_points
+        for a in p.attributes
+    )
+
+
+def test_worker_has_no_synthetic_speed(receiver):
+    ot.init("example", "worker-1")
+    ot.start(kind="worker").finish(seconds=10)
+    ot.shutdown()
+    logs, _, metrics = signals(receiver)
+    assert metrics and "radio.job.speed" not in {m.name for m in metrics}
+    assert all(a.key != "radio.speed" for r in logs for a in r.attributes)
