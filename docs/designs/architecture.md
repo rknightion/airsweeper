@@ -40,6 +40,32 @@ Failed and superseded passes leave the last committed data alone. A repeated eve
 by the original recording, sample, tuning, protocol and slot or frame. A reader gives simultaneous
 items a stable event index. Imports without sample offsets retain their original UTC identity.
 
+### Conversations
+
+After a call import or replacement, run `airsweeper listen conversations --database PATH`.
+Run `airsweeper listen conversations --dsn-file FILE` after each search sync. Each command
+rebuilds two derived tables in a transaction on that store alone. The first event key names the
+conversation. Earlier events added later can change that key. Membership points to local call
+rows and cascades on deletion. No reader runs during grouping.
+
+Use `--list --output FILE` with the SQLite command for ordered JSON lines with the original
+times, channels, speakers, copy links and gaps. With the transcription reader installed,
+`--words PHRASE --output FILE` returns all parts when one accepted transcript contains the phrase.
+The search copy exposes `conversation_parts`. For a word hit in `document`, match its event ID to
+`conversation_members.call` and select every part with that conversation ID in ordinal order.
+Grouping itself transfers no text.
+
+Use `--play ID --output FILE.mp3` with the SQLite command to join available clear MP3s with
+FFmpeg. Playback keeps at most a second of each gap. The command leaves the originals in place.
+A copy needs a different receiver, matching channel and speaker evidence, close endpoints and
+substantial overlap. Prefer an audio file, then better signal to noise, level and duration.
+
+The rule in `src/airsweeper/listen_conversations.py` uses a system and call reference first.
+A group or a private pair can change channel only with a known system. Slots, access codes and
+tones partition every match. Unclassified destinations stay separate. Without a network reference,
+the result is an estimate. The gap limits are provisional and run from the previous end.
+A control message on the same frequency alone cannot supply a missing identity.
+
 ## Optional private search
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
