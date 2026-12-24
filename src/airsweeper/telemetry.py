@@ -405,6 +405,9 @@ def shutdown():
     run, _run = _run, None
     if run and run.pid == os.getpid():
         run.closed = True
+        # Wake an idle dispatcher immediately. A full queue is already awake.
+        with contextlib.suppress(queue.Full):
+            run.q.put_nowait(None)
         if (
             threading.current_thread() is threading.main_thread()
             and signal.getsignal(signal.SIGTERM) is _terminate
@@ -501,7 +504,9 @@ class _Run:
             due = time.monotonic() + 0.5
             while not self.closed or not self.q.empty():
                 try:
-                    event = self.q.get(timeout=0.05)
+                    event = self.q.get(timeout=max(0.0, due - time.monotonic()))
+                    if event is None:
+                        continue
                 except queue.Empty:
                     pass
                 else:
@@ -859,8 +864,8 @@ class _Providers:
         for job in self.live.values():
             self.finish(job, time.time_ns(), _failure("Interrupted"), 0, False)
         self.live.clear()
-        self.tp.force_flush(timeout_millis=300)
-        self.lp.force_flush(timeout_millis=300)
+        # The batch processors drain their queues on shutdown. Only the
+        # manually collected metrics reader needs an explicit final flush.
         self.measure(lost)
         self.tp.shutdown()
         self.lp.shutdown()
