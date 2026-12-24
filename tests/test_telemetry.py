@@ -96,6 +96,9 @@ def test_dashboard_uses_exported_metrics(receiver):
         for v in spec["variables"]
         if v["kind"] == "DatasourceVariable"
     }
+    for variable in spec["variables"]:
+        if variable["kind"] == "DatasourceVariable":
+            assert {"text", "value"} <= variable["spec"]["current"].keys()
     queries = [v["spec"]["query"] for v in spec["variables"] if v["kind"] == "QueryVariable"]
     for panel in panels.values():
         queries.extend(q["spec"]["query"] for q in panel["spec"]["data"]["spec"]["queries"])
@@ -432,3 +435,55 @@ def test_worker_has_no_synthetic_speed(receiver):
     logs, _, metrics = signals(receiver)
     assert metrics and "radio.job.speed" not in {m.name for m in metrics}
     assert all(a.key != "radio.speed" for r in logs for a in r.attributes)
+
+
+def test_dashboard_separates_processes_with_the_same_role():
+    import json
+    import re
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "deploy" / "airsweeper-jobs.json"
+    panels = json.loads(path.read_text())["spec"]["elements"]
+    samples = [
+        {
+            "radio_program": "example",
+            "radio_role": "main",
+            "service_instance_id": "alpha",
+            "radio_phase": "load",
+            "speed": 2,
+        },
+        {
+            "radio_program": "example",
+            "radio_role": "main",
+            "service_instance_id": "beta",
+            "radio_phase": "decode",
+            "speed": 7,
+        },
+    ]
+    for panel in ("ov-live-jobs", "job-eta", "job-progress", "hl-heartbeat"):
+        data = panels[panel]["spec"]["data"]["spec"]
+        # Grafana merges table frames on all shared fields, including the instance.
+        common = set(samples[0])
+        for entry in data["queries"]:
+            query = entry["spec"]["query"]["spec"]
+            groups = re.findall(r"max by \(([^)]+)\)", query["expr"])
+            assert groups
+            for group in groups:
+                common.intersection_update(label.strip() for label in group.split(","))
+            if query.get("format") != "table":
+                assert "{{service_instance_id}}" in query["legendFormat"]
+        rows = {
+            tuple(sample[label] for label in sorted(common)): (
+                sample["radio_phase"],
+                sample["speed"],
+            )
+            for sample in samples
+        }
+        assert set(rows.values()) == {("load", 2), ("decode", 7)}, panel
+        assert common == {"radio_program", "radio_role", "service_instance_id"}
+        if data["transformations"]:
+            merge, organise = data["transformations"]
+            assert merge["group"] == "merge"
+            options = organise["spec"]["options"]
+            assert options["renameByName"]["service_instance_id"] == "Instance"
+            assert not options["excludeByName"].get("service_instance_id")
