@@ -557,3 +557,43 @@ def test_hopper_with_no_transitions_during_the_long_low_tone(seed: int) -> None:
     (hit,) = srd.ShortRange().examine(channel, Context(0, 100_000, 0.1))
     assert hit.type == "fhss-23000" and hit.certainty == Certainty.DECODED
     assert hit.facts["frames"] == 1 and hit.facts["bytes"] == 64
+
+
+@pytest.mark.parametrize("error", [-0.01, 0.0, 0.01])
+@pytest.mark.parametrize("name", ["mbus-2400", "toyota-tpms"])
+def test_short_lead_and_shared_sync(name: str, error: float) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth import srd as synth
+    from airsweeper.synth.scene import mix
+
+    meter = name == "mbus-2400"
+    gen = generators()[name]
+    tx, rx = (48_000, 25_000) if meter else (480_000, 250_000)
+    width = int(gen.width_hz)
+    spans = (Span(0, 0.4),)
+    c = Candidate(0, -width // 2, width // 2, 0, 20, -30, 1, spans)
+
+    def read(burst: synth.Burst) -> list:
+        make = partial(synth.repeat, rate_hz=tx, burst=burst, pause_s=(1, 1))
+        wave = replace(gen, make=make, rate_hz=tx * (1 + error))
+        iq = mix([Placement(wave, 850, 20)], 0, rx, 0.4, np.random.default_rng(11))
+        channel = Channel(c, rx, iq, spans, 0.0001)
+        return [h for h in srd.ShortRange().examine(channel, Context(0, rx, 0.4)) if h.type == name]
+
+    burst = partial(synth.mbus_2400, short=True) if meter else partial(synth.toyota, shared=True)
+    assert not read(partial(burst, bad=True))
+    if meter:
+        assert not read(partial(synth.mbus_2400, short=True, length=25, damage_last=True))
+    else:
+        assert not read(partial(synth.toyota, shared=True, inverse=False))
+    (hit,) = read(burst)
+    assert hit.certainty == Certainty.DECODED and hit.facts["frames"] == 1
+    if meter:
+        assert hit.facts["good_blocks"] == hit.facts["blocks"] == 4
+    else:
+        assert hit.facts["bytes"] == 9

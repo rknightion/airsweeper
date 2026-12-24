@@ -343,7 +343,9 @@ def ramses(
     return gfsk(serial.ravel(), 12, 460_800, 46_000, 0)
 
 
-def toyota(rng: np.random.Generator, *, bad: bool = False, inverse: bool = True) -> IQ:
+def toyota(
+    rng: np.random.Generator, *, bad: bool = False, inverse: bool = True, shared: bool = False
+) -> IQ:
     """Differential Manchester with a transition at each bit boundary."""
     value = int(rng.integers(80, 180))
     body = [
@@ -354,10 +356,18 @@ def toyota(rng: np.random.Generator, *, bad: bool = False, inverse: bool = True)
         value ^ (255 if inverse else 0),
     ]
     check = crc(_bits(body), 7, 8, 128) ^ int(bad)
-    chips = _text("010101101010011110").tolist()
+    # At 20 kchip/s the first data chip completes the sync word.
+    chips = _text("010110101001111" if shared else "010101101010011110").tolist()
     for bit in _bits([*body, check]):
         first = 1 - chips[-1]
         chips.extend((first, first if bit else 1 - first))
+    if shared:
+        chips.extend([1 - chips[-1]] * 2)
+        wave = gfsk(np.array(chips, np.uint8), 24, 480_000, 25_000, 0)
+        ramp = np.linspace(0, 1, 24)
+        wave[:24] *= ramp
+        wave[-24:] *= ramp[::-1]
+        return wave
     chips.extend([1 - chips[-1]] * 2 + [0, 1, 0, 1])
     return gfsk(np.array(chips, np.uint8), 24, 461_520, 30_000, 0)
 
@@ -445,7 +455,12 @@ def hopper_packet(
 
 
 def mbus_2400(
-    rng: np.random.Generator, *, bad: bool = False, damage_last: bool = False, length: int = 51
+    rng: np.random.Generator,
+    *,
+    bad: bool = False,
+    damage_last: bool = False,
+    length: int = 51,
+    short: bool = False,
 ) -> IQ:
     head = [length, *rng.bytes(9)]
     frame = head + _mbus_crc(head)
@@ -455,7 +470,7 @@ def mbus_2400(
         block = body[start : start + 16]
         frame += block + _mbus_crc(block)
     frame[-1] ^= int(damage_last)
-    bits = _bits([0x55] * 6 + [0xF6, 0x8D, *frame])
+    bits = _bits([0x55] * (2 if short else 6) + [0xF6, 0x8D, *frame])
     return gfsk(bits, 20, 48_000, 2350, 0)
 
 
