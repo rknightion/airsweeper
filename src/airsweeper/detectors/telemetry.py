@@ -3,6 +3,8 @@
 Wize Regional Parameters v1.2 §4.7, tables 9 and 10 specify LD1200. TI DN509
 describes the PN9 sequence. The F68D marker, pattern length and four-tone
 mapping are empirical. HDLC flags, stuffing and FCS follow ISO/IEC 13239.
+The 3B28 marker follows MPT 1327 traffic-channel signalling. The pulse widths
+are empirical. Neither pattern alone verifies a protocol or a payload.
 No link layer, meter data or addresses are interpreted.
 """
 
@@ -11,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.hdlc import checked_frames, unique
@@ -216,26 +218,124 @@ def _match(bits: Bits, pattern: Bits, errors: int) -> Iterator[int]:
         yield at + pattern.size
 
 
+FFSK_SYNC = np.unpackbits(np.array([0x3B, 0x28], np.uint8))
+
+
+def _ffsk(track: Floats, rate: int) -> bool:
+    """Measure the two audio tones. Their order distinguishes 3B28 from control sync."""
+    samples = track[: round(0.5 * rate)]
+    window = np.hanning(round(rate * 0.00035))
+    samples = np.convolve(samples, window / window.sum(), "same")
+    nominal = rate / 1200
+    t = np.arange(round(nominal)) / rate
+    one, zero = (
+        np.abs(np.convolve(samples - samples.mean(), np.exp(2j * np.pi * hz * t), "same"))
+        for hz in (1200, 1800)
+    )
+    level = one - zero
+    trim = round(rate * 0.003)
+    period = _packet_period(level[trim:-trim], nominal, 0.01)
+    for phase in (0, 0.25, 0.5, 0.75):
+        at = np.arange(period * phase, level.size, period).astype(int)
+        bits = (level[at] > 0).astype(np.uint8)
+        for end in _match(bits, FFSK_SYNC, 0):
+            if end >= 32 and np.count_nonzero(np.diff(bits[end - 32 : end - 16])) >= 14:
+                return True
+    return False
+
+
+def _train(track: Floats, rate: int) -> int:
+    """Count repeated sets of twelve widths without reporting their values."""
+    cell = rate / 472.2
+    smooth = ndimage.uniform_filter1d(track, max(1, round(0.075 * cell)))
+    high = smooth - ndimage.uniform_filter1d(smooth, round(26 * cell))
+    best = 0
+    for sign in (1, -1):
+        on = ndimage.median_filter(sign * high > 1500, 5)
+        edges = np.flatnonzero(np.diff(np.r_[False, on, False])).reshape(-1, 2)
+        lengths = edges[:, 1] - edges[:, 0]
+        edges = edges[(lengths >= 0.2 * cell) & (lengths <= 0.78 * cell)]
+        if len(edges) < 52:
+            continue
+        previous = None
+        count = last = 0
+        for group in np.split(edges, np.flatnonzero(np.diff(edges[:, 1]) > 1.5 * cell) + 1):
+            if len(group) != 13:
+                continue
+            steps = np.diff(group[:, 1])
+            period = float(steps.mean())
+            if abs(period / cell - 1) > 0.02 or np.max(abs(steps - period)) > 0.10 * cell:
+                continue
+            widths = (group[:, 1] - group[:, 0]) / period
+            long = widths[1:] > 0.47
+            if widths[0] > 0.45 or np.max(abs(widths[1:] - np.where(long, 0.63, 0.30))) > 0.1:
+                continue
+            first = int(group[0, 1])
+            spacing = (first - last) / (24 * period)
+            aligned = round(spacing) in (1, 2) and abs(spacing - round(spacing)) < 0.035
+            count = (
+                count + 1
+                if aligned and previous is not None and np.array_equal(previous, long)
+                else 1
+            )
+            last, previous = first, long
+            best = max(best, count)
+    return best if best >= 4 else 0
+
+
+def _structures(subject: Channel) -> tuple[int, int]:
+    """Measure repetitions across fades and look for FFSK in shorter bursts."""
+    if subject.rate_hz < 16_000:
+        return 0, 0
+    markers = best = 0
+    rate = 25_000
+    taps = signal.firwin(101, 6000, fs=rate).astype(np.float32)
+    for piece in subject.pieces:
+        iq = subject.iq[piece]
+        if len(iq) < 0.04 * subject.rate_hz:
+            continue
+        cut = signal.resample_poly(iq, rate, subject.rate_hz)
+        if cut.size >= 0.17 * rate:
+            track = np.angle(cut[1:] * cut[:-1].conj()) * (rate / (2 * np.pi))
+            best = max(best, _train(track, rate))
+        narrow = signal.oaconvolve(cut, taps, mode="same")
+        width = round(rate * 0.005)
+        power = ndimage.uniform_filter1d(abs(narrow) ** 2, width)
+        active = power > 5 * np.percentile(power[::width], 10)
+        if not active.any():
+            active[:] = True
+        edges = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2)
+        for start, stop in edges:
+            if stop - start < 0.04 * rate:
+                continue
+            part = narrow[start:stop]
+            track = np.angle(part[1:] * part[:-1].conj())
+            markers += int(_ffsk(track, rate))
+    return markers, best
+
+
 class Telemetry:
     name = "telemetry"
-    version = 3
+    version = 4
     scope = "channel"
     needs: tuple[str, ...] = ()
-    types = ("wize-ld1200", "pn9-2400", "telemetry-4fsk")
+    types = ("wize-ld1200", "pn9-2400", "telemetry-4fsk", "ffsk-3b28", "pulse-12")
     facts: Mapping[str, Fact] = {
         "frames": Fact("", 1, 100_000),
         "bytes": Fact("", 1, 2048),
         "blocks": Fact("", 7, 9),
         "bits": Fact("", 5360, 5360),
+        "repeats": Fact("", 4, 100_000),
         "errors": Fact("", 0, 160),
         "check": Fact(words=frozenset({"LDPC and CRC-8", "CRC-16/X-25"})),
     }
 
     def wants(self, candidate: Candidate) -> bool:
-        return 1500 <= candidate.width_hz <= 20_000 and candidate.longest_s >= 0.15
+        return 1500 <= candidate.width_hz <= 20_000 and candidate.longest_s >= 0.04
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         meters, frames, errors = [], [], []
+        markers, repeats = _structures(subject)
         for burst in _bursts(subject, slow=True, limit_s=2.6):
             if burst.seconds < 0.15:
                 continue
@@ -263,6 +363,14 @@ class Telemetry:
                         errors.append(min(matches))
                         break
             frames.extend(_lengths(burst.iq, subject.rate_hz))
+        if markers:
+            yield Evidence(
+                "ffsk-3b28", Certainty.MEASURED, score_count(markers, 1), {"frames": markers}
+            )
+        if repeats:
+            yield Evidence(
+                "pulse-12", Certainty.MEASURED, score_count(repeats, 4), {"repeats": repeats}
+            )
         if meters:
             size = max(meters)
             yield Evidence(

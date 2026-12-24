@@ -293,6 +293,7 @@ PACKETS = (
     "paired-fsk",
     "paired-2400",
     "cc-76800",
+    "fsk-2504",
     "mbus-n-b",
     "fhss-23000",
     "mbus-2400",
@@ -302,6 +303,7 @@ MODES = (
     _Mode("E9CA", "e9ca", 10_000, 0.01, (30_000, 110_000)),
     _Mode("Paired", "paired-fsk", 19_200, 0.01, (65_000, 145_000)),
     _Mode("Sum8", "paired-2400", 2400, 0.01, (112_000, 175_000)),
+    _Mode("Pattern", "fsk-2504", 100_000, 0.01, (70_000, 245_000)),
     _Mode("CC", "cc-76800", 76_800, 0.01, (60_000, 245_000)),
     _Mode("NB", "mbus-n-b", 2400, 0.01, (4_000, 26_000)),
     _Mode("NB", "mbus-n-b", 4800, 0.01, (4_000, 26_000)),
@@ -658,6 +660,22 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
             yield _Frame("cc-76800", "CMS", True, size=length)
 
 
+def _pattern(values: Floats) -> Iterator[_Frame]:
+    """A 128-bit pattern has three redundant bits but no known checksum."""
+    bits = (values > 0).astype(np.uint8)
+    for stop in _find(bits, _bits(f"{0x2504:016b}"), 0):
+        start = stop - 16
+        frame = bits[start : start + 128]
+        if start < 32 or frame.size < 128 or abs(values[start - 32 : start].mean()) > 15_000:
+            continue
+        if np.count_nonzero(bits[start - 32 : start] != np.arange(32) % 2) > 2:
+            continue
+        # Only the relationship between the three fields is retained.
+        low = 2 * int(frame[26]) + int(frame[27])
+        if frame[23] == (low == 3) and 2 * int(frame[30]) + int(frame[31]) == (low + 1) % 4:
+            yield _Frame("fsk-2504", "2504", False, plain=True, size=16)
+
+
 def _sum8(values: Floats) -> Iterator[_Frame]:
     bits = (values > 0).astype(np.uint8)
     for at in _find(bits, _bits(f"{0x2DD4:016b}"), 0):
@@ -832,6 +850,9 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
 
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
     """Frames in symbols given as frequencies in Hz."""
+    if mode.name == "Pattern":
+        yield from _pattern(values)
+        return
     if mode.name == "Sum8":
         yield from _sum8(values)
         return
@@ -878,6 +899,7 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         return
     nominal = rate_hz / mode.baud
     power = None
+    fit = None
     if mode.name == "Sum8":
         if rate_hz < 160_000 or burst.iq.size < 135 * nominal / (1 + mode.tolerance):
             return
@@ -902,13 +924,23 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
         nominal = rate_hz / mode.baud
         disc = np.angle(cut[1:] * cut[:-1].conj())
         track = ndimage.gaussian_filter1d(disc, nominal / 4)
-    elif mode.name == "CC":
+    elif mode.name in {"CC", "Pattern"}:
+        if mode.name == "Pattern" and burst.seconds > 0.005:
+            return
         if rate_hz < 220_000 or burst.seconds > 0.05:
             return
         clean = np.convolve(burst.iq, signal.firwin(33, 102_000, fs=rate_hz), mode="same")
         disc = np.angle(clean[1:] * clean[:-1].conj()) * (rate_hz / (2 * np.pi))
-        power = np.abs(clean) ** 2
+        if mode.name == "CC":
+            power = np.abs(clean) ** 2
         track = _box(disc, 0.66 * nominal)
+        if mode.name == "Pattern":
+            # Fit the 160-symbol frame itself. A millisecond of padding
+            # contains almost as many noise samples as the packet has data.
+            width = min(round(160 * nominal), track.size)
+            energy = np.r_[0, np.cumsum(np.abs(clean[:-1]) ** 2)]
+            first = int(np.argmax(energy[width:] - energy[:-width]))
+            fit = track[first : first + width]
     elif mode.name == "Paired":
         if rate_hz < 125_000 or burst.iq.size < 407 * nominal / (1 + mode.tolerance):
             return
@@ -927,7 +959,9 @@ def _fixed(burst: _Burst, rate_hz: int, mode: _Mode) -> Iterator[tuple[_Frame, f
     trim = round(0.001 * rate_hz) if mode.name in {"Paired", "Sum8"} else 0
     if mode.name == "NB":
         trim = round(0.003 * rate_hz)
-    period = _packet_period(track[trim : track.size - trim], nominal, mode.tolerance)
+    if fit is None:
+        fit = track[trim : track.size - trim]
+    period = _packet_period(fit, nominal, mode.tolerance)
     grids = []
     for phase in (0.5, 0.25, 0.75, 0.0):
         # A fractional step can round the last point up to the exclusive end.
@@ -1179,6 +1213,7 @@ FACTS: Mapping[str, Fact] = {
                 "IBM-3740",
                 "B",
                 "CMS",
+                "2504",
                 "sum8",
                 "A",
                 "KERMIT",
@@ -1198,7 +1233,7 @@ class ShortRange:
     """Known frames first. Only when there are none does it fall back on describing the pulses."""
 
     name = "srd"
-    version = 9
+    version = 10
     scope: Literal["channel"] = "channel"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "ook-device", "fsk-device", "data")
     needs: tuple[str, ...] = ()
@@ -1238,7 +1273,7 @@ class ShortRange:
             if narrow and slow is None:
                 slow = _bursts(subject, slow=True)
             selected = slow if narrow and slow is not None else bursts
-            if mode.name in {"Paired", "Sum8"}:
+            if mode.name in {"Paired", "Sum8", "Pattern"}:
                 if paired is None:
                     paired = _bursts(subject, background=True, pad_s=0.001)
                 selected = paired
@@ -1372,7 +1407,7 @@ class SplitShortRange:
     """
 
     name = "srd-split"
-    version = 9
+    version = 10
     scope: Literal["slice"] = "slice"
     types = (*PACKETS, "wmbus", "zwave", "x3d", "zigbee-subghz", "fsk-device")
     needs: tuple[str, ...] = ()

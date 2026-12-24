@@ -117,7 +117,45 @@ def four_level(
     return fm(deviation * shaped[:count], RATE)
 
 
+def ffsk(rng: np.random.Generator, *, bad: bool = False) -> IQ:
+    bits = np.r_[
+        np.tile([1, 0], 40), bits_of(0xC4D7 if bad else 0x3B28, 16), rng.integers(2, size=144)
+    ]
+    tones = np.repeat(np.where(bits, 1200, 1800), 40)
+    return fm(1800 * np.sin(2 * np.pi * np.cumsum(tones) / RATE), RATE)
+
+
+def pulse_train(rng: np.random.Generator, *, bad: bool = False) -> IQ:
+    # A short start, 12 pulse widths and a gap, repeated on the same grid.
+    word = rng.integers(2, size=12)
+    clock = np.arange(round(24 * 6 * RATE / 472.2)) * 472.2 / RATE
+    index = clock.astype(int) % 24
+    if bad:
+        word = np.tile(word, (6, 1))
+        word[1::2] ^= 1
+        values = word[(clock.astype(int) // 24) % 6, np.clip(index - 1, 0, 11)]
+    else:
+        values = word[np.clip(index - 1, 0, 11)]
+    widths = np.where((index > 0) & (values > 0), 0.63, 0.30)
+    high = (index < 13) & (clock % 1 >= 1 - widths)
+    return fm(np.where(high, 3300, -1200), RATE)
+
+
 GENERATORS = (
+    Generator(
+        "ffsk-3b28",
+        RATE,
+        9500,
+        (450_000_000, 470_000_000),
+        partial(repeat, rate_hz=RATE, burst=ffsk, pause_s=(0.6, 0.8)),
+    ),
+    Generator(
+        "pulse-12",
+        RATE,
+        10500,
+        (450_000_000, 470_000_000),
+        partial(repeat, rate_hz=RATE, burst=pulse_train, pause_s=(0.6, 0.8)),
+    ),
     Generator(
         "wize-ld1200",
         RATE,

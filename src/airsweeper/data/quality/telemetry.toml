@@ -23,3 +23,19 @@ floor = 0.65
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
+
+[ffsk-3b28]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[pulse-12]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""

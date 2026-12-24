@@ -193,6 +193,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | CC1101-style packet at 76800 baud | good | synthetic recordings | - | A repeated sync word, PN9 whitening and CRC-16/CMS. The sync value and body are discarded. |
 | E9CA packet at 10000 baud | good | synthetic recordings | - | A packet with a repeated E9CA sync word, PN9 whitening and a 16-bit radio checksum. Several products can use this framing. |
 | Hopping packet at 23000 baud | good | synthetic recordings | - | A 64-byte packet with Si443x sync and CRC-16/ARC. A packet on one channel identifies the format. It cannot establish the hop sequence. |
+| FSK telemetry with 2504 prefix | good | synthetic recordings | - | A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. No checksum is known. |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | EN 13757 format A at 2400 baud | good | synthetic recordings | - | Mode N sync and a separate CRC-16 for each block. The counts show how many blocks passed, including the first. |
 | EN 13757 mode N format B | good | synthetic recordings | - | The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept. |
@@ -214,7 +215,9 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
+| FFSK with 3B28 sync | good | synthetic recordings | - | Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone does not identify the service. |
 | Long PN9 test sequence | good | synthetic recordings | - | A fixed test pattern at 2400 baud. The receiver checks the start marker and 5360 following bits. There is no packet checksum. |
+| Repeated twelve-cell signalling | good | synthetic recordings | - | A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum. |
 | 4FSK telemetry | good | synthetic recordings | - | Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence. |
 | Wize LD1200 | good | synthetic recordings | - | Low-power meter radio. The receiver checks the physical frame, its parity blocks and CRC-8. It keeps no meter identifiers or readings. |
 
