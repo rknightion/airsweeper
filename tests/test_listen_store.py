@@ -683,7 +683,7 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
         f"({legacy}, {info.st_size}, {info.st_mtime_ns}, {hz}, 'aprs', 'mp3')".encode()
     ).hexdigest()
     (out / listen.STATE).write_text(json.dumps([key, [], [], []]) + "\n")
-    monkeypatch.setattr(listen, "find", lambda *_: [(cut, [hz])])
+    monkeypatch.setattr(listen, "find", lambda *_, report, unreadable: [(cut, [hz])])
     monkeypatch.setattr(listen, "extract", lambda *_: pytest.fail("repeated old checkpoint"))
     for _ in range(2):
         listen.listen(listen.Folder(tmp_path), [], out, [hz], "aprs", "mp3", None, None)
@@ -745,3 +745,23 @@ def test_position_relinks_on_call_change(tmp_path):
         assert link() == first
         db.execute("update calls set encrypted=1")
         assert link() is None
+
+
+def test_failed_read_survives_interrupted_repair(tmp_path):
+    with listen_store.run(tmp_path / "repair.db", {}) as state:
+        db, _ = state
+        with db:
+            db.execute("INSERT INTO progress VALUES ('input:bad', '{}')")
+            db.execute("""CREATE TRIGGER interrupted BEFORE INSERT ON progress
+                BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        batch = {"messages": [], "calls": [], "positions": []}
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            listen_store.save_batch(
+                state, tmp_path, {"path": "made-up"}, "retry", batch, clear_fault="input:bad"
+            )
+        assert [r[0] for r in db.execute("SELECT key FROM progress")] == ["input:bad"]
+        db.execute("DROP TRIGGER interrupted")
+        listen_store.save_batch(
+            state, tmp_path, {"path": "made-up"}, "retry", batch, clear_fault="input:bad"
+        )
+        assert [r[0] for r in db.execute("SELECT key FROM progress")] == ["retry"]

@@ -662,7 +662,13 @@ POSITION_CHECKS = {
 
 
 def save_batch(
-    store: tuple[sqlite3.Connection, int], folder: Path, recording: dict, key: str, batch: dict
+    store: tuple[sqlite3.Connection, int],
+    folder: Path,
+    recording: dict,
+    key: str,
+    batch: dict,
+    *,
+    clear_fault: str | None = None,
 ) -> None:
     """Only called with positions from the checked radio readers."""
     db, ident = store
@@ -674,6 +680,8 @@ def save_batch(
     rows.extend(("messages", v) for v in batch["messages"])
     with db:
         insert(db, ident, folder, rows, recording)
+        if clear_fault is not None:
+            db.execute("DELETE FROM progress WHERE key=?", (clear_fault,))
         db.execute(
             "INSERT OR REPLACE INTO progress VALUES (?,?)",
             (key, json.dumps({**batch, "messages": []}, allow_nan=False)),

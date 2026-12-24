@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from compression import zstd
@@ -109,7 +110,8 @@ def test_prefer_narrow_and_date_gaps(tmp_path):
 @pytest.mark.parametrize(
     "damage", ["missing", "bad_json", "bad_header", "short", "truncated_zstd", "early_zstd"]
 )
-def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
+@pytest.mark.parametrize("database", [False, True])
+def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage, database):
     folder = Folder(programs)
     iq = f.make_dmr_base(np.random.default_rng(1), 2)
     meta = write_scene(folder.recordings, "a", iq, HZ, RATE)
@@ -134,11 +136,28 @@ def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
         data.write_bytes(zstd.compress(original)[:200])
     out = programs / "result"
     args = ["listen", "440", "--data", str(programs), "--out", str(out)]
+    db = out / "listen.db"
+    if database:
+        args += ["--database", str(db)]
+
+    def report():
+        if database:
+            from contextlib import closing
+
+            with closing(sqlite3.connect(db)) as conn:
+                assert not conn.execute("SELECT 1 FROM calls WHERE status='failed'").fetchone()
+                return [
+                    row
+                    for (batch,) in conn.execute("SELECT batch FROM progress")
+                    for row in json.loads(batch)["calls"]
+                ]
+        with (out / "calls.csv").open() as stream:
+            return list(csv.DictReader(stream))
+
     assert cli.main(args) == 1
     err = capsys.readouterr().err
     assert "1 failed" in err
-    with (out / "calls.csv").open() as stream:
-        rows = list(csv.DictReader(stream))
+    rows = report()
     assert sorted(row["status"] for row in rows) == ["audio", "encrypted-skip", "failed"]
     assert len(list(out.glob("*.mp3"))) == 1
     assert not list(out.glob(".listen-*"))
@@ -146,15 +165,34 @@ def test_bad_input_keeps_later_calls_and_retries(programs, capsys, damage):
     header.write_bytes(text)
     assert cli.main(args) == 0
     assert len(list(out.glob("*.mp3"))) == 2
-    assert "failed" not in (out / "calls.csv").read_text()
+    assert sorted(row["status"] for row in report()) == ["audio"] * 2 + ["encrypted-skip"] * 2
+    if database:
+        assert not list(out.glob("*.jsonl"))
 
 
 @pytest.mark.parametrize("fault", ["folder", "removed"])
-def test_readable_again_clears_failure(programs, monkeypatch, fault):
+@pytest.mark.parametrize("database", [False, True])
+def test_readable_again_clears_failure(programs, monkeypatch, fault, database):
     root = programs / "input"
     root.mkdir()
     out = programs / "result"
     args = ["listen", "440", "--data", str(programs), "--in", str(root), "--out", str(out)]
+    db = out / "listen.db"
+    if database:
+        args += ["--database", str(db)]
+
+    def failures():
+        if database:
+            from contextlib import closing
+
+            with closing(sqlite3.connect(db)) as connection:
+                return [
+                    row
+                    for (batch,) in connection.execute("SELECT batch FROM progress")
+                    for row in json.loads(batch)["calls"]
+                ]
+        return [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
+
     header = root / "other.sigmf-meta"
     if fault == "removed":
         header.write_text("{}")
@@ -169,14 +207,16 @@ def test_readable_again_clears_failure(programs, monkeypatch, fault):
 
             denied.setattr(Path, "iterdir", unavailable)
         assert cli.main(args) == 1
-    rows = [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
-    assert [r["status"] for r in rows] == ["failed"]
+    assert [r["status"] for r in failures()] == ["failed"]
     if fault == "removed":
         header.write_text(json.dumps({"global": {"airsweeper:removed": True}, "captures": [{}]}))
     for _ in range(2):
         assert cli.main(args) == 0
-        assert (out / "calls.jsonl").read_text() == ""
-        assert (out / ".listen.jsonl").read_text() == ""
+        assert not failures()
+        if not database:
+            assert (out / ".listen.jsonl").read_text() == ""
+        else:
+            assert not list(out.glob("*.jsonl"))
 
 
 def test_broken_narrow_cut_leaves_wider_recording_available(programs):
