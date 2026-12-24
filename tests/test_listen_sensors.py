@@ -108,14 +108,51 @@ def test_tyre_pass_keeps_only_checked_unprotected_tyres(monkeypatch):
     def models(mode):
         return [v["model"] for _, _, v in listen_sensors.read(samples, 250000, mode)]
 
-    assert models("sensor-rtl433") == [
-        "BMW-GEN5",
-        "Toyota",
-        "Schrader-Motorcycle",
-        "Elster-PowerMeter",
-    ]
+    assert models("sensor-rtl433") == ["BMW-GEN5", "Toyota"]
     assert models("tyre-rtl433") == ["Toyota"]
     samples[2500:3875] = 10
     rows = list(listen_sensors.read(samples, 250000, "tyre-rtl433"))
     assert [row[2]["model"] for row in rows] == ["Toyota", "BMW-GEN5"]
     assert rows[1][0] == pytest.approx(0.010)
+
+
+def test_scanned_checks_need_independent_evidence(monkeypatch):
+    import json
+
+    def read(*events):
+        class Result:
+            stdout = b"\n".join(json.dumps(event).encode() for event in events)
+
+        monkeypatch.setattr(listen_sensors.subprocess, "run", lambda *_, **kw: Result())
+        return [
+            v for _, _, v in listen_sensors.read(np.ones(2000, complex), 250000, "sensor-rtl433")
+        ]
+
+    one = {
+        "model": "Elster-PowerMeter",
+        "mic": "CRC",
+        "id": "101",
+        "flags": 0,
+        "dst": "8",
+        "time": 0.7,
+        "data_raw": "ab" * 18,
+    }
+    two = {**one, "time": 0.8}
+    assert not read(one)
+    assert not read(one, one, {**two, "id": "102"}, {**two, "encrypted": 1}, {**two, "mic": None})
+    assert len(read(one, two)) == 2
+    beacon = {**one, "flags": 8, "dst": "0", "data_raw": "00" * 30}
+    assert len(read(beacon)) == 1
+    for change in ({"flags": 0}, {"dst": "2"}, {"data_raw": "00" * 29}):
+        assert not read({**beacon, **change})
+    other = {"model": "Elster-PowerMeter2", "mic": "CRC", "id": "303", "time": 0.9}
+    assert not read(other)
+    assert len(read(other, {**other, "time": 1.1})) == 2
+    tag = {"model": "CTT-Tag", "mic": "CRC", "id": 12, "time": 0.75}
+    assert not read(tag, {**tag, "time": 0.91, "id": 13})
+    assert len(read(tag, {**tag, "time": 0.91})) == 2
+    truck = {"model": "Truck", "mic": "CHECKSUM", "pressure_kPa": 1200, "wheel": 6}
+    assert len(read(truck)) == 1
+    assert not read({**truck, "pressure_kPa": 1201})
+    assert not read({**truck, "wheel": 7})
+    assert len(read({**truck, "wheel": 0, "pressure_kPa": 0})) == 1

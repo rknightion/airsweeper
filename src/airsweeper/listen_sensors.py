@@ -13,7 +13,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 3
+VERSION = 4
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -114,6 +114,7 @@ def _external(iq, rate, model):
         out = run_program(cmd, input=pcm.tobytes(), capture_output=True, check=True, timeout=120)
     except OSError, subprocess.SubprocessError:
         raise ReaderError("rtl_433 failed to read the channel") from None
+    accepted = []
     for line in out.stdout.splitlines():
         if not line.startswith(b"{"):
             continue
@@ -133,6 +134,10 @@ def _external(iq, rate, model):
         tones = sensors._tones(event)
         if tones and min(abs(f - 100000000) for f in tones) > original_rate * 0.28:
             continue
+        accepted.append(event)
+    for event in sensors.confirmed(accepted):
+        bits = sensors.table().get(event["model"], ("", 0))[1]
+        mic = event.get("mic")
         delay = max(0.0, sensors._start(event) - pad / rate)
         # Receiver frequency is a synthetic reference, never a device field.
         event = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
