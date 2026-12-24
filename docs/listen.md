@@ -366,3 +366,30 @@ Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
 is an estimate within the transmission from `onset_utc` for `time_window_s`,
 since audio can omit pauses. Checked DSD positions use matching native frames
 or a transmission range. FreeDV has a Codec2 loopback test only in this tree.
+
+## Voice synthesis on Linux
+
+Use a trusted DSD-FME Unix Makefiles build linked to shared mbelib, a local
+mbelib-neo installation with headers and a static archive, GNU binutils and
+the C and C++ compilers. Check the third-party terms before building. From
+this checkout, choose a new output directory.
+
+```sh
+just decoder-neo ../dsd-fme/build ../mbelib-neo/install ../voice-tools
+export PATH="$PWD/../voice-tools:$PATH"
+```
+
+This builds two separate programs. The default standalone reader selects
+`dsd-fme-neo` for AMBE and IMBE when installed. It keeps FME's demodulation,
+channel correction, call handling and per-slot WAV output. Only the speech
+synthesis changes. For a warm reader pass the new `dsd-pool` explicitly to
+`--decoder-pool`. A previously built pool keeps its own decoder.
+`AIRSWEEPER_VOCODER=legacy` selects original mbelib in either new program.
+Start a fresh process after changing it. Without the new build the existing
+`dsd-fme` command still works. Fusion still prefers standalone `dsd-neo`
+to retain short fragments. M17 uses Codec2.
+
+Builds tested with FME d2b36f9 and mbelib-neo 9366601. Keep both source
+revisions fixed when comparing results. The build copies and renames Neo's
+symbols to isolate its incompatible data structures. A fixed random seed
+makes replay repeatable within the same build and input order.

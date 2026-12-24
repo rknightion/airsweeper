@@ -802,7 +802,7 @@ def listen(
         ExitStack() as stack,
     ):
         if mode not in DATA_MODES and mode != "aprs":
-            voice = "dsd-neo" if mode == "ysf" and shutil.which("dsd-neo") else "dsd-fme"
+            voice = Dsd.program(mode)
             for program in (
                 (voice, "ffmpeg")
                 if decoder is None and mode not in analogue.PROFILES

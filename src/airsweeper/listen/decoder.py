@@ -208,9 +208,17 @@ class Dsd:
     rate = RATE
     input: Literal["fm", "iq"] = "fm"
 
+    @staticmethod
+    def program(mode: str) -> str:
+        if mode == "ysf" and shutil.which("dsd-neo"):
+            return "dsd-neo"
+        if mode != "m17" and shutil.which("dsd-fme-neo"):
+            return "dsd-fme-neo"
+        return "dsd-fme"
+
     def command(self, mode: str, path: Path) -> list[str]:
         return [
-            "dsd-fme",
+            self.program(mode),
             "-f" + FLAGS[mode],
             "-i",
             str(path),

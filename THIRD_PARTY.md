@@ -47,6 +47,7 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [dsd-fme](https://github.com/lwvmobile/dsd-fme/blob/audio_work/COPYRIGHT) | Digital voice, call WAVs and frame dumps | ISC and GPL-2.0 for the named D-STAR files. See upstream for the other components of a particular build. |
 | [dsd-neo](https://github.com/arancormonk/dsd-neo/blob/main/COPYRIGHT) | Optional separate Fusion voice reader | GPL-3.0-or-later for project contributions. See upstream notices for component terms. |
 | [mbelib](https://github.com/lwvmobile/mbelib/blob/master/COPYRIGHT) | IMBE and AMBE vocoder used by dsd-fme | ISC. The [patent notice](https://github.com/lwvmobile/mbelib/blob/master/README.md) advises checking restrictions on compiled code before building or using it. |
+| [mbelib-neo](https://github.com/arancormonk/mbelib-neo) | AMBE and IMBE synthesis in the separate local decoder | GPL-2.0-or-later contributions and retained ISC notices. See upstream for the patent review and TETRA table restrictions. No linked binary is distributed. |
 | [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
 | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | GPL-2.0 |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
