@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -57,17 +57,57 @@ create view if not exists harvest as
 """
 
 
+FORMAT = """
+create table if not exists harvest_format(version integer primary key);
+insert or ignore into harvest_format values(1);
+create index if not exists harvest_message_build on messages(decoder,version);
+create index if not exists harvest_call_build on calls(decoder,json_extract(fields,'$.decoder_version'));
+create index if not exists harvest_signal_build on observations(json_extract(fields,'$.decoder'),json_extract(fields,'$.decoder_version'));
+"""
+
+
+def compatible(path: Path, readers: set[str]) -> None:
+    """Inspect before the shared writer can migrate a file or record a run."""
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        if (
+            db.execute("pragma user_version").fetchone()[0] != 2
+            or not db.execute(
+                "select 1 from sqlite_schema where type='table' and name='harvest_format'"
+            ).fetchone()
+            or db.execute("select version from harvest_format").fetchall() != [(1,)]
+        ):
+            raise ValueError("use a new harvest database for this schema")
+        for name in readers:
+            digest = build(name)
+            for query in (
+                "select 1 from messages where decoder=? and version is not ? limit 1",
+                "select 1 from calls where decoder=? and json_extract(fields,'$.decoder_version') is not ? limit 1",
+                "select 1 from observations where json_extract(fields,'$.decoder')=? and json_extract(fields,'$.decoder_version') is not ? limit 1",
+                "select 1 from work where decoder=? and state='done' and json_extract(settings,'$.build') is not ? limit 1",
+            ):
+                if db.execute(query, (name, digest)).fetchone():
+                    raise ValueError(
+                        "different reader build in this database, use backfill or a fresh folder"
+                    )
+
+
 @contextmanager
-def connect(folder: Path, settings: dict) -> Generator[tuple[sqlite3.Connection, int]]:
+def connect(
+    folder: Path, settings: dict, readers: set[str] | None = None
+) -> Generator[tuple[sqlite3.Connection, int]]:
     import fcntl
 
-    with (
-        listen_store.run(folder / "harvest.db", settings, program="harvest") as (db, ident),
-        (folder / "harvest.lock").open("a") as lock,
-    ):
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = folder / "harvest.db"
+    with (folder / "harvest.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        db.executescript(SCHEMA)
-        yield db, ident
+        if "backfill" not in settings and path.exists() and path.stat().st_size:
+            compatible(path, readers or set())
+        with listen_store.run(path, settings, program="harvest") as (db, ident):
+            db.executescript(SCHEMA)
+            if "backfill" not in settings:
+                db.executescript(FORMAT)
+            yield db, ident
 
 
 def restrictions(db: sqlite3.Connection, path: Path) -> tuple[tuple[int, int, int, int], ...]:

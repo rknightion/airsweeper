@@ -15,6 +15,39 @@ ACTIVE = CENTRE + 31_000
 QUIET = CENTRE - 42_000
 
 
+def test_backfill_filter_values_stay_bound() -> None:
+    from argparse import Namespace
+
+    from airsweeper.harvest.backfill import where
+
+    args = Namespace(
+        decoder="one?",
+        version=3,
+        protocol="two%s",
+        kind="frame",
+        group="three'four",
+        frequency_hz=200000000,
+        after="2026-01-02T01:00:00+01:00",
+        before="2026-01-02T00:10:00Z",
+    )
+    condition, values = where(args)
+    assert condition == (
+        "origin=? and build_id=? and protocol=? and kind=? and group_id=? and hz=? "
+        "and at_utc>=? and at_utc<?"
+    )
+    assert values == [
+        "one?",
+        3,
+        "two%s",
+        "frame",
+        "three'four",
+        200000000,
+        "2026-01-02T00:00:00.000000Z",
+        "2026-01-02T00:10:00.000000Z",
+    ]
+    assert where(Namespace(**dict.fromkeys(vars(args)))) == ("true", [])
+
+
 def test_replay(tmp_path: Path) -> None:
     # The signal starts behind an empty two-second window.
     generator = generators()["pocsag"]
@@ -1191,11 +1224,12 @@ def test_index_ends_at_original_sample(tmp_path: Path) -> None:
 def test_listen_reader_coverage() -> None:
     from airsweeper import listen, listen_readers
     from airsweeper.harvest import parse
+    from airsweeper.harvest.amateur import AMATEUR
     from airsweeper.harvest.decode import AUDIO, SIGNALLING
 
     # One harvest name per reader, even where listen accepts multiple aliases.
     for mode in set(listen_readers.PACKET_READERS) | set(listen.DATA_MODES):
-        if mode in SIGNALLING:
+        if mode in SIGNALLING | AMATEUR:
             reader = "listen-" + mode
         elif mode in {"telemetry-4fsk", "mpt"}:
             reader = mode
@@ -1251,3 +1285,294 @@ def test_old_build_cannot_select_replaced_capture(tmp_path: Path, capsys) -> Non
             db.execute("select count(*) from interval_work where decoder='pocsag'").fetchone()[0]
             == 1
         )
+
+
+def test_harvest_refuses_older_schema_before_migration(tmp_path: Path, capsys) -> None:
+    file = tmp_path / "harvest.db"
+    with closing(sqlite3.connect(file)) as db:
+        db.execute("create table legacy(id integer)")
+        db.execute("pragma user_version=1")
+    file.chmod(0o600)
+    original = file.read_bytes()
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--channel",
+                f"{ACTIVE}:15000:observe",
+                "--retain",
+                "test.sigmf-meta",
+            ]
+        )
+        != 0
+    )
+    assert "new harvest database" in capsys.readouterr().err
+    assert file.read_bytes() == original
+
+
+def test_harvest_blocks_mixed_builds_before_claim(tmp_path: Path, capsys) -> None:
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=200000)
+    reader.close()
+    path = str((tmp_path / meta.file).with_suffix(".sigmf-meta"))
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--retain",
+        "--channel",
+        f"{ACTIVE}:15000:observe",
+        path,
+    ]
+    assert main(args) == 0
+    assert main(args) == 0
+    file = tmp_path / "harvest.db"
+    with closing(sqlite3.connect(file)) as db:
+        db.execute("update observations set fields=json_set(fields,'$.decoder_version','earlier')")
+        db.commit()
+        before = db.execute("select count(*) from runs").fetchone()
+    assert main([*args, "--repeat"]) != 0
+    assert "different reader build" in capsys.readouterr().err
+    with closing(sqlite3.connect(file)) as db:
+        assert before == db.execute("select count(*) from runs").fetchone()
+        assert db.execute("select attempts from work").fetchone()[0] == 1
+    # Only an explicit backfill may upgrade selected windows.
+    assert (
+        main(
+            [
+                "backfill",
+                "--data",
+                str(tmp_path),
+                "--kind",
+                "signal",
+                "--reader",
+                "pocsag",
+                "--apply",
+            ]
+        )
+        == 0
+    )
+
+
+def test_combined_voice_build_tracks_data_reader() -> None:
+    from unittest.mock import patch
+
+    from airsweeper.harvest.decode import build
+
+    read = Path.read_bytes
+
+    def changed(path):
+        data = read(path)
+        return data + b" " if path.name == "listen_dmr.py" else data
+
+    try:
+        for mode in ("listen-auto", "listen-dmr"):
+            old = build(mode)
+            build.cache_clear()
+            with patch.object(Path, "read_bytes", changed):
+                assert build(mode) != old
+            build.cache_clear()
+    finally:
+        build.cache_clear()
+
+
+def test_page_keys_are_independent_of_decoder_order(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from airsweeper import listen_store
+    from airsweeper.harvest import events
+    from airsweeper.harvest.stream import Tuning, windows
+
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=200000)
+    reader.close()
+    name = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    _, _, channel, _ = next(windows(name, meta, {Tuning(ACTIVE, 15000)}))
+
+    def keys(items):
+        rows = [
+            (0.2, "BCH", {"text": t, "time_window_s": 0.5, "time_basis": "address"}) for t in items
+        ]
+        with patch.object(events, "read_checks", return_value=(rows, (4, 0))):
+            result, _ = events.packets(meta, channel, "packet-pocsag", True)
+        assert all(r["time_basis"] == "address" and r["sample_offset"] == 40000 for _, r in result)
+        return [r["event_index"] for _, r in result]
+
+    first = keys(["one", "one", "two"])
+    assert first[0] == listen_store.page_identity({"text": "one"}) + ":0"
+    assert first[0] != first[1]
+    assert keys(["two", "one", "one"]) == [first[2], first[0], first[1]]
+
+
+def test_navigation_replay_warms_only_the_selected_capture(tmp_path: Path, capsys) -> None:
+    from unittest.mock import patch
+
+    from airsweeper import listen_nav_ident
+    from airsweeper.harvest import backfill, events
+
+    meta, reader = record(tmp_path, [], seconds=13, centre_hz=CENTRE, rate_hz=200_000)
+    reader.close()
+    name = str((tmp_path / meta.file).with_suffix(".sigmf-meta"))
+    assert (
+        main(
+            [
+                "harvest",
+                "--data",
+                str(tmp_path),
+                "--retain",
+                "--channel",
+                f"{ACTIVE}:60000:observe",
+                name,
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        intervals = db.execute(
+            "select sample_offset from intervals order by sample_offset"
+        ).fetchall()
+    assert len(intervals) == 4
+    target = intervals[-1][0]
+    actual = []
+
+    def collect(meta, channel, decoder, retain, **kwargs):
+        actual.append(round(channel.times[0].start * meta.rate_hz))
+        return [
+            (
+                "observations",
+                dict(events.stamp(meta, channel, "nav-ident", decoder), duration_s=0.1, facts={}),
+            )
+        ], None
+
+    def latest(db, args):
+        return [r for r in original(db, args) if r[2] == target]
+
+    original = backfill.inventory
+    with (
+        patch.object(listen_nav_ident, "HISTORY_SECONDS", 6, create=True),
+        patch.object(backfill, "inventory", latest),
+        patch.object(events, "packets", side_effect=collect),
+    ):
+        args = [
+            "backfill",
+            "--data",
+            str(tmp_path),
+            "--kind",
+            "signal",
+            "--decoder",
+            "observe",
+            "--reader",
+            "packet-nav-ident",
+            "--apply",
+        ]
+        assert main(args) == 0
+        assert "1 outstanding cuts" in capsys.readouterr().out
+        assert actual == [x[0] for x in intervals[-3:]]
+        assert main(args) == 0
+        assert "0 outstanding cuts" in capsys.readouterr().out
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        assert db.execute(
+            "select first from interval_work where decoder='packet-nav-ident'"
+        ).fetchall() == [(target,)]
+        assert db.execute(
+            "select sample_offset from observations where protocol='nav-ident'"
+        ).fetchall() == [(target,)]
+
+
+def test_utc_slot_context_and_gap(tmp_path: Path) -> None:
+    import numpy as np
+
+    from airsweeper.harvest import amateur
+    from airsweeper.harvest.stream import Tuning, windows
+    from airsweeper.sigmf import read_meta
+    from airsweeper.synth.scene import write_scene
+
+    path = tmp_path / "slot.sigmf-meta"
+    write_scene(tmp_path, "slot", np.zeros(135 * 12000, "complex64"), CENTRE, 12000)
+    meta = read_meta(path, sequential=True)
+    tune = Tuning(CENTRE, 8000)
+    parts = list(windows(path, meta, {tune}))
+    assert len(parts) == 3
+    extended = list(amateur.extended(parts, {tune: 120}))
+    _, channel = extended[0]
+    assert channel.seconds == 135
+    full = amateur.slots(channel, "2026-01-01T00:00:00+00:00", "wspr", 60)
+    assert full and full.seconds == 120
+    ft = amateur.slots(channel, "2026-01-01T00:00:01+00:00", "ft8", 60)
+    assert ft and ft.times[0].start == 14 and ft.seconds == 60
+    fst = amateur.slots(channel, "2026-01-01T00:00:01+00:00", "fst4", 60)
+    assert fst and fst.times[0].start == 59 and fst.seconds == 60
+    js = amateur.slots(channel, "2026-01-01T00:00:01+00:00", "js8-slow", 60)
+    assert js and js.times[0].start == 29 and js.seconds == 60
+    assert not amateur.slots(parts[0][2], meta.start, "wspr", 60)
+    broken = list(amateur.extended([parts[0], parts[2]], {tune: 120}))
+    assert broken[0][1].seconds == 60
+
+
+def test_image_only_published_after_service_check(tmp_path: Path) -> None:
+    _check_picture(tmp_path, "sstv", 48000, False)
+
+
+def test_checked_preview_uses_registered_rate(tmp_path: Path) -> None:
+    _check_picture(tmp_path, "datv-dvbs-125", 250000, True)
+
+
+def _check_picture(tmp_path: Path, profile: str, rate: int, checked: bool) -> None:
+    import hashlib
+    import json
+    from unittest.mock import patch
+
+    from airsweeper import listen, listen_devices
+    from airsweeper.harvest import EXTRA, decode, parse, store
+
+    name = "listen-" + profile
+    blob = b"P6\n1 1\n255\n" + bytes(3)
+    digest = hashlib.sha256(blob).hexdigest()
+    filename = digest + ".ppm"
+    meta, reader = record(tmp_path, [], seconds=1, centre_hz=CENTRE, rate_hz=1000000)
+    reader.close()
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+
+    def fake(cut, hz, iq, mode, *, work):
+        assert len(iq) == rate
+        (work / filename).write_bytes(blob)
+        row = {
+            "frequency_hz": hz,
+            "mode": mode,
+            "utc": cut.start.isoformat(),
+            "sample_offset": cut.first,
+            "decoded": {"file": filename, "sha256": digest},
+            "passed": checked,
+            "decoder": "listen_amateur",
+            "decoder_version": "1",
+            "check": "test header" if checked else None,
+        }
+        return listen.Batch(messages=[row]) if checked else listen.Batch(observations=[row])
+
+    with (
+        patch.dict(listen_devices.DEVICES, {profile: ("amateur", rate)}),
+        patch.object(listen, "decode_channel", side_effect=fake),
+        patch("airsweeper.harvest.EXTRA", EXTRA | {name}),
+        patch.object(decode, "EXTRA", decode.EXTRA | {name}),
+    ):
+        for protected in (False, True):
+            dest = tmp_path / str(protected)
+            requested = [f"{ACTIVE}:{150000 if checked else 15000}:{name}"]
+            if protected:
+                requested.append(f"{ACTIVE}:18000:metadata-wfm")
+            with store.connect(dest, {}) as (db, ident):
+                work = store.claim(db, path, parse(requested), 0, False, False, dest, True, False)
+                assert work
+                output = decode.scan(work, None)
+                assert not output[1]
+                store.finish(db, ident, work, *output)
+                table = "messages" if checked else "observations"
+                rows = db.execute(
+                    f"select fields from {table} where protocol=?", (profile,)
+                ).fetchall()
+                picture = dest / "audio" / filename
+                if protected:
+                    assert not rows and not picture.exists()
+                else:
+                    assert len(rows) == 1 and picture.read_bytes() == blob
+                    assert json.loads(rows[0][0])["decoded"]["sha256"] == digest
