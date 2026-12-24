@@ -1,0 +1,109 @@
+import { mhz } from "./charts.js";
+
+const date = (utc) => new Date(utc).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const time = (utc) => utc.slice(11, 19);
+const title = (part) => part.group != null ? `Talk group ${part.group}` : `${mhz(part.hz)} MHz`;
+const unique = (items) => [...new Set(items.filter(Boolean))];
+
+export function conversations(view, el, get, current) {
+  let request = 0;
+  const words = el("input", { name: "words", type: "search", placeholder: "Search transcripts and messages" });
+  const controls = el("form", { class: "panel controls call-filters", role: "search", autocomplete: "off" },
+    el("label", { class: "phrase" }, "Words", words),
+    ...[
+      ["from", "From (UTC)", "datetime-local"], ["to", "Until (UTC)", "datetime-local"],
+      ["low", "Low (MHz)", "number"], ["high", "High (MHz)", "number"],
+      ["type", "Type", "text", "DMR, AM…"], ["group", "Talk group"], ["radio", "Radio ID"],
+    ].map(([name, caption, type = "text", placeholder]) => el("label", {}, caption,
+      el("input", { name, type, placeholder, step: type === "number" ? "any" : null, min: type === "number" ? "0" : null }))),
+    el("button", { type: "submit", class: "primary" }, "Search"),
+    el("button", { type: "reset" }, "Clear"));
+  const toggle = el("button", { type: "button", class: "toggle-filters", "aria-expanded": "false", onclick() {
+    const expanded = controls.classList.toggle("expanded");
+    toggle.setAttribute("aria-expanded", String(expanded));
+    toggle.textContent = expanded ? "Hide filters" : "More filters";
+  } }, "More filters");
+  controls.querySelector(".phrase").after(toggle);
+  const count = el("p", { class: "quiet", role: "status" });
+  const list = el("div", { class: "call-list" });
+  const detail = el("section", { class: "panel call-detail", "aria-label": "Selected conversation" });
+  view.replaceChildren(el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count),
+    controls, el("div", { class: "call-layout" }, list, detail));
+
+  function select(item, button, clicked) {
+    detail.querySelector("audio")?.pause();
+    for (const other of list.querySelectorAll(".call-row")) other.removeAttribute("aria-current");
+    button.setAttribute("aria-current", "true");
+    const parts = item.parts.filter((p) => !p.copy);
+    const first = parts[0];
+    const speakers = unique(parts.map((p) => p.speaker));
+    const channels = unique(parts.map((p) => mhz(p.hz)));
+    const player = el("audio", { controls: true, preload: "none", src: `api/conversations/${encodeURIComponent(item.id)}.mp3`,
+      "aria-label": "Play conversation", onerror: () => player.replaceWith(el("p", { class: "warning" }, "Audio unavailable. Check the original clips.")) });
+    const meta = [first.mode.toUpperCase(), first.group != null && channels.join(", ") + " MHz", first.slot != null && `Slot ${first.slot}`].filter(Boolean);
+    const transcript = parts.map((p) => {
+      const who = p.speaker ? `Speaker ${speakers.indexOf(p.speaker) + 1}` : "Unknown speaker";
+      return el("li", {}, el("time", { dateTime: p.utc }, time(p.utc)),
+        el("div", {}, el("div", { class: "speaker" }, el("i", { class: "dot " + (speakers.indexOf(p.speaker) % 2 === 0 ? "named" : "") }),
+          el("strong", {}, who), p.speaker && el("span", { class: "quiet" }, p.speaker),
+          channels.length > 1 && el("span", { class: "quiet" }, `${mhz(p.hz)} MHz`)),
+        el("p", { class: p.transcript ? "" : "quiet" }, p.transcript || "No transcript")));
+    });
+    const notes = item.messages.map((m) => el("li", {}, el("div", { class: "speaker" },
+      el("time", { dateTime: m.utc }, time(m.utc)), el("strong", {}, m.mode.toUpperCase())), el("p", {}, m.text)));
+    detail.replaceChildren(el("div", { class: "call-heading" }, el("h2", {}, title(first)), el("span", { class: "quiet" }, meta.join(" · "))),
+      el("p", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} – ${date(item.end) !== date(item.start) ? date(item.end) + " " : ""}${time(item.end)} UTC`),
+      parts.some((p) => p.playable) ? player : el("p", { class: "quiet" }, "No playable audio"),
+      el("div", { class: "call-body" },
+        el("section", {}, el("h3", {}, "Transcript"), el("ol", {}, transcript)),
+        el("section", {}, el("h3", {}, "Messages"), notes.length ? el("ol", {}, notes) : el("p", { class: "quiet" }, "No messages during these calls."),
+          item.more_messages && el("p", { class: "quiet" }, "Showing the first 100 messages."))),
+      el("footer", { class: "quiet" }, `${parts.length} transmission${parts.length === 1 ? "" : "s"} · ${item.uncertain ? "Estimated match" : "Matched"} by ${item.reason}`,
+        item.parts.length > parts.length && ` · ${item.parts.length - parts.length} duplicate receptions omitted`));
+    if (clicked && matchMedia("(max-width: 760px)").matches) detail.scrollIntoView({ block: "start" });
+  }
+
+  async function load(offset = 0) {
+    const token = ++request;
+    const query = Object.fromEntries(new FormData(controls));
+    for (const k of ["low", "high"]) if (query[k]) query[k] = String(Math.round(Number(query[k]) * 1e6));
+    count.textContent = "Searching…";
+    try {
+      const { items, more } = await get("conversations", { ...query, offset });
+      if (!current() || token !== request) return;
+      count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
+      detail.hidden = !items.length;
+      detail.querySelector("audio")?.pause();
+      detail.replaceChildren();
+      list.replaceChildren();
+      if (!items.length) {
+        list.append(el("p", {}, "No conversations match these filters."));
+        return;
+      }
+      const rows = items.map((item) => {
+        const parts = item.parts.filter((p) => !p.copy);
+        const first = parts[0];
+        const row = el("button", { class: "call-row", onclick: () => select(item, row, true) },
+          el("span", { class: "call-heading" }, el("strong", {}, title(first)), el("span", { class: "mode" }, first.mode.toUpperCase())),
+          el("span", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} UTC · ${parts.length} part${parts.length === 1 ? "" : "s"}`),
+          el("span", { class: "preview" }, parts.find((p) => p.transcript)?.transcript || item.messages[0]?.text || "No transcript"));
+        return row;
+      });
+      list.append(el("div", { class: "panel" }, rows),
+        el("div", { class: "call-heading" },
+          offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12)) }, "Newer"),
+          more && el("button", { onclick: () => load(offset + items.length) }, "Older")));
+      select(items[0], rows[0], false);
+    } catch (error) {
+      if (!current() || token !== request) return;
+      list.replaceChildren();
+      detail.hidden = true;
+      detail.querySelector("audio")?.pause();
+      detail.replaceChildren();
+      count.textContent = error.message;
+    }
+  }
+  controls.addEventListener("submit", (e) => { e.preventDefault(); load(); });
+  controls.addEventListener("reset", () => setTimeout(() => load(), 0));
+  return load();
+}

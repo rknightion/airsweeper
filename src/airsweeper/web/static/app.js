@@ -1,3 +1,4 @@
+import { conversations } from "./conversations.js";
 import { Spectrum, mhz, stretches, waterfall, width } from "./charts.js";
 
 const view = document.getElementById("view");
@@ -296,6 +297,7 @@ async function types(mine) {
 // Moving about ------------------------------------------------------------------------------------------------------
 
 async function route() {
+  view.querySelector(".call-detail audio")?.pause();
   const mine = ++turn;
   const [, page = "", id = ""] = (location.hash || "#/").split("/");
   repaint = () => {};
@@ -304,7 +306,7 @@ async function route() {
     if (here) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
   try {
-    await ({ signal, unknown, recordings, types }[page] || overview)(mine, id);
+    await ({ signal, unknown, recordings, types, conversations: () => conversations(view, el, get, () => mine === turn) }[page] || overview)(mine, id);
   } catch (error) {
     if (mine === turn) view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "This could not be shown"), el("p", {}, error.message)));
   }

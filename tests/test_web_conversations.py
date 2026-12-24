@@ -1,0 +1,150 @@
+"""Search invented voice events through the same HTTP routes as the player."""
+
+import sqlite3
+import subprocess
+from contextlib import closing
+
+from starlette.testclient import TestClient
+
+from airsweeper import listen_store
+from airsweeper.config import Config, Web
+from airsweeper.storage import Folder
+from airsweeper.web import create_app
+
+API = "/api/conversations"
+
+
+def _store(folder):
+    path = folder / "listen.db"
+    row = {
+        "mode": "dmr",
+        "slot": 1,
+        "source": "alpha",
+        "destination": "42",
+        "group": True,
+        "frequency_hz": 440000000,
+        "utc": "2025-01-01T09:00:00Z",
+        "seconds": 2,
+        "status": "audio",
+        "file": "part.mp3",
+        "recording": "scene",
+    }
+    msg = {
+        "mode": "data",
+        "frequency_hz": 440000000,
+        "utc": "2025-01-01T09:00:01Z",
+        "recording": "scene",
+        "passed": True,
+        "check": "synthetic",
+        "decoded": {"text": "<img src=x> blue"},
+    }
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            folder,
+            [
+                ("calls", row),
+                ("calls", dict(row, utc="2025-01-01T09:00:04Z", source="beta")),
+                ("calls", dict(row, utc="2025-01-01T09:01:04Z", destination="73")),
+                ("messages", msg),
+                ("messages", dict(msg, utc="2025-01-01T09:00:01.5Z", slot=2)),
+                ("messages", dict(msg, frequency_hz=441000000)),
+                ("messages", dict(msg, recording="other")),
+                ("messages", dict(msg, utc="2025-01-01T09:00:03Z")),
+                ("messages", dict(msg, passed=False, decoded={"text": "unverified"})),
+            ],
+        )
+        db.execute("""CREATE VIEW transcript_document AS
+            SELECT 2 AS call,'<script>hello</script>' AS text""")
+        db.execute("""CREATE VIEW transcript_speakers AS SELECT conversation, call,
+            'Speaker B' AS label FROM conversation_members WHERE call=2""")
+    return path
+
+
+def _client(folder, **options):
+    return TestClient(
+        create_app(Folder(folder), Config(web=Web(**options))),
+        base_url="http://localhost",
+        client=("127.0.0.1", 5555),
+    )
+
+
+def test_search_and_moment(tmp_path):
+    path = _store(tmp_path)
+    with _client(tmp_path) as client:
+        assert client.get(API).status_code == 404
+    with _client(tmp_path, conversation_database=path.name) as client:
+        filters = {
+            "words": "HELLO",
+            "low": 440000000,
+            "high": 440000000,
+            "type": "DMR",
+            "from": "2025-01-01T09:00:03",
+            "to": "2025-01-01T09:00:05",
+            "radio": "beta",
+            "group": "42",
+        }
+        reply = client.get(API, params=filters)
+        assert reply.status_code == 200
+        assert reply.headers["cache-control"] == "no-store"
+        assert str(tmp_path) not in reply.text
+        [group] = reply.json()["items"]
+        assert [p["speaker"] for p in group["parts"]] == ["alpha", "Speaker B"]
+        assert group["parts"][1]["transcript"] == "<script>hello</script>"
+        assert [m["text"] for m in group["messages"]] == ["<img src=x> blue"]
+        assert client.get(API, params={"words": "blue"}).json()["items"] == [group]
+        for field, value in (
+            ("group", "73"),
+            ("radio", "alpha"),
+            ("low", 441000000),
+            ("type", "am"),
+            ("to", "2025-01-01T09:00:04"),
+            ("words", "unverified"),
+        ):
+            assert client.get(API, params={**filters, field: value}).json()["items"] == []
+        assert client.get(API, params={"low": "bad"}).status_code == 400
+        assert client.get(API, params={"from": "noon"}).status_code == 400
+        assert client.get(API, headers={"host": "other.example"}).status_code == 403
+
+
+def test_private_player(tmp_path):
+    path = _store(tmp_path)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            str(tmp_path / "part.mp3"),
+        ],
+        input=bytes(64000),
+        check=True,
+        timeout=10,
+    )
+    with _client(tmp_path, conversation_database=path.name) as client:
+        key = client.get(API, params={"group": "42"}).json()["items"][0]["id"]
+        url = f"{API}/{key}.mp3"
+        audio = client.get(url)
+        assert audio.status_code == 200 and audio.headers["content-type"] == "audio/mpeg"
+        pcm = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1"],
+            input=audio.content,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        assert 5 <= len(pcm.stdout) / 32000 < 5.2
+        assert client.get(url, headers={"range": "bytes=0-99"}).status_code == 206
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE calls SET encrypted=1")
+        assert client.get(url).status_code == 404
+        assert client.get(API, params={"words": "hello"}).json()["items"] == []
+        assert client.get(f"{API}/other.mp3").status_code == 404

@@ -3,6 +3,7 @@
 import argparse
 import importlib
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
     "dmr": 3,
@@ -53,12 +54,28 @@ class Part:
     quality: tuple
     route: tuple
     reason: str
+    recording: int
     copy_of: int | None = None
     gap: float = 0
 
 
 def _part(row):
-    call, key, start, hz, mode, slot, seconds, source, dest, mp3, fields, radio, encrypted = row
+    (
+        call,
+        key,
+        start,
+        hz,
+        mode,
+        slot,
+        seconds,
+        source,
+        dest,
+        mp3,
+        fields,
+        radio,
+        encrypted,
+        recording,
+    ) = row
     f = json.loads(fields) if isinstance(fields, str) else fields
     if isinstance(start, str):
         start = datetime.fromisoformat(start)
@@ -125,6 +142,7 @@ def _part(row):
         quality,
         route,
         reason,
+        recording,
     )
 
 
@@ -141,7 +159,7 @@ def _copy(first, part):
     )
 
 
-def _groups(rows):
+def _groups(rows, limits, gaps):
     """Consume calls in UTC order. An ambiguous overlap breaks the chain."""
     active = {}
     for row in rows:
@@ -156,7 +174,13 @@ def _groups(rows):
                     item.copy_of = None if item is best else best.call
                 members.append(p)
                 continue
-            if 0 <= gap <= GAPS.get(p.mode, 4):
+            # Measure before splitting. A recording boundary can hide activity.
+            if gap > 0 and any(
+                other.recording == p.recording and other.channel == p.channel for other in last
+            ):
+                bucket = min(121, math.ceil(gap * 2))
+                gaps[p.mode, p.reason, bucket] += 1
+            if 0 <= gap <= limits.get(p.mode, 4):
                 p.gap = gap
                 members.append(p)
                 active[p.route] = members, [p]
@@ -168,16 +192,16 @@ def _groups(rows):
 
 
 _SQLITE = """SELECT c.id,c.event_key,c.utc,c.frequency_hz,c.protocol,c.slot,c.seconds,
- c.source,c.destination,c.mp3,c.fields,r.radio,c.encrypted FROM calls c
+ c.source,c.destination,c.mp3,c.fields,r.radio,c.encrypted,c.recording FROM calls c
  JOIN recordings r ON r.id=c.recording WHERE coalesce(c.status,'')!='failed'
  ORDER BY c.utc,c.event_key"""
 _POSTGRES = """SELECT e.id,e.event_key,e.t,e.freq_hz,p.name,c.slot,c.audio_seconds,
- e.fields->>'source',e.fields->>'destination',c.mp3,e.fields,r.radio,e.encrypted
+ e.fields->>'source',e.fields->>'destination',c.mp3,e.fields,r.radio,e.encrypted,e.recording_id
  FROM call c JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id
  JOIN protocol p ON p.id=e.protocol_id WHERE c.status!='failed' ORDER BY e.t,e.event_key"""
 
 
-def rebuild(db, *, replica=False):
+def rebuild(db, *, replica=False, overrides=()):
     """Replace derived rows within the writer transaction after a completed run."""
     target = "call(event_id)" if replica else "calls(id)"
     stamp = "timestamptz" if replica else "TEXT"
@@ -198,9 +222,26 @@ def rebuild(db, *, replica=False):
     db.execute("DELETE FROM conversations")
     mark = "%s" if replica else "?"
     values = ",".join([mark] * 6)
+    db.execute("""CREATE TABLE IF NOT EXISTS conversation_limits(
+        mode TEXT PRIMARY KEY, seconds DOUBLE PRECISION NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS conversation_gaps(
+        mode TEXT, reason TEXT, half_seconds INTEGER, total BIGINT, PRIMARY KEY(mode,reason,half_seconds))""")
+    db.execute("DELETE FROM conversation_gaps")
+    for option in overrides:
+        mode, _, value = option.partition("=")
+        seconds = float(value)
+        if not mode or not 0 < seconds <= 60:
+            raise ValueError("expected mode and pause in seconds")
+        db.execute(
+            f"""INSERT INTO conversation_limits VALUES ({mark},{mark})
+            ON CONFLICT(mode) DO UPDATE SET seconds=excluded.seconds""",
+            (mode, seconds),
+        )
+    limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
     counts = Counter()
+    gaps = Counter()
     with closing(db.cursor()) as cur:
-        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE)):
+        for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps):
             first = group[0]
             end = max(p.end for p in group)
             cur.execute(
@@ -221,6 +262,10 @@ def rebuild(db, *, replica=False):
             counts[first.reason] += 1
             counts["copies"] += sum(p.copy_of is not None for p in group)
             counts["calls"] += len(group)
+        cur.executemany(
+            f"INSERT INTO conversation_gaps VALUES ({','.join([mark] * 4)})",
+            [(*key, n) for key, n in gaps.items()],
+        )
     return counts
 
 
@@ -253,6 +298,11 @@ def _render(db, key, output):
         AND c.mp3 IS NOT NULL AND c.encrypted=0 ORDER BY m.ordinal""",
         (key,),
     )
+    render_parts(rows, output)
+
+
+def render_parts(rows, output):
+    """Join ordered (local file, UTC, duration) rows and shorten long pauses."""
     end = None
     ffmpeg = ["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-threads", "1"]
     pcm = ["-ar", "16000", "-ac", "1", "-f", "s16le"]
@@ -293,6 +343,13 @@ def command(argv):
     store.add_argument("--database", type=Path)
     store.add_argument("--dsn-file", type=Path, help="rebuild on the search copy after sync")
     action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--gap",
+        action="append",
+        metavar="MODE=SECONDS",
+        help="save a pause limit and regroup this store (repeatable)",
+    )
+    action.add_argument("--gaps", action="store_true", help="show measured pause counts")
     action.add_argument("--list", action="store_true", help="list all members in order")
     action.add_argument("--words", help="find a phrase in accepted transcripts")
     action.add_argument("--play", metavar="ID", help="render one conversation")
@@ -307,6 +364,25 @@ def command(argv):
         parser.error(f"conversation operation failed ({type(error).__name__})")
 
 
+def _histogram(db):
+    limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
+    for mode, reason, bucket, total in db.execute(
+        "SELECT * FROM conversation_gaps ORDER BY mode,reason,half_seconds"
+    ):
+        print(
+            json.dumps(
+                {
+                    "mode": mode,
+                    "reason": reason,
+                    "through_s": bucket / 2 if bucket <= 120 else None,
+                    "count": total,
+                    "limit_s": limits.get(mode, 4),
+                }
+            )
+        )
+    return 0
+
+
 def _run(args, query):
     from airsweeper import listen_search, listen_store
 
@@ -316,14 +392,19 @@ def _run(args, query):
             with pg.connect(listen_search.private(args.dsn_file), connect_timeout=12) as db:
                 db.execute("SET LOCAL search_path=radio,public")
                 db.execute("SELECT pg_advisory_xact_lock(119323301)")
-                counts = rebuild(db, replica=True)
+                if args.gaps:
+                    return _histogram(db)
+                counts = rebuild(db, replica=True, overrides=args.gap or ())
         except pg.Error as error:
             raise ValueError("search copy unavailable") from error
     else:
         if not args.database.is_file():
             raise ValueError("listen database missing")
+        query = query or args.gaps
         with closing(listen_store._open(args.database, read_only=query)) as db, db:
             db.execute("BEGIN" if query else "BEGIN IMMEDIATE")
+            if args.gaps:
+                return _histogram(db)
             if args.play is not None:
                 _render(db, args.play, args.output)
                 return 0
@@ -335,6 +416,6 @@ def _run(args, query):
                     for row in rows:
                         print(json.dumps(dict(row)), file=stream)
                 return 0
-            counts = rebuild(db)
+            counts = rebuild(db, overrides=args.gap or ())
     print(json.dumps(counts, sort_keys=True))
     return 0

@@ -206,8 +206,8 @@ def test_list_without_transcripts_and_replacement(tmp_path):
     assert cli.main([*args, "--list", "--output", str(output)]) == 0
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert [(r["speaker"], r["version"], r["gap_seconds"]) for r in rows] == [
-        ("left", 2, 0),
-        ("right", 2, 1),
+        ("left", 3, 0),
+        ("right", 3, 1),
     ]
     assert rows[0]["id"] == rows[1]["id"]
     with listen_store.run(tmp_path / "listen.db", {}) as (db, _), db:
@@ -290,3 +290,19 @@ def test_dcs_equivalent_readings_and_measured_gaps(tmp_path):
         ("channel", 1, "5,6"),
         ("channel", 1, "7"),
     ]
+
+
+def test_measure_all_gaps_then_regroup(tmp_path, capsys):
+    args = _calls(tmp_path, (0, {}), (2, {}), (8, {}), (20, {"recording": "other"}))
+    assert cli.main(args) == 0
+    assert _read(tmp_path) == [("channel", 1, "1,2"), ("channel", 1, "3"), ("channel", 1, "4")]
+    capsys.readouterr()
+    assert cli.main([*args, "--gaps"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(r["through_s"], r["count"]) for r in rows] == [(1, 1), (5, 1)]
+    assert cli.main([*args, "--gap", "dmr=5"]) == 0
+    with listen_store.run(tmp_path / "listen.db", {}, program="harvest"):
+        pass
+    assert _read(tmp_path) == [("channel", 1, "1,2,3"), ("channel", 1, "4")]
+    with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
+        assert db.execute("select sum(total) from conversation_gaps").fetchone() == (2,)
