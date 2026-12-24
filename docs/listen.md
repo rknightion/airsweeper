@@ -78,3 +78,11 @@ airsweeper listen query --kind positions --format geojson --output fixes.geojson
 Query defaults to JSON lines from `calls/listen.db`. Use `--from` and `--to` for a time range, `--words` for an indexed phrase or `--text` for a substring. Export to a new file. An import reads the named folders and leaves the reports in place. A position needs an explicit passing check, including on import. Older reports without a check need a fresh decode.
 
 The packet modes `mpt` and `telemetry-4fsk` require both storage options. MPT checks the word after each sync and reads its category or channel assignment. The telemetry reader saves unstuffed octets after checking the HDLC frame. Neither interprets proprietary applications. Tests use generated signals.
+
+### Writing results from a recording
+
+The harvest and listen writers share SQLite. Use a stable recording UID or the checksum of the complete input. When neither is known the writer includes the resolved input path. This keeps two recordings with matching clocks and sample counts apart. A move without a checksum can create another recording.
+
+Pass the absolute input sample offset in `sample_offset`. For several events at that sample, assign a stable `event_index` to each. Include `decoder`, `decoder_version`, `width_hz`, `level_db` (dBFS) and `snr_db` when known. An observation may include its modulation, symbol rate, deviation, sync, frame layout, duration and group. A later decode replaces the named reader's results over a half-open sample range in the caller's transaction. Observations remain available for replay.
+
+The writer keeps reader fields under `decoded` and copies typed lists to the top level for search. Each member of `parties` has a string `scheme`, `value` and `role`. Keep leading zeros. Use separate schemes for radio and group identifiers. Use the roles `sender`, `receiver`, `group` and `device`. Each member of `measurements` has a unique `name`, a finite numeric `value` and a `unit`. To link a measurement to a particular party, include its `scheme` and `value` in a `party` object. Leave numbers with unknown units in the original fields.

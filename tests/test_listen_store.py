@@ -461,3 +461,65 @@ def test_upgrade_and_enrich(tmp_path):
             db.execute("SELECT json_extract(fields,'$.decoded.part') FROM messages").fetchone()[0]
             == 1
         )
+
+
+def test_matching_capture_metadata_does_not_identify_a_recording(tmp_path):
+    first = {
+        "start": "2025-01-01T00:00:00Z",
+        "hz": 10000,
+        "fs": 50000,
+        "samples": 50000,
+        "radio": "test",
+        "path": str(tmp_path / "a"),
+    }
+    second = dict(first, path=str(tmp_path / "b"))
+    assert listen_store.identity(first) != listen_store.identity(second)
+    assert listen_store.identity(dict(first, sha256="a")) == listen_store.identity(
+        dict(second, sha256="a")
+    )
+
+
+def test_reader_metadata(tmp_path):
+    row = {"mode": "dmr", "frequency_hz": 10000, "sample_offset": 22, "utc": "2025-01-01T00:00:00Z"}
+    device = {"scheme": "sensor", "value": "0001"}
+    measure = {"name": "temperature", "unit": "K", "value": 250.5, "party": device}
+    decoded = {
+        "parties": [dict(device, role="device")],
+        "measurements": [measure],
+        "snr_db": 8,
+        "decoder": "reader",
+        "decoder_version": "v2",
+    }
+    with listen_store.run(tmp_path / "test.db", {}) as (db, r):
+        listen_store.write(
+            db,
+            r,
+            tmp_path,
+            [
+                ("messages", dict(row, decoded=decoded)),
+                ("calls", dict(row, dbfs=-10, source=7, destination=2)),
+            ],
+            {"path": "test"},
+        )
+        msg = db.execute("select * from messages").fetchone()
+        assert (msg["decoder"], msg["version"], msg["snr"]) == ("reader", "v2", 8)
+        assert json.loads(msg["fields"])["measurements"] == [measure]
+        data = json.loads(db.execute("select fields from calls").fetchone()[0])
+        assert data["level_db"] == -10
+        assert data["parties"] == [
+            {"scheme": "dmr-radio", "role": "sender", "value": "7"},
+            {"scheme": "dmr-group", "role": "group", "value": "2"},
+        ]
+        for invalid in (
+            [measure, measure],
+            [dict(measure, value="oops")],
+            [dict(measure, party=dict(device, value="other"))],
+        ):
+            with pytest.raises(ValueError):
+                listen_store.write(
+                    db,
+                    r,
+                    tmp_path,
+                    [("messages", dict(row, decoded=dict(decoded, measurements=invalid)))],
+                    {"path": "test"},
+                )

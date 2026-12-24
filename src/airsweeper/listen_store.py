@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
+from airsweeper.listen_metadata import normalise
+
 
 def _stamp(value: str) -> str:
     dt = datetime.fromisoformat(value)
@@ -124,11 +126,11 @@ def identity(r: dict) -> str:
             _stamp(r["start"]),
             samples,
             checksum or "",
-            r.get("radio") if not checksum else None,
+            (r.get("radio"), str(Path(r["path"]).resolve())) if not checksum else None,
         )
     if checksum:
         return _key("checksum", checksum)
-    return _key("unidentified", str(r["path"]))
+    return _key("unidentified", str(Path(r["path"]).resolve()))
 
 
 def _source(r: dict, row: dict, folder: Path) -> dict:
@@ -280,13 +282,14 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
     encrypted = int(str(row.get("encrypted", "")).lower() not in ("", "none", "0", "false"))
-    fields = json.dumps(row, ensure_ascii=False, allow_nan=False, sort_keys=True)
+    typed = normalise(row, protocol, kind)
+    fields = json.dumps(typed, ensure_ascii=False, allow_nan=False, sort_keys=True)
     if "sample_offset" in row and (
         type(row["sample_offset"]) is not int or row["sample_offset"] < 0
     ):
         raise ValueError("expected absolute sample offset")
     if kind == "observations":
-        _observation(db, (uid, run_id, rec, utc, hz, protocol, fields), row)
+        _observation(db, (uid, run_id, rec, utc, hz, protocol, fields), typed)
         return
     if kind == "calls":
         name = row.get("file")
@@ -382,10 +385,10 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
         )
     saved = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT version FROM runs WHERE id=?))
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?,(SELECT version FROM runs WHERE id=?)))
     ON CONFLICT(event_key) DO UPDATE SET run=excluded.run, fields=json_patch(fields,excluded.fields),
         text=coalesce(excluded.text,text),variant=coalesce(excluded.variant,variant), snr=coalesce(excluded.snr,snr),
-        version=excluded.version, passed=coalesce(excluded.passed,passed), check_kind=coalesce(excluded.check_kind,check_kind)
+        decoder=excluded.decoder, version=excluded.version, passed=coalesce(excluded.passed,passed), check_kind=coalesce(excluded.check_kind,check_kind)
         WHERE messages.passed IS NOT 1 OR excluded.passed=1 RETURNING id""",
         (
             key,
@@ -398,12 +401,13 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             data.get("type", kind),
             check,
             ok,
-            data.get("snr_db"),
+            typed.get("snr_db"),
             encrypted,
             data.get("text"),
             fields,
             body,
-            row.get("decoder", protocol),
+            typed.get("decoder", protocol),
+            typed.get("decoder_version"),
             run_id,
         ),
     ).fetchone()
