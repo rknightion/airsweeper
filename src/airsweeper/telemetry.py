@@ -204,7 +204,18 @@ class Job:
         if name in _PHASES:
             self._put("phase", name)
 
-    def stage(self, name, seconds, decoder=None, passed=0, failed=0):
+    def stage(
+        self,
+        name,
+        seconds,
+        decoder=None,
+        passed=0,
+        failed=0,
+        *,
+        version=None,
+        build=None,
+        results=None,
+    ):
         """Record aggregate seconds and check counts, never individual samples."""
         name = _phase(name)
         if self._owner and name in _PHASES and all(_number(v) for v in (seconds, passed, failed)):
@@ -215,6 +226,9 @@ class Job:
                 _decoder(decoder, self._owner.allowed) if decoder else "",
                 int(passed),
                 int(failed),
+                version if type(version) is int and 0 <= version < 2**63 else None,
+                build if isinstance(build, str) and re.fullmatch("[0-9a-f]{64}", build) else None,
+                results if type(results) is int and 0 <= results < 2**63 else None,
             )
 
     def rows(self, count):
@@ -580,6 +594,7 @@ class _Providers:
                 1200,
             ),
         )
+        self.results = meter.create_counter("radio.job.results", unit="{result}")
         self.checks = meter.create_counter("radio.job.checks", unit="{check}")
         self.errors = meter.create_counter("radio.job.errors", unit="{error}")
         self.rows = meter.create_counter("radio.job.rows", unit="{row}")
@@ -651,14 +666,17 @@ class _Providers:
             job["rows"] += args[0]
             self.rows.add(args[0], self.labels, context=job["context"])
         elif action == "stage":
-            phase, seconds, decoder, passed, failed = args
+            phase, seconds, decoder, passed, failed, version, build, results = args
+            key = (phase, decoder, version, build)
+            if results is not None:
+                job["stages"][key, "results"] += results
             for metric, n in (
                 ("duration", seconds),
                 ("passed", passed),
                 ("failed", failed),
                 ("calls", 1),
             ):
-                job["stages"][phase, decoder, metric] += n
+                job["stages"][key, metric] += n
         elif action == "finish":
             self.finish(self.live.pop(key), stamp, *args)
 
@@ -673,15 +691,16 @@ class _Providers:
         span = job["span"]
         ctx = job["context"]
         totals = job["stages"]
-        measured = {phase for phase, _, _ in totals}
+        measured = {key[0] for key, _ in totals}
         for name, (_, _, elapsed) in job["intervals"].items():
             if name not in measured:
-                totals[name, "", "duration"] = elapsed / 1e9
-                totals[name, "", "calls"] = 1
-        for phase, decoder, metric in list(totals):
+                totals[(name, "", None, None), "duration"] = elapsed / 1e9
+                totals[(name, "", None, None), "calls"] = 1
+        for key, metric in list(totals):
+            phase, decoder, version, build = key
             if metric != "calls":
                 continue
-            duration = totals[phase, decoder, "duration"]
+            duration = totals[key, "duration"]
             labels = {**self.labels, "radio.phase": phase}
             if decoder:
                 labels["radio.decoder"] = decoder
@@ -689,13 +708,24 @@ class _Providers:
             attributes = {
                 **labels,
                 "radio.duration": duration,
-                "radio.calls": totals[phase, decoder, "calls"],
+                "radio.calls": totals[key, "calls"],
             }
             for outcome in ("passed", "failed"):
-                n = totals[phase, decoder, outcome]
+                n = totals[key, outcome]
                 if decoder:
                     attributes["radio.checks." + outcome] = n
                     self.checks.add(n, {**labels, "radio.outcome": outcome}, context=ctx)
+            if decoder:
+                if version is not None:
+                    attributes["radio.decoder.version"] = version
+                if build:
+                    attributes["radio.decoder.build"] = build
+                if (key, "results") in totals:
+                    n = totals[key, "results"]
+                    attributes["radio.results"] = n
+                    self.results.add(n, labels, context=ctx)
+                if version is not None or build or (key, "results") in totals:
+                    self.event(job, "reader", stamp, attributes)
             # Actual phase interval when known. A decoder total can span
             # several intervals so it is a summary, not a fabricated timeline.
             begin, end, _ = job["intervals"].get(phase, (stamp, stamp, 0))

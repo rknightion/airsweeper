@@ -336,6 +336,12 @@ The samples are the source of truth. The catalogue can be rebuilt from them with
 
 ### Optional job telemetry
 
+Readers can pass `version`, `build` and `results` to `Job.stage` with a registered decoder.
+The integer version and SHA-256 build digest distinguish summaries in traces and linked logs.
+The `radio.job.results` counter counts returned records separately from checks and omits
+build and version labels. A zero means the reader ran and returned no records.
+Omit the count when it is unknown. Never send the records themselves.
+
 Install the `otel` extra and set `OTEL_EXPORTER_OTLP_ENDPOINT` to the HTTP collector.
 A signal-specific endpoint enables that signal alone when the general endpoint is unset.
 Set `OTEL_SDK_DISABLED=true` to switch it off. The SDK stays out of the default install.

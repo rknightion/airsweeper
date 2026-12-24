@@ -3237,6 +3237,27 @@
                     },
                     "refId": "E"
                   }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${ds_prometheus}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "expr": "round(sum by (radio_decoder) (increase(radio_job_results_total{radio_program=~\"$program\"}[$__range])))",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "F"
+                  }
                 }
               ],
               "queryOptions": {},
@@ -3262,6 +3283,7 @@
                         "Value #C": "Failed",
                         "Value #D": "Failed share",
                         "Value #E": "Mean stage time",
+                        "Value #F": "Results",
                         "radio_decoder": "Decoder"
                       }
                     }
@@ -3270,11 +3292,11 @@
               ]
             }
           },
-          "description": "Checks passed and failed for each decoder.",
+          "description": "Results count the records each decoder returned. A decoder can run several checks per result. A blank means no result counter was reported.",
           "id": 43,
           "links": [],
-          "subtitle": "Checks per decoder in the selected range.",
-          "title": "Decoder checks",
+          "subtitle": "Checks and results per decoder in the selected range.",
+          "title": "Decoder checks and results",
           "vizConfig": {
             "group": "table",
             "kind": "VizConfig",
