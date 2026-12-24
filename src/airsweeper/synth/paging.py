@@ -256,3 +256,13 @@ def partial_flex(rng: np.random.Generator, *, scattered: bool) -> IQ:
     damaged = symbols[:, 1::2] if scattered else symbols[:, 4:]
     damaged[:2] *= -1
     return fm(wave[: end + 4 * 30], RATE)
+
+
+def weak_batch(rng: np.random.Generator, exact: int, sync_errors: int = 0) -> IQ:
+    """A clipped 512 bit/s batch with too many double errors for the normal reader."""
+    words = np.stack([_bch(rng.integers(0, 2, 21, np.uint8)) for _ in range(16)])
+    words[exact:, :2] ^= 1
+    sync = bits_of(POCSAG_SYNC, 32)
+    sync[:sync_errors] ^= 1
+    bits = np.concatenate([sync, words.ravel()])
+    return fm(_hold(3800.0 * (1 - 2.0 * np.pad(bits, 5)), 512), RATE)

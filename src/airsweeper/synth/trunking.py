@@ -210,3 +210,18 @@ GENERATORS = (
     Generator("edacs", RATE, 11000, (450_000_000, 470_000_000), make_edacs, 1.0),
     Generator("smartnet", 36_000, 7000, (851_000_000, 869_000_000), make_smartnet, 1.0),
 )
+
+
+def mpt_traffic(rng: np.random.Generator, damaged: bool) -> IQ:
+    """Traffic-channel sync followed by a checked word, with uneven gaps."""
+    parts = []
+    for length in (45, 59, 12, 25, 37):
+        parts.extend(
+            [
+                rng.integers(0, 2, length),
+                bits_of(0x3B28, 16),
+                bits_of(mpt_address(rng) ^ int(damaged), 64),
+            ]
+        )
+    tones = np.repeat(np.where(np.concatenate(parts), 1200.0, 1800.0), 40)
+    return fm(1500.0 * np.sin(2 * np.pi * np.cumsum(tones) / RATE), RATE)

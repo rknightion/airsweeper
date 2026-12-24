@@ -5,7 +5,7 @@ interleaver and Gray mapping are those worked out in "From Demodulation to Decod
 Understanding and Implementation" (Xu et al., 2022) and its MIT-licensed program LoRaPHY. The Meshtastic sync word,
 preamble length and presets are those of the Meshtastic firmware (RadioLibInterface.h, RadioInterface.h, MeshRadio.h),
 the settings of MeshCore those of its firmware (platformio.ini, CustomSX1262.h). LoRaWAN is as in RP002-1.0.3 of the
-LoRa Alliance. How factors 5 and 6 code their data is not in these papers; here they are coded as the others are.
+LoRa Alliance. The short factors use full-rate header symbols and two extra up-chirps.
 """
 
 from __future__ import annotations
@@ -81,14 +81,15 @@ def symbols(payload: Sequence[int], factor: int, bandwidth_hz: int, code_rate: i
     data += _checksum(payload)
     nibbles = _header(len(payload), code_rate)
     nibbles += [n for byte in data for n in (byte & 15, byte >> 4)]
+    header_rows = factor - 2 if factor >= 7 else factor
     rows = factor - 2 * slow
-    while len(nibbles) < factor - 2 or (len(nibbles) - (factor - 2)) % rows:
+    while len(nibbles) < header_rows or (len(nibbles) - header_rows) % rows:
         nibbles.append(15)
     out = [
-        (4 * _ungray(s) + 1) % size
-        for s in _interleave([_hamming(n, 4) for n in nibbles[: factor - 2]])
+        ((4 if factor >= 7 else 1) * _ungray(s) + 1) % size
+        for s in _interleave([_hamming(n, 4) for n in nibbles[:header_rows]])
     ]
-    for start in range(factor - 2, len(nibbles), rows):
+    for start in range(header_rows, len(nibbles), rows):
         block = _interleave([_hamming(n, code_rate) for n in nibbles[start : start + rows]])
         out += [(4 * _ungray(s) + 1) % size if slow else (_ungray(s) + 1) % size for s in block]
     return out
@@ -113,6 +114,8 @@ def packet(
     parts = [up(0)] * preamble
     parts += [up((sync >> 4) * 8), up((sync & 15) * 8)]
     parts += [down, down, down[: down.size // 4]]
+    if factor < 7:
+        parts += [up(0), up(0)]
     parts += [up(s) for s in symbols(payload, factor, bandwidth_hz, code_rate)]
     turns = np.cumsum(np.concatenate(parts)) / OVERSAMPLE
     return np.exp(2j * np.pi * (turns % 1.0)).astype(np.complex64)

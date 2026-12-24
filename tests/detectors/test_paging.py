@@ -208,3 +208,53 @@ def test_noise_around_a_short_burst_does_not_move_its_carrier(pager: str, offset
     alone, noisy = read(burst, 0, seconds), read(padded, 8, total)
     assert noisy.facts.get("checked_words") == alone.facts.get("checked_words")
     assert noisy.facts["deviation"] == pytest.approx(alone.facts["deviation"], abs=100)
+
+
+@pytest.mark.parametrize(
+    ("exact", "errors", "ok"),
+    [(4, 0, True), (3, 0, False), (4, 1, False), (5, 1, True), (5, 2, False)],
+)
+def test_weak_batch(exact: int, errors: int, ok: bool) -> None:
+    from airsweeper.synth.paging import weak_batch
+
+    rng = np.random.default_rng(11)
+    iq = weak_batch(rng, exact, errors)
+    iq *= np.exp(2j * np.pi * 350 * np.arange(iq.size) / 48000)
+    iq += 0.37 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.05)
+    hits = list(module.Pocsag().examine(channel, Context(0, 48000, 2)))
+    assert [hit.facts["checked_words"] for hit in hits] == ([exact] if ok else [])
+    assert all(hit.certainty == Certainty.DECODED and not hit.content for hit in hits)
+
+
+@pytest.mark.parametrize("offset", [-10000, 10000, None])
+def test_weak_batch_rejects_neighbours_and_noise(offset: int | None) -> None:
+    from airsweeper.synth.paging import weak_batch
+
+    rng = np.random.default_rng(9)
+    iq = weak_batch(rng, 6)
+    if offset is None:
+        iq[:] = 0
+    else:
+        iq *= np.exp(2j * np.pi * offset * np.arange(iq.size) / 48000)
+    iq += 0.1 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.01)
+    assert module.Pocsag()._tone_batch(channel) is None
+
+
+def test_tone_reader_recovers_a_word_between_coarse_phases() -> None:
+    from airsweeper.synth.paging import weak_batch
+
+    rng = np.random.default_rng(0)
+    iq = weak_batch(rng, 16)
+    iq *= np.exp(2j * np.pi * 350 * np.arange(iq.size) / 48000)
+    iq += 1.72 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -6500, 6500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.01)
+    hit = module.Pocsag()._tone_batch(channel)
+    assert hit and int(hit.facts["checked_words"]) >= 13

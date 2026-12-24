@@ -18,7 +18,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft
+from scipy import fft, signal
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
@@ -29,7 +29,7 @@ FACTORS = range(5, 13)
 CHIRPS = 6
 SHARE = 0.3  # of the power of a window that must land on one line once the chirp is taken out
 BURSTS = 6
-LOOK_SYMBOLS = 40  # longer than any usual preamble with its sync symbols
+LOOK_SYMBOLS = 60  # longer than any usual preamble with its sync symbols
 MESHTASTIC_SYNC = 0x2B
 MESHTASTIC_PRESETS = {
     (500_000, 7),
@@ -57,6 +57,7 @@ class _Preamble:
     factor: int
     share: float
     sync: int | None
+    header: tuple[int, int, bool] | None
 
 
 def _lines(
@@ -84,6 +85,38 @@ def _longest_run(good: NDArray[np.bool_]) -> tuple[int, int]:
     return int(start), int(stop)
 
 
+def _header(lines: NDArray[np.int64], factor: int) -> tuple[int, int, bool] | None:
+    """Undo Gray mapping and the diagonal interleave for just five header nibbles."""
+    rows = factor - 2 if factor >= 7 else factor
+    values = lines // 4 if factor >= 7 else (lines - 1) % (1 << factor)
+    gray = values ^ (values >> 1)
+    fields = []
+    repaired = 0
+    for i in range(5):
+        word = sum(((int(v) >> ((i - j) % rows)) & 1) << j for j, v in enumerate(gray))
+        # A single wrong chirp can flip the same bit in several 4/8
+        # words. Allow one such column and still check the five parity bits.
+        syndrome = sum(
+            ((word & mask).bit_count() & 1) << k for k, mask in enumerate((0x17, 0x2E, 0x4B, 0x8D))
+        )
+        if syndrome:
+            columns = (13, 7, 11, 14, 1, 2, 4, 8)
+            if repaired not in (0, syndrome) or syndrome not in columns:
+                return None
+            word ^= 1 << columns.index(syndrome)
+            repaired = syndrome
+        fields.append(word & 15)
+    high, low, flags, reserved, check = fields
+    length = high * 16 + low
+    data = length * 16 + flags
+    parity = 0
+    for mask in (0xF00, 0x8E1, 0x49A, 0x257, 0x12F):
+        parity = 2 * parity + ((data & mask).bit_count() & 1)
+    if not 1 <= flags >> 1 <= 4 or reserved * 16 + check != parity:
+        return None
+    return length, flags >> 1, bool(flags & 1)
+
+
 def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _Preamble | None:
     """Look for a whole preamble in samples taken at one a chip."""
     size = 1 << factor
@@ -92,7 +125,9 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     line, share = _lines(chips, np.conj(up))
     if line.size < CHIRPS + 2:
         return None
-    same = (share[1:] > SHARE) & (share[:-1] > SHARE)
+    # A weak preamble must also have a checked header.
+    minimum = max(0.006, 6 / size)
+    same = (share[1:] > minimum) & (share[:-1] > minimum)
     same &= np.abs(_apart(line[1:], line[:-1], 2 * size)) <= 2
     first, last = _longest_run(same)
     if last - first < CHIRPS - 1:
@@ -105,8 +140,8 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     start = first * size + (shift // 2) % size
     aligned = chips[start : start + (last - first + 9) * size]
     ups, up_share = _lines(aligned, np.conj(up))
-    _, down_share = _lines(aligned, up)
-    falling = (down_share > SHARE) & (down_share > 2 * up_share)
+    downs, down_share = _lines(aligned, up)
+    falling = (down_share > minimum) & (down_share > 2 * up_share)
     pair = np.flatnonzero(falling[1:] & falling[:-1])
     pair = pair[pair >= CHIRPS]
     if not pair.size:
@@ -119,7 +154,52 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
     # the shifts of a short chirp go round the circle, so that several words look the same
     if factor >= 7 and np.all(np.abs(halves - nearest) <= 0.15) and np.all(nearest < 16):
         word = int(nearest[0]) << 4 | int(nearest[1])
-    return _Preamble(bandwidth_hz, factor, strength, word)
+    # The two chirp directions have opposite timing errors and the same
+    # frequency error. Their half-bin difference is four times the chip slip.
+    slip = round(int(_apart(rest, int(downs[turn]), 2 * size)) / 4)
+    begin = start + (turn + 2) * size + size // 4 - slip
+    extra = 2 if factor < 7 else 0
+    end = begin + (8 + extra) * size
+    header = None
+    if end <= chips.size:
+        # Phase advance across repeated up-chirps gives the fraction of a
+        # bin that remains after aligning the two directions.
+        pre = aligned[(turn - 5) * size : (turn - 2) * size]
+        frac = float(np.angle(np.vdot(pre[:-size], pre[size:])) / (2 * np.pi))
+        bins = np.arange(size)
+        ref = np.exp(-1j * np.pi * (bins * bins / size - bins + 2 * frac * bins / size)).astype(
+            np.complex64
+        )
+        # At half-chip rounding boundaries either adjacent sample can be
+        # the better clock. Require an entire valid header at one setting.
+        for delta in (0, -1, 1, 0.5):
+            if delta == 0.5 and factor >= 7:
+                break
+            shift = int(delta)
+            if end + shift > chips.size:
+                continue
+            pilot = start + (turn - 4) * size - slip + shift
+            reference = chips[pilot : pilot + size]
+            data = chips[begin + shift : end + shift].reshape(-1, size)
+            if delta == 0.5:
+                # Short factors use every bin so half a chip can matter.
+                data = signal.resample(data.ravel(), 2 * data.size)[1::2].reshape(-1, size)
+                reference = signal.resample(reference, 2 * size)[1::2]
+            carrier = int(np.argmax(np.abs(fft.fft(reference * ref))))
+            spectrum = np.abs(fft.fft(data * ref, axis=1)) ** 2
+            offsets = (np.argmax(spectrum, axis=1) - carrier) % size
+            if np.all(spectrum.max(axis=1) > minimum * spectrum.sum(axis=1)) and np.all(
+                np.abs(_apart(offsets[:extra], 0, size)) <= 1
+            ):
+                header = _header(offsets[extra:], factor)
+                if header is not None:
+                    break
+    if header is None:
+        run = share[first : last + 1] > SHARE
+        strong_start, strong_end = _longest_run(run[:-1] & run[1:])
+        if strong_end - strong_start < CHIRPS - 1 or np.min(down_share[turn : turn + 2]) < SHARE:
+            return None
+    return _Preamble(bandwidth_hz, factor, strength, word, header)
 
 
 def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | None:
@@ -135,13 +215,16 @@ def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | 
 
 class LoRa:
     name = "lora"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("lora", "meshtastic", "meshcore", "lorawan")
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
         "bandwidth": Fact("Hz", 62_500, 500_000),
         "factor": Fact("", 5, 12),
+        "payload_bytes": Fact("bytes", 0, 255),
+        "coding_rate": Fact(words=frozenset({"4/5", "4/6", "4/7", "4/8"})),
+        "payload_crc_present": Fact(flag=True),
         "sync": Fact(words=frozenset(f"0x{word:02X}" for word in range(256))),
     }
 
@@ -165,9 +248,17 @@ class LoRa:
             "factor": best.factor,
             "carries": "data",
         }
+        for hit in sorted(alike, key=lambda h: h.share, reverse=True):
+            if hit.header is not None:
+                length, code, crc = hit.header
+                facts.update(
+                    payload_bytes=length, coding_rate=f"4/{code + 4}", payload_crc_present=crc
+                )
+                break
         if words:
             facts["sync"] = f"0x{max(words, key=words.count):02X}"
-        margin = best.share / (1 - min(best.share, 0.99)) / (SHARE / (1 - SHARE))
+        threshold = SHARE if best.header is None else max(0.006, 6 / (1 << best.factor))
+        margin = best.share / (1 - min(best.share, 0.99)) / (threshold / (1 - threshold))
         yield Evidence(
             "meshtastic" if mesh else "lora",
             Certainty.MEASURED,
@@ -186,17 +277,16 @@ class LoRa:
         for bandwidth in BANDWIDTHS:
             if not 0.7 * width <= bandwidth <= min(2.3 * width, subject.rate_hz):
                 continue
-            iq, step = subject.iq, subject.rate_hz // bandwidth
-            if subject.rate_hz % bandwidth:
-                step = max(2, step)
-                iq = subject.resampled(bandwidth * step)
+            # Filter before taking one sample a chip. Otherwise noise
+            # from outside the chirp folds onto the weaker header lines.
+            iq = subject.resampled(bandwidth)
             scale = iq.size / max(1, subject.iq.size)
             for start in starts:
                 for factor in FACTORS:
                     size = 1 << factor
-                    begin = max(0, round(start * scale) - 2 * size * step)
+                    begin = max(0, round(start * scale) - 2 * size)
                     # one sample a chip folds the chirp onto itself, which is what makes it a single line
-                    chips = iq[begin : begin + LOOK_SYMBOLS * size * step : step]
+                    chips = iq[begin : begin + LOOK_SYMBOLS * size]
                     for part in (
                         chips,
                         np.conj(chips),

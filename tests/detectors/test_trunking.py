@@ -55,3 +55,25 @@ def test_mpt1327_system_word(system: int) -> None:
     word = mpt_system_word(system)
     assert word & 0xFFFFFFFF == 0xAAAAC4D7
     assert word >> 48 == system
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_mpt_traffic(damaged: bool) -> None:
+    import numpy as np
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.trunking import Trunking
+    from airsweeper.model import Candidate, Span
+    from airsweeper.synth.trunking import mpt_traffic
+
+    rng = np.random.default_rng(44)
+    iq = mpt_traffic(rng, damaged)
+    iq *= np.exp(2j * np.pi * 550 * np.arange(iq.size) / 48000)
+    iq += 0.06 * (rng.normal(size=iq.size) + 1j * rng.normal(size=iq.size))
+    spans = (Span(0, iq.size / 48000),)
+    candidate = Candidate(0, -4500, 4500, 0, 20, -30, 1, spans)
+    channel = Channel(candidate, 48000, iq, spans, 0.01)
+    hits = list(Trunking().examine(channel, Context(0, 48000, 1)))
+    assert [hit.type for hit in hits] == ([] if damaged else ["mpt1327"])
+    assert all(hit.certainty == Certainty.DECODED for hit in hits)
