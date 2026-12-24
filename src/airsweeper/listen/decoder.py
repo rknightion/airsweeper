@@ -43,7 +43,7 @@ class Call:
     talkgroup: str = ""
     source: str = ""
     code: str = ""
-    encrypted: bool = False
+    encrypted: bool | None = None
     headers: int | None = None
     basis: str = "onset"
 
@@ -190,9 +190,7 @@ def _length(path: Path) -> float:
         return wav.getnframes() / wav.getframerate()
 
 
-CIPHER = re.compile(
-    r"\b(?:ENC|Encrypted|Scrambler|Scrambled|Privacy|AES(?:128|256)?|DES|ARC4|RC4)\b", re.IGNORECASE
-)
+ENCRYPTED_EVENT = re.compile(r"(?:^|;)\s*ENC;")
 PAIR = re.compile(r"TGT[:=] *([^; ]+).*?SRC[:=] *([^; ]+)")
 CODE = re.compile(r"\b(CC|CAN|NAC|RAN): *([0-9A-F]+)")
 SLOT = re.compile(r"\b(SLOT|VCH) ([012])(?: -)? TG[T]?[:=] *(\d+);? SRC[:=]? *(\d+)")
@@ -235,18 +233,16 @@ class Dsd:
                 number = int(slot[2]) + (slot[1] == "VCH")
                 if number not in slots[pair]:
                     slots[pair].append(number)
-                if CIPHER.search(line):
-                    encrypted.add(pair)
         for line in events.splitlines():
             if match := PAIR.search(line):
                 pair = (_id(match[1]), _id(match[2]))
-                if CIPHER.search(line):
+                if ENCRYPTED_EVENT.search(line):
                     encrypted.add(pair)
                 if code := CODE.search(line):
                     codes[pair] = code[1] + " " + code[2]
-        # Some modes give no identifiers until late entry. If a privacy indication
-        # cannot be attributed to a particular call, withhold the whole stretch.
-        private = tx.encrypted or bool(CIPHER.search(log) or CIPHER.search(events))
+        # Free-form diagnostics can mention a damaged frame or a different
+        # slot. Only a per-call decoder event can identify the affected WAV.
+        indication = None if tx.mode == "dmr" else tx.encrypted
         calls = []
         used = set()
         elapsed: dict[int | None, float] = defaultdict(float)
@@ -260,7 +256,7 @@ class Dsd:
             slot = slots[pair][0] if slots[pair] else None
             if len(slots[pair]) > 1:
                 slots[pair].pop(0)
-            blocked = pair in encrypted or (private and (not encrypted or pair not in codes))
+            blocked = pair in encrypted
             sample = tx.onset + round(elapsed[slot] * RATE)
             elapsed[slot] += seconds
             calls.append(
@@ -271,7 +267,7 @@ class Dsd:
                     slot,
                     *pair,
                     codes.get(pair, ""),
-                    blocked,
+                    True if blocked else indication,
                     headers.get(pair),
                     "elapsed" if sample != tx.onset else "onset",
                 )
@@ -289,7 +285,5 @@ class Dsd:
                     True,
                 )
             )
-        if private and not calls:
-            calls.append(Call(None, tx.onset, (tx.stop - tx.onset) / RATE, encrypted=True))
-        fixes = [] if private else list(dict.fromkeys(checked(tx.mode, log)))
+        fixes = [] if encrypted or tx.encrypted else list(dict.fromkeys(checked(tx.mode, log)))
         return calls, fixes

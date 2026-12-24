@@ -26,7 +26,7 @@ class Transmission:
     stop: int
     onset: int
     mode: str
-    encrypted: bool = False
+    encrypted: bool | None = None
 
 
 def receive(iq: IQ, *, mixed: bool = False) -> radio.Bank:
@@ -42,7 +42,7 @@ class Grid:
     last: int
     checked: bool
     strength: float
-    encrypted: bool = False
+    encrypted: bool | None = None
 
 
 def _grids(
@@ -51,7 +51,7 @@ def _grids(
     wave: radio.Waveform,
     at: int,
     checked: bool = False,
-    encrypted: bool = False,
+    encrypted: bool | None = None,
 ) -> Iterator[Grid]:
     # Two calls can share a frame phase on either side of a different
     # transmission. Keep breaks longer than even a D-STAR sync period until
@@ -102,7 +102,7 @@ def recognise(iq: IQ, mode: str = "auto", at: int = 0) -> list[Grid]:
                     match.wave,
                     at,
                     evidence.certainty == Certainty.DECODED,
-                    bool(evidence.facts.get("encrypted")),
+                    bool(evidence.facts["encrypted"]) if "encrypted" in evidence.facts else None,
                 )
             )
     if mode in ("auto", "x2-tdma"):
@@ -151,7 +151,7 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
                 max(old.last, grid.last),
                 old.checked or grid.checked,
                 max(old.strength, grid.strength),
-                old.encrypted or grid.encrypted,
+                old.encrypted if grid.encrypted is None else bool(old.encrypted or grid.encrypted),
             )
     return runs
 

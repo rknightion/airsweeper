@@ -1235,6 +1235,34 @@ def _can_take_link(call, link):
     )
 
 
+def encrypted_calls(rows, tx, privacy, decoded):
+    """Keep checked encrypted calls missing from the vocoder output."""
+    from airsweeper.listen.decoder import Call
+
+    calls = {}
+    slots = {slot for delay, slot in privacy if tx.first <= delay * RATE < tx.stop}
+    seconds = (tx.stop - tx.onset) / RATE
+    for delay, check, link in rows:
+        if not check or not tx.first <= delay * RATE < tx.stop or not link.get("protected"):
+            continue
+        slot = link["slot"]
+        if link["type"] == "privacy header":
+            slots.add(slot)
+        elif link["type"] in ("voice link header", "voice link terminator"):
+            if any(_can_take_link(call, link) for call in decoded):
+                continue
+            dst, src = str(link["destination"]), str(link["source"])
+            calls[slot, dst, src] = Call(None, tx.onset, seconds, slot, dst, src, encrypted=True)
+    # A repeated link with damaged CACH does not name an extra slot.
+    for slot, dst, src in list(calls):
+        if slot:
+            calls.pop((None, dst, src), None)
+    slots.difference_update(call.slot for call in decoded)
+    for slot in slots.difference(call.slot for call in calls.values()):
+        calls[slot, "", ""] = Call(None, tx.onset, seconds, slot, encrypted=True)
+    return list(calls.values())
+
+
 def voice_call(call, rows, tx, privacy=(), decoded=()):
     """Match a checked link within this transmission, without guessing between slots."""
     from dataclasses import replace
@@ -1244,24 +1272,24 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
     def relevant(t, slot):
         return tx.first <= t * RATE < tx.stop and (not call.slot or not slot or slot == call.slot)
 
-    protected = call.encrypted or tx.encrypted or any(relevant(t, slot) for t, slot in privacy)
+    # A detector grid can cover both slots and several calls. Only the
+    # checked frames and decoder indications for this call decide encryption.
+    protected = call.encrypted or any(relevant(t, slot) for t, slot in privacy)
     identified = call.source not in ("", "0") and call.talkgroup not in ("", "0")
     conflict = False
     shared = False
-    for delay, _, link in rows:
-        if not relevant(delay, link["slot"]):
+    for delay, check, link in rows:
+        if not check or not relevant(delay, link["slot"]):
             continue
         if link["type"] == "privacy header":
             protected = True
             continue
         if link["type"] not in ("voice link header", "voice link terminator"):
             continue
-        # DSD timestamps are estimated from accumulated WAV lengths. Never use
-        # a clear link to overrule a later privacy flag on the same possible slot.
-        protected |= link["protected"]
         if not _fits_link(call, link):
             conflict |= not identified
             continue
+        protected |= link["protected"]
         # A single link in the stretch can fit several WAVs. DSD estimates
         # their starts, so nearest start cannot disambiguate them.
         if not _can_take_link(call, link):
@@ -1277,28 +1305,19 @@ def voice_call(call, rows, tx, privacy=(), decoded=()):
             link["group"],
         )
         matches[key] = link
-    held = replace(call, encrypted=protected, wav=None)
-    state = "encrypted" if protected else "unknown"
+    if protected:
+        call = replace(call, encrypted=True, wav=None)
     colour = call.code.removeprefix("CC ")
-    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None, "privacy": state}
-    if not protected:
-        extra["privacy_reason"] = (
-            "ambiguous link" if matches or shared else "no matching checked link"
-        )
+    extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
     if len(matches) != 1 or conflict or (shared and not identified):
-        return held, extra
+        return call, extra
     link = next(iter(matches.values()))
     if extra["colour"] is not None and link["colour"] != extra["colour"]:
-        return held, extra
-    # Headers, embedded LC and terminators all carry the service options.
-    if not protected:
-        state = "clear"
-        del extra["privacy_reason"]
-    else:
-        call = held
-    extra.update(privacy=state, **{k: link[k] for k in ("colour", "group", "parties")})
+        return call, extra
+    extra.update({k: link[k] for k in ("colour", "group", "parties")})
     return replace(
         call,
+        encrypted=protected,
         source=str(link["source"]),
         talkgroup=str(link["destination"]),
         slot=call.slot or link["slot"],

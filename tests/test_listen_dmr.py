@@ -276,6 +276,10 @@ def test_repeated_link_without_slot_does_not_hide_checked_group():
     tx = Transmission(0, len(iq), 0, "dmr")
     call = Call(None, 0, 4, 1, str(fourfsk.TALKGROUP), str(fourfsk.SOURCE), "CC 05")
     assert listen_dmr.voice_call(call, rows, tx)[1]["group"] is True
+    protected = [(t, check, dict(link, protected=True)) for t, check, link in rows]
+    [signalling] = listen_dmr.encrypted_calls(protected, tx, [], [])
+    assert signalling.slot == 1 and signalling.source == call.source
+    assert not listen_dmr.encrypted_calls(protected, tx, [], [call])
 
 
 def test_short_control_identifies_sites_only_after_all_checks():
@@ -425,7 +429,7 @@ def test_short_link_stored_once(tmp_path):
         assert json.loads(fields)["decoded"]["network"] == 303
 
 
-def test_voice_requires_positive_privacy_evidence(tmp_path):
+def test_only_checked_encryption_blocks_voice(tmp_path):
     from dataclasses import replace
 
     from airsweeper.listen.decoder import Call
@@ -441,20 +445,25 @@ def test_voice_requires_positive_privacy_evidence(tmp_path):
         [(t, check, dict(link, slot=None))],
         [*rows, (t, check, dict(link, source=3))],
     ):
-        held, fields = listen_dmr.voice_call(call, evidence, tx)
-        assert fields["privacy"] == "unknown" and held.wav is None and not held.encrypted
+        saved, _ = listen_dmr.voice_call(call, evidence, tx)
+        assert saved.encrypted is None and saved.wav == call.wav
     end = (t, check, dict(link, type="voice link terminator"))
-    clear, fields = listen_dmr.voice_call(call, [end], tx)
-    assert fields["privacy"] == "clear" and clear.wav == call.wav
+    clear, _ = listen_dmr.voice_call(call, [end], tx)
+    assert clear.encrypted is False and clear.wav == call.wav
     for later in (dict(link, protected=True), dict(link, type="privacy header")):
-        held, fields = listen_dmr.voice_call(call, [*rows, (t + 0.3, check, later)], tx)
-        assert fields["privacy"] == "encrypted" and held.wav is None and held.encrypted
-    for original, stretch in (
-        (replace(call, encrypted=True), tx),
-        (call, replace(tx, encrypted=True)),
-    ):
-        held, fields = listen_dmr.voice_call(original, rows, stretch)
-        assert fields["privacy"] == "encrypted" and held.wav is None
+        held, _ = listen_dmr.voice_call(call, [*rows, (t + 0.3, check, later)], tx)
+        assert held.encrypted is True and held.wav is None
+    held, _ = listen_dmr.voice_call(replace(call, encrypted=True), rows, tx)
+    assert held.encrypted is True and held.wav is None
+    # A grid can span two slots. Neither a detector hint nor an unchecked
+    # frame may overturn a checked clear link for this call.
+    unchecked = (t + 0.3, "", dict(link, protected=True))
+    saved, _ = listen_dmr.voice_call(call, [*rows, unchecked], replace(tx, encrypted=True))
+    assert saved.encrypted is False and saved.wav == call.wav
+    named = replace(call, source=str(link["source"]), talkgroup=str(link["destination"]))
+    other = (t + 0.3, check, dict(link, source=3, protected=True))
+    saved, _ = listen_dmr.voice_call(named, [*rows, other], tx)
+    assert saved.encrypted is False and saved.wav == call.wav
 
 
 def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
@@ -476,8 +485,8 @@ def test_late_emb_privacy_veto_after_damaged_fragment(tmp_path):
     assert len(privacy) == 1
     tx = Transmission(0, len(iq), 0, "dmr")
     call = Call(tmp_path / "audio.wav", 0, 0.36, slot=1)
-    held, fields = listen_dmr.voice_call(call, rows, tx, privacy)
-    assert fields["privacy"] == "encrypted" and held.wav is None
+    held, _ = listen_dmr.voice_call(call, rows, tx, privacy)
+    assert held.encrypted is True and held.wav is None
 
 
 def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
@@ -491,8 +500,8 @@ def test_slotless_anonymous_wav_cannot_take_another_calls_link(tmp_path):
     named = Call(tmp_path / "one.wav", 0, 0.5, 1, str(link["destination"]), str(link["source"]))
     anonymous = Call(tmp_path / "two.wav", 24000, 0.5)
     calls = [named, anonymous]
-    clear, fields = listen_dmr.voice_call(named, rows, tx, decoded=calls)
-    assert fields["privacy"] == "clear" and clear.wav == named.wav
-    held, fields = listen_dmr.voice_call(anonymous, rows, tx, decoded=calls)
-    assert fields["privacy"] == "unknown" and held.wav is None
-    assert not held.source and not held.talkgroup
+    clear, _ = listen_dmr.voice_call(named, rows, tx, decoded=calls)
+    assert clear.encrypted is False and clear.wav == named.wav
+    saved, _ = listen_dmr.voice_call(anonymous, rows, tx, decoded=calls)
+    assert saved.encrypted is None and saved.wav == anonymous.wav
+    assert not saved.source and not saved.talkgroup

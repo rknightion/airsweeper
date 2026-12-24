@@ -49,7 +49,7 @@ def test_sync_before_external_reader(mode):
     noise = mix([], HZ, RATE, 2, rng, noise_rms=0.27)
     shifted = iq * np.exp(2j * np.pi * 160 * np.arange(iq.size) / RATE)
     assert [(g.mode, g.encrypted) for g in recognise((shifted + noise).astype(np.complex64))] == [
-        (mode, False)
+        (mode, False if mode in ("dmr", "p25-1", "m17") else None)
     ]
     assert not recognise(noise, mode)
     assert not recognise(iq[:100])

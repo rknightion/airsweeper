@@ -1,5 +1,5 @@
 ---
-description: Export analogue and clear digital voice calls and checked positions from recordings you may use.
+description: Export analogue and digital voice calls and checked positions from recordings you may use.
 kind: guide
 reader: operator
 ---
@@ -73,24 +73,18 @@ three-digit octal code. No station identity can be inferred from that code.
 ## Read DMR voice and data together
 
 Use `airsweeper listen 440 --mode dmr --database calls/listen.db --save-data`
-to save clear MP3s and checked messages from the same channel. The call row
+to save MP3s and checked messages from the same channel. The call row
 includes the slot, source, destination, colour code and group flag where
 available. A checked link can fill gaps in the voice reader’s identifiers
 when the slot or both identifiers match and the transmission has one matching
 call. Conflicting matches leave the missing fields unknown. Omit `--save-data`
 to keep only the call records and audio.
 
-Both `dmr` and `auto` check privacy before encoding. A checked voice header,
-embedded link or terminator for the call can establish that it is clear.
-A privacy indication overrides a clear link, even if it arrives later.
-The reader keeps metadata only for `encrypted-skip` and `privacy-unknown`.
-Use `privacy` to distinguish clear, encrypted and unknown calls. The
-`encrypted` flag alone cannot distinguish clear from unknown.
-
-If a cut starts or ends inside a call, supply the surrounding recording
-to the reader as one continuous channel. A window without a matching
-checked link includes `privacy_reason` and an estimated `sample_offset`
-in the original recording. Use them to locate the call for another pass.
+Both `dmr` and `auto` save audio when a recording starts mid-call and no
+link control passes its check. A checked encryption indication for the call
+takes precedence over a clear link, in either order. It can come from the
+service options in a voice header, embedded link or terminator, a privacy
+header, or the decoder’s per-call encryption indication.
 
 ## Read DMR data without exporting voice
 
@@ -249,7 +243,8 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 
 ## What it saves
 
-- Each clear call gets a file named with UTC time, frequency in Hz, format, slot, destination, source and a sequence number. A missing slot is shown as `s0`.
+- The `encrypted` field in JSON is `true` for encrypted calls, `false` for calls explicitly signalled as clear and `null` when encryption was not stated. CSV leaves the last case blank. Encrypted calls keep their metadata with status `encrypted-skip` and no audio file.
+- Other calls get audio, including calls with no encryption information. Their MP3s are eligible for transcription and search as usual. Each file is named with UTC time, frequency in Hz, format, slot, destination, source and a sequence number. A missing slot is shown as `s0`.
 - `calls.csv` and `calls.jsonl` list calls, including those skipped for encryption. The level is received power in dB relative to full scale. The code field can hold a colour code, RAN, NAC or CAN. Unknown fields are left empty. Decoders may report zero for an unknown address.
 - `positions.jsonl` and `positions.geojson` contain only reports that pass a frame or message check. The reader understands uncompressed APRS, D-PRS, M17 GNSS, YSF GPS, DMR location link control and a subset of LRRP. It ignores unsupported fields and unchecked location logs.
 
@@ -304,7 +299,7 @@ from airsweeper.listen import decode_channel
 batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
 ```
 
-This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Only clear calls have audio files. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
+This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Calls have audio files unless encrypted or decoding failed. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
 
 For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at its input rate. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
 

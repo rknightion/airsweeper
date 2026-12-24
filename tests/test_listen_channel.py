@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import numpy as np
@@ -147,8 +148,6 @@ def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
 
 @pytest.mark.parametrize("save_data", [False, True])
 def test_dmr_audio_and_checked_data_share_one_cut(programs, save_data):
-    import json
-
     from airsweeper import cli
     from airsweeper.synth.dmr_data import signalling_call
     from airsweeper.synth.scene import write_scene
@@ -226,25 +225,55 @@ def test_dmr_link_does_not_name_the_next_call_on_the_same_slot(tmp_path, cut, mo
 
 @pytest.mark.parametrize("mode", ["auto", "dmr"])
 @pytest.mark.parametrize("database", [True, False])
-def test_dmr_window_without_link_keeps_metadata_only(programs, cut, mode, database):
+def test_dmr_window_without_link_keeps_audio(programs, cut, mode, database):
     from airsweeper.synth.dmr_data import signalling_call
 
+    # A diagnostic about a failed check is not an encryption indication.
+    decoder = programs / "dsd-fme"
+    decoder.write_text(decoder.read_text().replace("Group Call", "Group Call CRC ERR Encrypted"))
     # Remove the only LC header. Voice sync and alias fragments survive the cut.
     iq = signalling_call(np.random.default_rng(5), private=True)[int(0.12 * RATE) :]
     work = programs / "window"
     work.mkdir(mode=0o700)
-    _tool(programs, "ffmpeg", "raise AssertionError('unknown audio reached the encoder')")
     batch = decode_channel(cut, HZ, iq, mode, work=work, database=database)
-    assert not batch.retry and not list(work.iterdir())
-    assert {c["status"] for c in batch.calls} == {"privacy-unknown", "encrypted-skip"}
-    row = next(c for c in batch.calls if not c["encrypted"])
-    assert row["privacy"] == "unknown" and not row["file"] and row["slot"] == 1
-    assert row["privacy_reason"] == "no matching checked link" and row["sample_offset"] >= cut.first
+    assert not batch.retry
+    assert {c["status"] for c in batch.calls} == {"audio", "encrypted-skip"}
+    row = next(c for c in batch.calls if c["status"] == "audio")
+    assert row["encrypted"] is None and row["slot"] == 1
+    assert "privacy" not in row and "privacy_reason" not in row
+    assert list(work.iterdir()) == [work / row["file"]]
+    assert row["file"].endswith(".mp3")
+    skipped = next(c for c in batch.calls if c["encrypted"])
+    assert not skipped["file"] and skipped["sample_offset"] >= cut.first
     if database:
         with listen_store.run(programs / "listen.db", {}) as store:
             listen_store.save_batch(store, work, {"path": str(cut.data)}, "one", vars(batch))
-            assert tuple(
+            [(fields, mp3)] = store[0].execute(
+                "select fields, mp3 from calls where encrypted=0 and mp3 is not null"
+            )
+            assert json.loads(fields)["encrypted"] is None and mp3 == str(work / row["file"])
+            assert (
                 store[0]
-                .execute("select count(*),count(mp3) from calls where status='privacy-unknown'")
-                .fetchone()
-            ) == (1, 0)
+                .execute("select count(*) from calls where encrypted=1 and mp3 is null")
+                .fetchone()[0]
+                == 1
+            )
+
+
+@pytest.mark.parametrize("anonymous", [True, False])
+def test_encrypted_link_without_decoder_audio_keeps_call_metadata(
+    tmp_path, cut, monkeypatch, anonymous
+):
+    from airsweeper import listen
+    from airsweeper.synth.dmr_data import signalling_call
+
+    iq = signalling_call(np.random.default_rng(5), private=True)
+    calls = [listen.Call(None, 0, 0.5, encrypted=True)] if anonymous else []
+    monkeypatch.setattr(listen, "decode", lambda *_: (calls, []))
+    batch = decode_channel(cut, HZ, iq, "dmr", work=tmp_path)
+    [row] = [c for c in batch.calls if c["source"]]
+    assert len(batch.calls) == 1 + int(anonymous)
+    assert row["encrypted"] is True and row["status"] == "encrypted-skip" and not row["file"]
+    assert row["source"] == str(fourfsk.SOURCE) and row["destination"] == str(fourfsk.TALKGROUP)
+    assert row["group"] is True and row["slot"] == 1 and row["colour"] == fourfsk.COLOUR
+    assert row["seconds"] > 0 and row["sample_offset"] >= cut.first

@@ -52,8 +52,6 @@ FIELDS = (
     "recording",
     "headers",
     "encrypted",
-    "privacy",
-    "privacy_reason",
     "frequency_hz",
     "dbfs",
     "code",
@@ -584,22 +582,22 @@ def decode_channel(
                     position(fix, tx.onset)
                 if data_only:
                     continue
+                if tx.mode == "dmr":
+                    decoded = [
+                        *decoded,
+                        *listen_dmr.encrypted_calls(dmr_rows, tx, privacy, decoded),
+                    ]
                 for call in decoded:
                     metadata = {}
                     if tx.mode == "dmr" and dmr_rows is not None:
                         call, metadata = listen_dmr.voice_call(call, dmr_rows, tx, privacy, decoded)
                         if not database:
                             metadata = {k: v for k, v in metadata.items() if k in FIELDS}
-                        if metadata["privacy"] == "unknown":
-                            metadata["sample_offset"] = cut.first + round(
-                                call.sample * cut.rate / fs
-                            )
                     when = start_utc + timedelta(seconds=call.sample / fs)
                     status = "audio"
-                    if metadata.get("privacy") == "unknown":
-                        status = "privacy-unknown"
                     if call.encrypted:
                         status = "encrypted-skip"
+                        metadata["sample_offset"] = cut.first + round(call.sample * cut.rate / fs)
                         diagnostics.log("skip", "Encrypted")
                     with diagnostics.phase("encode"):
                         file = _encode(folder, call, when, hz, tx.mode, codec, len(calls))
