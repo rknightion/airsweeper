@@ -213,7 +213,17 @@ def _channel(
                             # Stable even if the process dies after linking the MP3
                             # but before the SQLite transaction commits.
                             token = hashlib.sha256(
-                                repr((cut.data.absolute(), hz, when, tx.mode, call.slot)).encode()
+                                repr(
+                                    (
+                                        listen_store.identity(cut.recording()),
+                                        cut.first,
+                                        cut.stop,
+                                        hz,
+                                        when,
+                                        tx.mode,
+                                        call.slot,
+                                    )
+                                ).encode()
                             ).hexdigest()[:20]
                             target = target.with_name(
                                 f"{when:%Y%m%dT%H%M%S%f}Z_{hz}_{tx.mode}_{token}.{codec}"
@@ -390,7 +400,14 @@ def listen(
         for cut, wanted in find(folder, paths, sorted(set(frequencies)), after, before):
             keys = {hz: _key(cut, hz, mode, codec) for hz in wanted}
             if store:
-                keys = {hz: key + str(out.resolve()) for hz, key in keys.items()}
+                uid = listen_store.identity(cut.recording())
+                keys = {
+                    hz: hashlib.sha256(
+                        repr((uid, cut.first, cut.stop, hz, mode, codec)).encode()
+                    ).hexdigest()
+                    + str(out.resolve())
+                    for hz in wanted
+                }
                 for key in keys.values():
                     # Read checkpoints written before data was an upgrade.
                     if key not in batches:
@@ -455,16 +472,7 @@ def listen(
                     b = batches[keys[hz]]
                     if not save_data:
                         b.positions.clear()
-                    metadata = {
-                        "path": str(cut.data.absolute()),
-                        "start": cut.start.isoformat(),
-                        "hz": cut.centre,
-                        "fs": cut.rate,
-                        "seconds": (cut.stop - cut.first) / cut.rate
-                        if cut.stop is not None
-                        else None,
-                        "radio": cut.receiver,
-                    }
+                    metadata = cut.recording()
                     listen_store.save_batch(store, out, metadata, keys[hz], vars(b))
             else:
                 _publish(work, out, batches)

@@ -271,3 +271,48 @@ with store.run(path,{}) as state:
                 assert db.execute(f"select count(*) from {table}").fetchone() == (n,)
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert len(list(tmp_path.glob("*.mp3"))) == 1
+
+
+def test_moved_and_same_named_recordings(tmp_path):
+    path = tmp_path / "database"
+    data = {
+        "recording": "identical-name",
+        "utc": "2025-01-01T00:00:00Z",
+        "frequency_hz": 10000,
+        "mode": "sample",
+        "file": "record.mp3",
+        "slot": 1,
+        "status": "audio",
+    }
+    folders = [tmp_path / name for name in ("a", "b", "moved")]
+    for folder, checksum in zip(folders, ("a", "b", "a"), strict=True):
+        folder.mkdir()
+        (folder / "calls.jsonl").write_text(
+            json.dumps(dict(data, recording_checksum=checksum)) + "\n"
+        )
+    assert cli.main(["listen", "import", "--database", str(path), *map(str, folders)]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("select count(*) from recordings").fetchone() == (2,)
+        assert db.execute("select count(*) from calls").fetchone() == (2,)
+        assert {v[0] for v in db.execute("select mp3 from calls")} == {
+            str(f / "record.mp3") for f in folders[1:]
+        }
+    # A legacy report without any capture metadata can only be scoped to its export.
+    for folder in folders[:2]:
+        (folder / "calls.jsonl").write_text(json.dumps(data) + "\n")
+    assert (
+        cli.main(
+            ["listen", "import", "--database", str(tmp_path / "legacy"), *map(str, folders[:2])]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(tmp_path / "legacy")) as db:
+        assert db.execute("select count(*) from calls").fetchone() == (2,)
+
+
+def test_missing_final_write_is_an_error(tmp_path):
+    with (
+        pytest.raises(sqlite3.IntegrityError, match="missing run"),
+        listen_store.run(tmp_path / "results", {}) as (db, run),
+    ):
+        db.execute("DELETE FROM runs WHERE id=?", (run,))

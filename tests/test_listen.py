@@ -634,3 +634,31 @@ def test_database_audio_survives_data_toggle_and_retry(programs, retry):
             assert cli.main([*args, *extra]) == 0
             assert list(out.glob("*.mp3")) == [saved]
             assert db.execute("SELECT count(*) FROM calls").fetchone() == (2,)
+
+
+def test_database_later_end_of_same_call(programs):
+    import sqlite3
+    from contextlib import closing
+
+    write_scene(
+        programs / "recordings", "sample", f.make_dmr_base(np.random.default_rng(2), 4), HZ, RATE
+    )
+    out = programs / "out"
+    db = out / "result.db"
+    args = ["listen", "440", "--data", str(programs), "--out", str(out), "--database", str(db)]
+    assert cli.main([*args, "--to", "2026-01-01T00:00:02Z"]) == 0
+    [first] = list(out.glob("*.mp3"))
+    _tool(
+        programs,
+        "ffmpeg",
+        "import sys,pathlib\npathlib.Path(sys.argv[-1]).write_bytes(b'longer output')",
+    )
+    for _ in range(2):
+        assert cli.main(args) == 0
+        with closing(sqlite3.connect(db)) as con:
+            assert con.execute("select count(*) from recordings").fetchone() == (1,)
+            assert con.execute("select count(*) from calls").fetchone() == (2,)
+            [(file,)] = con.execute("select mp3 from calls where mp3 is not null").fetchall()
+            assert Path(file).read_bytes() == b"longer output"
+        assert len(list(out.glob("*.mp3"))) == 2
+        assert first.read_bytes() == b"encoded"

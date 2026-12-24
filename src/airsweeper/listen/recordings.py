@@ -36,9 +36,25 @@ class Cut:
     stop: int | None
     frames: tuple[int, ...]
     receiver: str = ""
+    source_start: str = ""
+    source_samples: int | None = None
+    source_centre: int | None = None
+    checksum: str | None = None
     # Read constraints do not change the identity of a completed export.
     compressed: bool = field(default=False, repr=False)
     known_end: bool = field(default=False, repr=False)
+
+    def recording(self) -> dict:
+        return {
+            "path": str(self.data.absolute()),
+            "hz": self.source_centre or self.centre,
+            "fs": self.rate,
+            "start": self.source_start or self.start.isoformat(),
+            "samples": self.source_samples,
+            "seconds": self.source_samples / self.rate if self.source_samples is not None else None,
+            "radio": self.receiver,
+            "checksum": self.checksum,
+        }
 
     def covers(self, hz: int) -> bool:
         return 2 * abs(hz - self.centre) < self.width
@@ -53,7 +69,7 @@ def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
         "SELECT value FROM cache WHERE name=? AND stamp=?", (str(path), stamp)
     ).fetchone()
     directory = path.is_dir()
-    if row:
+    if row and (directory or "_identity" in json.loads(row[0])):
         value = json.loads(row[0])
     else:
         if directory:
@@ -76,6 +92,7 @@ def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
                     "core:sample_rate",
                     "core:num_channels",
                     "core:dataset",
+                    "core:sha512",
                     "airsweeper:file",
                     "airsweeper:removed",
                     "airsweeper:radio",
@@ -88,6 +105,7 @@ def _index(db: sqlite3.Connection, path: Path) -> dict | list[str]:
                 )
                 if k in info
             }
+            value["_identity"] = 1
             value["captures"] = [
                 {
                     k: c[k]
@@ -202,6 +220,10 @@ def _cuts(info: dict, after: datetime | None, before: datetime | None) -> Iterat
                     high,
                     frames,
                     str(info.get("airsweeper:radio", "")),
+                    captures[0]["core:datetime"],
+                    end,
+                    round(captures[0]["core:frequency"]),
+                    info.get("core:sha512"),
                     compressed=data.name.endswith(".zst"),
                     known_end=stop is not None,
                 )

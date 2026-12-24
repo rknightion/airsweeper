@@ -40,8 +40,14 @@ def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         return _connect(path, read_only=True)
     # Serialise the first WAL change too. SQLite cannot change journal
     # mode inside a transaction, and simultaneous first opens can race it.
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+    # POSIX closes release every record lock this process owns on that inode.
+    # Never close a second handle to a database that SQLite already has open.
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+    sidecar = path.with_name("." + path.name + ".open")
+    with os.fdopen(os.open(sidecar, flags, 0o600), "r+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if not path.exists():
+            os.close(os.open(path, flags | os.O_EXCL, 0o600))
         return _connect(path, read_only=False)
 
 
@@ -63,6 +69,9 @@ def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
             or not db.execute("select 1 from sqlite_schema where name='latest_messages'").fetchone()
         ):
             raise ValueError("unsupported listen database")
+        if not read_only:
+            db.execute("""CREATE TABLE IF NOT EXISTS recording_identity(
+               uid TEXT PRIMARY KEY, recording INTEGER UNIQUE REFERENCES recordings ON DELETE CASCADE, location TEXT NOT NULL)""")
         return db
     except BaseException:
         db.close()
@@ -88,26 +97,85 @@ def run(
             if result == "failed":
                 db.rollback()
             with db:
-                db.execute(
-                    "UPDATE runs SET result=?,ended=CURRENT_TIMESTAMP WHERE id=?", (result, ident)
+                updated = db.execute(
+                    "UPDATE runs SET result=?,ended=CURRENT_TIMESTAMP WHERE id=? AND result='running'",
+                    (result, ident),
                 )
+                if updated.rowcount != 1:
+                    raise sqlite3.IntegrityError("missing run during finalisation")
+
+
+def identity(r: dict) -> str:
+    """A whole capture identity. A truncated cut does not change it."""
+    if r.get("uid"):
+        return str(r["uid"])
+    samples = r.get("samples")
+    if samples is None and r.get("seconds") is not None and r.get("fs"):
+        samples = round(float(r["seconds"]) * int(r["fs"]))
+    checksum = r.get("checksum") or r.get("sha512") or r.get("sha256")
+    if r.get("start") and r.get("hz") and r.get("fs") and (samples is not None or checksum):
+        return _key(
+            "capture",
+            int(r["hz"]),
+            int(r["fs"]),
+            _stamp(r["start"]),
+            samples,
+            checksum or "",
+            r.get("radio") if not checksum else None,
+        )
+    if checksum:
+        return _key("checksum", checksum)
+    return _key("unidentified", str(r["path"]))
+
+
+def _source(r: dict, row: dict, folder: Path) -> dict:
+    if r.get("path"):
+        return r
+    # Loose reports may predate capture identity. Do not merge unrelated
+    # recordings just because two independent exports used the same basename.
+    name = row.get("recording") or "."
+    return {
+        "path": str((folder / name).absolute()),
+        "uid": row.get("recording_uid"),
+        "radio": row.get("receiver"),
+        "hz": row.get("centre_hz"),
+        "fs": row.get("sample_rate"),
+        "start": row.get("recording_start"),
+        "samples": row.get("recording_samples"),
+        "seconds": row.get("recording_seconds"),
+        "checksum": row.get("recording_checksum"),
+    }
+
+
+def _recording(db: sqlite3.Connection, r: dict) -> int:
+    uid = identity(r)
+    path = str(r["path"])
+    old = db.execute("SELECT recording FROM recording_identity WHERE uid=?", (uid,)).fetchone()
+    if old:
+        db.execute(
+            "UPDATE recording_identity SET location=? WHERE uid=? AND location<>?",
+            (path, uid, path),
+        )
+        return old[0]
+    other = db.execute(
+        "SELECT 1 FROM recordings JOIN recording_identity ON recordings.id=recording WHERE recordings.path=?",
+        (path,),
+    ).fetchone()
+    if other:
+        path = path + "#" + uid
+    rec = db.execute(
+        """INSERT INTO recordings(path,radio,centre_hz,rate,start,seconds) VALUES(?,?,?,?,?,?)
+       ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING id""",
+        (path, r.get("radio"), r.get("hz"), r.get("fs"), r.get("start"), r.get("seconds")),
+    ).fetchone()[0]
+    db.execute("INSERT INTO recording_identity VALUES(?,?,?)", (uid, rec, str(r["path"])))
+    return rec
 
 
 def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path) -> None:
-    path = str(r.get("path") or row.get("recording") or folder)
-    rec = db.execute(
-        """INSERT INTO recordings(path,radio,centre_hz,rate,start,seconds) VALUES(?,?,?,?,?,?)
-    ON CONFLICT(path) DO UPDATE SET radio=coalesce(excluded.radio,radio),centre_hz=coalesce(excluded.centre_hz,centre_hz),
-    rate=coalesce(excluded.rate,rate),start=coalesce(excluded.start,start),seconds=coalesce(excluded.seconds,seconds) RETURNING id""",
-        (
-            path,
-            r.get("radio", row.get("receiver")),
-            r.get("hz"),
-            r.get("fs"),
-            r.get("start"),
-            r.get("seconds"),
-        ),
-    ).fetchone()[0]
+    r = _source(r, row, folder)
+    uid = identity(r)
+    rec = _recording(db, r)
     utc = _stamp(row.get("utc") or row.get("start_utc") or r["start"])
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
@@ -122,7 +190,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
         )
         # A failed stretch can resolve to several slots with later first
         # voice samples. Its transmission onset is shared by all of them.
-        onset = _stamp(row.get("onset_utc", utc))
+        onset = _stamp(row.get("onset_utc") or utc)
         if row.get("status") == "failed":
             if db.execute(
                 """SELECT 1 FROM calls WHERE recording=? AND frequency_hz=? AND protocol=?
@@ -136,7 +204,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
                 (rec, hz, protocol, onset),
             )
         key = _key(
-            path,
+            uid,
             row.get("sample_offset", utc),
             hz,
             protocol,
@@ -156,7 +224,7 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
             """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,slot,seconds,source,destination,encrypted,mp3,fields)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET fields=excluded.fields,mp3=excluded.mp3,run=excluded.run,
         status=excluded.status,seconds=excluded.seconds,source=excluded.source,destination=excluded.destination,encrypted=excluded.encrypted
-        WHERE calls.mp3 IS NULL OR excluded.mp3 IS NOT NULL""",
+        WHERE calls.mp3 IS NULL OR (excluded.mp3 IS NOT NULL AND coalesce(excluded.seconds,0)>=coalesce(calls.seconds,0))""",
             (
                 key,
                 run_id,
@@ -186,7 +254,14 @@ def _item(db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, fo
     if raw and (ok is not True or not check):
         raise ValueError("unchecked frame")
     body = bytes.fromhex(raw) if raw else None
-    key = _key(path, utc, hz, protocol, kind, row)
+    key = _key(
+        uid,
+        utc,
+        hz,
+        protocol,
+        kind,
+        {k: v for k, v in row.items() if k not in ("recording", "file")},
+    )
     mid = db.execute(
         """INSERT INTO messages(event_key,run,recording,utc,frequency_hz,protocol,variant,frame_type,check_kind,passed,snr,encrypted,text,fields,raw,decoder,version)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT version FROM runs WHERE id=?))
@@ -242,6 +317,8 @@ def insert(
     recording: dict,
 ) -> int:
     """Join the caller's transaction so progress and decoded rows commit together."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     total = 0
     for kind, row in rows:
         _item(db, run_id, recording, row, kind, folder)
