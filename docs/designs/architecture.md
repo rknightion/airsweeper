@@ -100,6 +100,13 @@ The rest of this page is the design as approved. Version 0.1 differs from it as 
 *   **Tests.** Survey, candidate and channel tests are in `test_signal_path.py` and those of the program in
     `test_program.py`.
 
+### Packet radio with forward error correction
+
+The packet detector checks IL2P header and payload blocks and the outer FX.25 codeword.
+The HDLC reader checks the inner AX.25 frame. Only frame counts reach the result.
+The aviation and packet receivers use the same Reed-Solomon correction algorithm with
+different fields and starting roots. The synthetic encoders are separate from the receivers.
+
 ### Packet and interference detectors
 
 The band plan reads the minimum preamble duration from the type list. It compares that duration with the

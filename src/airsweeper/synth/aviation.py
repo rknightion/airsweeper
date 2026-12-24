@@ -14,6 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from airsweeper.synth.base import IQ, Bits, Generator, bits_of, crc, gfsk, random_bits, shape, unit
+from airsweeper.synth.reed_solomon import Encoder
 
 TEXT = "TEST1"
 AIRCRAFT = ".TEST1A"
@@ -88,40 +89,7 @@ def acars(rng: np.random.Generator, seconds: float) -> IQ:
 # Reed-Solomon code shared by VDL Mode 2 and UAT ---------------------------------------------------
 
 
-def _field() -> tuple[list[int], list[int]]:
-    exp, log = [0] * 510, [0] * 256
-    value = 1
-    for power in range(255):
-        exp[power] = exp[power + 255] = value
-        log[value] = power
-        value <<= 1
-        if value & 0x100:
-            value ^= 0x187  # x^8 + x^7 + x^2 + x + 1
-    return exp, log
-
-
-EXP, LOG = _field()
-
-
-def _times(a: int, b: int) -> int:
-    return EXP[LOG[a] + LOG[b]] if a and b else 0
-
-
-def rs_parity(data: bytes, count: int) -> bytes:
-    """Parity of a systematic code whose generator has the roots 120 to 119 + count."""
-    generator = [1]
-    for root in range(120, 120 + count):
-        longer = [*generator, 0]
-        for i, value in enumerate(generator):
-            longer[i + 1] ^= _times(value, EXP[root])
-        generator = longer
-    rest = [0] * count
-    for byte in data:
-        lead = byte ^ rest[0]
-        rest = [*rest[1:], 0]
-        for i in range(count):
-            rest[i] ^= _times(lead, generator[i + 1])
-    return bytes(rest)
+rs_parity = Encoder(0x187, 120).parity
 
 
 # VDL Mode 2 ---------------------------------------------------------------------------------------

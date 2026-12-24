@@ -139,6 +139,13 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | DVB-T television | good | real and synthetic recordings | - | Digital television from a mast: several programmes in one channel of 7 or 8 MHz. |
 | DVB-T2 television | good | synthetic recordings | - | The newer kind of digital television from a mast, used for high-definition channels. |
 
+## packet
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| FX.25 | misses some | synthetic recordings | - | An AX.25 frame inside a Reed-Solomon codeword. Both checks must pass. |
+| IL2P | good | synthetic recordings | - | Packet radio with independently protected header and payload blocks. |
+
 ## paging
 
 | Type | Status | Tested against | Also checked with | What it is |
