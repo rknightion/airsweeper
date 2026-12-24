@@ -1,0 +1,72 @@
+"""Offline short-range packet export. Only octets covered by the stated check."""
+
+import numpy as np
+
+from airsweeper.channel import Channel
+from airsweeper.detectors import srd
+from airsweeper.model import Candidate, Span
+
+NAME = "listen_srd"
+VERSION = 1
+MODES = {
+    "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
+    "e9ca": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
+    "cc-76800": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
+    "si443x": ("CRC-16/BUYPASS", "post-sync body, big-endian CRC", 0),
+    "paired-fsk": ("CRC-16/IBM-3740", "length, body, little-endian CRC", 1),
+    "paired-2400": ("sum8", "11 octets, modulo 256 sum", 0),
+    "v23-kermit": ("CRC-16/KERMIT", "8N1 body, little-endian CRC", 0),
+}
+
+
+def frames(iq, rate, mode):
+    """Keep one result per distinct burst and checked frame across clock hypotheses."""
+    if len(iq) < rate * 0.002:
+        return
+    spans = (Span(0, len(iq) / rate),)
+    candidate = Candidate(0, -rate // 2, rate // 2, 0, 1, 1, 1, spans)
+    x = np.asarray(iq, np.complex64)
+    noise = float(np.percentile(abs(x[:: max(1, rate // 10000)]) ** 2, 10))
+    channel = Channel(candidate, rate, x, spans, noise)
+    narrow = mode in {"mbus-2400", "mbus-n-b", "v23-kermit"}
+    pad = {"paired-fsk": 0.001, "paired-2400": 0.001, "mbus-n-b": 0.003}.get(mode)
+    bursts = srd._bursts(
+        channel, slow=narrow, background=bool(pad), pad_s=pad or 0.00015, maximum=None
+    )
+    for burst in sorted(bursts, key=lambda b: b.start_s):
+        if np.median(abs(burst.track)) > 0.25 * rate:
+            continue
+        seen = set()
+        for spec in srd.MODES:
+            if spec.type != mode or burst.track.size < 70 * rate / spec.baud:
+                continue
+            for frame, baud in srd._fixed(burst, rate, spec):
+                if frame.checked and frame.wire and frame.wire not in seen:
+                    seen.add(frame.wire)
+                    yield burst.start_s, frame, float(baud)
+
+
+def read(iq, rate, mode):
+    check, layout, skip = MODES[mode]
+    for delay, frame, baud in frames(iq, rate, mode):
+        b = frame.wire
+        start = skip
+        if mode == "si443x" and frame.mode == "length":
+            start = 5
+        end = -1 if mode == "paired-2400" else -2
+        data = {
+            "layout": layout,
+            "frame_hex": b.hex(),
+            "variant": frame.mode,
+            "symbol_rate": baud,
+            "body_hex": b[start:end].hex(),
+            "body_length": len(b[start:end]),
+            "check_hex": b[end:].hex(),
+        }
+        if start:
+            data["length"] = b[start - 1]
+        if start == 5:
+            data.update(
+                header_hex=b[:4].hex(), layout="four header octets, length, body, big-endian CRC"
+            )
+        yield delay, check, data

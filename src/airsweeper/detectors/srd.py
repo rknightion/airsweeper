@@ -24,7 +24,7 @@ from __future__ import annotations
 import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 from typing import Literal
 
@@ -170,6 +170,7 @@ def _bursts(
     limit_s: float = SLOW_S,
     background: bool = False,
     pad_s: float = 0.00015,
+    maximum: int | None = BURSTS,
 ) -> list[_Burst]:
     """The longest stretches on air whose envelope is steady enough for frequency modulation."""
     rate = subject.rate_hz
@@ -203,7 +204,7 @@ def _bursts(
                 runs.append((a, b, time.start + (a - piece.start) / rate, piece))
     runs.sort(key=lambda r: r[0] - r[1])
     pad = round(pad_s * rate)
-    for a, b, start, piece in runs[:BURSTS]:
+    for a, b, start, piece in runs[:maximum]:
         whole = (b - a) / rate
         if whole < 0.001:
             break
@@ -272,6 +273,7 @@ class _Frame:
     sequence: int | None = None
     blocks: int | None = None
     good_blocks: int | None = None
+    wire: bytes = field(default=b"", repr=False, compare=False)
     plain: bool = False  # its start is so long that one frame is enough to be measured
 
 
@@ -641,7 +643,13 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
             check = int.from_bytes(data[end : end + 2], "big")
             body = data[:end]
             if _has_transitions(body) and _crc(body, 0x8005, 0) == check:
-                yield _Frame("si443x", "length" if end == ends[0] else "fixed", True, size=end)
+                yield _Frame(
+                    "si443x",
+                    "length" if end == ends[0] else "fixed",
+                    True,
+                    size=end,
+                    wire=data[: end + 2],
+                )
                 break
 
 
@@ -663,7 +671,7 @@ def _telemetry(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("telemetry-crc8", "MAXIM-DOW", True, size=11, sequence=data[3] >> 3 & 7)
 
 
-def _cc_length(bits: Bits) -> int | None:
+def _cc_packet(bits: Bits) -> bytes | None:
     """TI variable length frame with PN9 whitening and CRC-16/CMS."""
     if bits.size < 32:
         return None
@@ -674,15 +682,19 @@ def _cc_length(bits: Bits) -> int | None:
     # PN9 sends the low bit of the register first within each byte.
     mask = _whitening(count).reshape(-1, 8)[:, ::-1].ravel()
     data = _pack(bits[:count] ^ mask)
-    return length if _crc(data, 0x8005, 0xFFFF) == 0 else None
+    return data if _crc(data, 0x8005, 0xFFFF) == 0 else None
+
+
+def _cc_length(bits: Bits) -> int | None:
+    return data[0] if (data := _cc_packet(bits)) else None
 
 
 def _e9ca(bits: Bits) -> Iterator[_Frame]:
     for at in _find(bits, _bits(f"{0xE9CAE9CA:032b}"), 0):
         if at < 44 or (np.diff(bits[at - 44 : at - 32]) == 0).any():
             continue
-        if length := _cc_length(bits[at:]):
-            yield _Frame("e9ca", "PN9", True, size=length)
+        if data := _cc_packet(bits[at:]):
+            yield _Frame("e9ca", "PN9", True, size=data[0], wire=data)
 
 
 def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
@@ -700,7 +712,8 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
         offset = float(lead.mean())
         if abs(offset) > 14_000 or np.count_nonzero(np.diff(lead > offset)) < 21:
             continue
-        if length := _cc_length((values[start + 32 :] > offset).astype(np.uint8)):
+        if data := _cc_packet((values[start + 32 :] > offset).astype(np.uint8)):
+            length = data[0]
             # A damaged length can select a shorter packet with a chance
             # checksum inside a longer transmission. Check for the falling edge.
             end = start + 32 + 8 * (length + 3)
@@ -709,7 +722,7 @@ def _cc_fast(values: Floats, power: Floats) -> Iterator[_Frame]:
                 and power[end + 1 : end + 7].mean() > 0.70 * power[end - 24 : end].mean()
             ):
                 continue
-            yield _Frame("cc-76800", "CMS", True, size=length)
+            yield _Frame("cc-76800", "CMS", True, size=length, wire=data)
 
 
 def _pattern(values: Floats) -> Iterator[_Frame]:
@@ -739,7 +752,7 @@ def _sum8(values: Floats) -> Iterator[_Frame]:
             continue
         body = _pack(bits[at : at + 96])
         if sum(body[:-1]) % 256 == body[-1]:
-            yield _Frame("paired-2400", "sum8", True, size=12)
+            yield _Frame("paired-2400", "sum8", True, size=12, wire=body)
 
 
 def _mode_n_b(bits: Bits) -> Iterator[_Frame]:
@@ -821,7 +834,9 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
             body = symbols[80:]
             bits = (body > 0).astype(np.uint8)
             if _hopper_packet(bits):
-                return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
+                return _Frame(
+                    "fhss-23000", "ARC", True, size=64, wire=_pack(bits)[4:]
+                ), rate_hz / period
             # Average only the sparse section. Preserve isolated, strong high
             # symbols and leave the header, early data and CRC untouched.
             quiet = slice(56, 496)
@@ -831,7 +846,9 @@ def _hopper(burst: _Burst, rate_hz: int, mode: _Mode) -> tuple[_Frame, float] | 
                     body[quiet] > 12 * floor
                 )
                 if _hopper_packet(bits):
-                    return _Frame("fhss-23000", "ARC", True, size=64), rate_hz / period
+                    return _Frame(
+                        "fhss-23000", "ARC", True, size=64, wire=_pack(bits)[4:]
+                    ), rate_hz / period
     return None
 
 
@@ -880,7 +897,7 @@ def _v23(bits: Bits) -> Iterator[_Frame]:
         check = int.from_bytes(data[-2:], "little")
         body = data[1:-2]
         if _has_transitions(body) and _reflected(body, 0x8408) == check:
-            yield _Frame("v23-kermit", "KERMIT", True, size=len(data))
+            yield _Frame("v23-kermit", "KERMIT", True, size=len(data), wire=data[1:])
 
 
 def _paired(bits: Bits) -> Iterator[_Frame]:
@@ -897,7 +914,7 @@ def _paired(bits: Bits) -> Iterator[_Frame]:
             continue
         packet = _pack(bits[after - 8 : after + 336])
         if _crc(packet[:-2], 0x1021, 0xFFFF) == int.from_bytes(packet[-2:], "little"):
-            yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet))
+            yield _Frame("paired-fsk", "IBM-3740", True, size=len(packet), wire=packet)
 
 
 def _frames(values: Floats, mode: _Mode) -> Iterator[_Frame]:
