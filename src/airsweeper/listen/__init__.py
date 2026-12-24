@@ -367,7 +367,9 @@ def decode_channel(
         rate = DEVICES[mode][1] if channel_rate is None else channel_rate
         if rate <= 0 or not database:
             raise ValueError("device modes need a positive rate and database output")
-        for delay, check, fields, name, version in device_packets(iq, rate, mode):
+        for delay, check, fields, name, version in device_packets(
+            iq, rate, mode, start=start_utc, hz=hz, work=work
+        ):
             row = {
                 "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
                 "frequency_hz": hz,
@@ -382,6 +384,10 @@ def decode_channel(
             if mode == "sigfox":
                 # Different carriers can start on the same input sample.
                 row["event_index"] = fields["offset_hz"]
+            if "frame_index" in fields and mode == "ardop":
+                row["event_index"] = fields["frame_index"]
+            if "slot_utc" in fields:
+                row["event_index"] = fields["slot_index"]
             if check:
                 batch.messages.append(row)
             else:
@@ -1030,7 +1036,7 @@ def listen(
                     batches[keys[hz]] = batch
                 with diagnostics.phase("write"):
                     if store:
-                        for file in work.glob("*.mp3"):
+                        for file in (*work.glob("*.mp3"), *work.glob("*.ppm")):
                             file.chmod(0o600)
                             try:
                                 os.link(file, out / file.name)
@@ -1041,7 +1047,7 @@ def listen(
                                     or not existing.is_file()
                                     or existing.read_bytes() != file.read_bytes()
                                 ):
-                                    raise ValueError("conflicting audio at output path") from None
+                                    raise ValueError("conflicting media at output path") from None
                             file.unlink()
                         for hz in pending:
                             key = keys[hz]

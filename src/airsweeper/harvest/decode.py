@@ -23,7 +23,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, events, slices
+from . import amateur, amateur_policy, events, slices
 from . import calls as assembly
 from .stream import Tuning, windows
 
@@ -90,6 +90,8 @@ def reader_version(name: str) -> int:
     """Older installations can have only the narrow reader in listen_fields."""
     if name not in EXTRA:
         return registry()[name].version
+    if name.startswith("listen-") and name[7:] in amateur.AMATEUR:
+        return import_module("airsweeper.listen_amateur").VERSION
     module = "listen_mpt" if name == "mpt" else MODULES.get(name.removeprefix("packet-"))
     if module and name in PACKETS:
         target = "airsweeper." + module
@@ -129,6 +131,7 @@ def build(name: str) -> str:
             files.extend(
                 (
                     Path(amateur.__file__),
+                    Path(amateur_policy.__file__),
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
@@ -149,6 +152,7 @@ class Request:
     tuning: Tuning
     decoder: str
     version: int
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +187,7 @@ class Result:
     cuts: list[dict] = field(default_factory=list)
     restrictions: list[tuple[int, int]] = field(default_factory=list)
     attempts: list[tuple[int, int, str | None, str]] = field(default_factory=list)
+    rejections: Counter[str] = field(default_factory=Counter)
 
     def distinct_packets(self, rate: int) -> None:
         """A reader can return the same checked frame in two overlapping cuts."""
@@ -289,6 +294,7 @@ def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str |
                     row.certainty = Certainty.UNKNOWN
                     row.protocol = ""
                     row.failures = None
+                    row.rejections.clear()
                     row.attempts = [
                         (first, stop, None, "skipped") for first, stop, *_ in row.attempts
                     ]
@@ -518,7 +524,45 @@ def _scan(
                             row.failures = (row.failures or 0) + counts[1]
                     elif name.startswith("listen-"):
                         mode = name[7:]
-                        if mode in amateur.RIGHT:
+                        if mode in amateur.AMATEUR:
+                            if saved and saved.get("warm_up"):
+                                continue
+                            selected = channel
+                            own = first
+                            if request in widened:
+                                starts, selected = widened[request]
+                                own = round(starts * meta.rate_hz)
+                            elif mode in amateur.FUTURE:
+                                selected = amateur.slots(
+                                    extra, meta.start, mode, stop / meta.rate_hz
+                                )
+                            if selected is None:
+                                rejected = "incomplete-slot"
+                            else:
+                                out, rejected = amateur_policy.screen(
+                                    mode,
+                                    tune.centre,
+                                    request.reason,
+                                    selected,
+                                    lambda part, mode=mode: events.voice(
+                                        meta, part, mode, staging, work.path
+                                    ),
+                                )
+                                out = [
+                                    event
+                                    for event in out
+                                    if own <= event[1]["sample_offset"] < stop
+                                ]
+                            if rejected:
+                                row.rejections[rejected] += 1
+                                if row.visits == sum(row.rejections.values()):
+                                    row.state = "rejected"
+                                row.attempts.append((first, stop, None, "rejected"))
+                                timings[name] += time.monotonic() - before
+                                continue
+                            if row.state == "rejected":
+                                row.state = "empty"
+                        elif mode in amateur.CALLS:
                             if saved and request in joins:
                                 joins[request].owned = not saved.get("warm_up")
                             if (
@@ -530,15 +574,9 @@ def _scan(
                                 )
                             ):
                                 continue
-                            own = first
-                            if request in widened:
-                                starts, aligned = widened[request]
-                                own = round(starts * meta.rate_hz)
-                            else:
-                                aligned = amateur.slots(
-                                    extra, meta.start, mode, stop / meta.rate_hz
-                                )
-                            if aligned is not None and mode in amateur.CALLS:
+                            starts, aligned = widened[request]
+                            own = round(starts * meta.rate_hz)
+                            if aligned is not None:
                                 out = events.call_window(
                                     joins[request],
                                     meta,
@@ -550,14 +588,6 @@ def _scan(
                                     own,
                                     stop,
                                 )
-                            elif aligned is not None:
-                                out = [
-                                    event
-                                    for event in events.voice(
-                                        meta, aligned, mode, staging, work.path
-                                    )
-                                    if own <= event[1]["sample_offset"] < stop
-                                ]
                         else:
                             out = list(events.voice(meta, channel, mode, staging, work.path))
                     elif name != "observe" and name not in DECLARED:
@@ -632,7 +662,7 @@ def _scan(
                                         saved.update(current)
                                 row.cuts.append(saved)
                             kind = best.type if best else "unknown"
-                            if not present and kind not in reported:
+                            if not present and kind not in reported and request.reason is None:
                                 unknown = list(events.observations(meta, channel, name, best))
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz

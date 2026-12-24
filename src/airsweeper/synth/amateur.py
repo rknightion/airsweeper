@@ -273,3 +273,75 @@ GENERATORS = (
 RTTY_WIDE = Generator("rtty", RATE, 600.0, HF, rtty_wide, 4.0, MARKERS)
 SSTV_LOWER = Generator("sstv", RATE, 1250.0, HF, sstv_lower, 4.0, offset_hz=-1700.0)
 SSTV_ON_FM = Generator("sstv", 4 * RATE, 10_000.0, (144_500_000, 145_800_000), sstv_on_fm, 4.0)
+
+
+def repeater_ident(rng: np.random.Generator, seconds: float) -> IQ:
+    """FM with a keyed audio tone, without any interruption of the carrier."""
+    envelope = abs(keyed(rng, seconds, 25))
+    return fm(900 * envelope * np.sin(2 * np.pi * 850 * np.arange(len(envelope)) / RATE), RATE)
+
+
+def colour_test(code: int) -> IQ:
+    """Flat grey Robot 36 or PD90 raster with a VIS leader and exact line sync."""
+    bits = [(code >> i) & 1 for i in range(7)]
+    tones = [(300, 1900), (10, 1200), (300, 1900), (30, 1200)]
+    tones.extend((30, 1100 if bit else 1300) for bit in [*bits, sum(bits) % 2])
+    tones.append((30, 1200))
+    if code == 8:
+        for row in range(240):
+            tones.extend(
+                [
+                    (9, 1200),
+                    (3, 1500),
+                    (88, 1900),
+                    (4.5, 2300 if row % 2 else 1500),
+                    (1.5, 1900),
+                    (44, 1900),
+                ]
+            )
+    elif code == 99:
+        tones.extend([(20, 1200), (2.08, 1500), (680.96, 1900)] * 128)
+    else:
+        raise ValueError("expected Robot 36 or PD90")
+    tones.append((100, 1500))
+    lengths, frequencies = np.array(tones).T
+    counts = np.diff(np.rint(np.cumsum(np.r_[0, lengths]) * 12).astype(int))
+    return fm(np.repeat(frequencies, counts), RATE)
+
+
+def feldhell() -> IQ:
+    """A strip of repeating test columns at two samples per dot before interpolation."""
+    columns = np.array(
+        [
+            [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0],
+            [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0],
+            [0] * 14,
+        ]
+    )
+    return np.repeat(np.tile(columns.ravel(), 30), 48).astype("c8")
+
+
+def television() -> IQ:
+    """Negative AM test bars with 625-line field timing at 8 MHz."""
+    x = np.full(320000, 0.7, "f4")
+    for start in (0, 160000):
+        for j in range(5):
+            x[start + j * 256 : start + j * 256 + 218] = 1
+        for j in range(305):
+            at = start + 2560 + 512 * j
+            x[at : at + 38] = 1
+            x[at + 84 : at + 500] = np.repeat([0.15, 0.7, 0.3, 0.55], 104)
+    return x.astype("c8")
+
+
+def datv_tables():
+    # FFmpeg testsrc2, one MPEG-2 stream. Preserve both independent CRCs.
+    pat = bytes.fromhex("474000120000b00d0001c100000001f0002ab104b2").ljust(188, b"\xff")
+    pmt = bytes.fromhex("475000120002b0120001c10000e100f00002e100f0009e8b23d1").ljust(188, b"\xff")
+    return pat, pmt
+
+
+def filtered_noise(seed: int, seconds: int):
+    """A narrow 1100 Hz low-pass interferer with no modulation or text."""
+    x = np.random.default_rng(seed).standard_normal(96000 * seconds, dtype="f4").view("c8")
+    return signal.sosfilt(signal.butter(6, 1100, fs=48000, output="sos"), x).astype("c8")
