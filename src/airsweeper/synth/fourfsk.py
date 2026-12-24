@@ -244,6 +244,17 @@ def dmr_iq(bits: Bits) -> IQ:
     return four_level(bits, 10, RATE, 648.0, rrc_taps(10, 0.2, 12))
 
 
+def dmr_beacon(rng: np.random.Generator, seconds: float, *, errors: int = 0) -> IQ:
+    """One 30 ms base station slot with random payload and no checkable data."""
+    slot = random_bits(rng, 288)
+    slot[120:168] = BS_DATA
+    slot[120 : 120 + 2 * errors : 2] ^= 1
+    out = np.zeros(round(seconds * RATE), np.complex64)
+    start = max(0, out.size // 2 - 720)
+    out[start : start + 1440] = dmr_iq(slot)[: out.size]
+    return out
+
+
 def make_dmr_base(rng: np.random.Generator, seconds: float, options: int = 0) -> IQ:
     """A repeater with a call in one slot and the other slot idle."""
     frames = int(seconds / 0.06) + 8

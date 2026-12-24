@@ -30,3 +30,18 @@ Recording and analysis are separate. A recorder steps the radio across the spect
 A type whose name was given wrongly too often in the [benchmark](benchmark.md), or was never measured, is called experimental and never shown as more than "likely".
 
 An unknown signal under 10 dB is listed apart, as "too weak to name", since hardly any detector works at that strength. Unknown signals that look alike are put in one group.
+
+## Reading the evidence
+
+A 25 ms hop is too short for a POCSAG or FLEX preamble. A series of such hops still leaves the pager
+name blank, unless the decoder finds a run of words that pass their error checks. An isolated DMR sync
+can establish the radio mode at the measured level. It says nothing about what the slot carried.
+
+For heating controls, tyre sensors and packet radios, the evidence shows the frame count and the format
+that passed its checks. RAMSES II reports the usual zero byte sum separately from the less certain
+sum of one found on some frames with the high bit set. For the unnamed 433.916 MHz sensor, the evidence
+can say whether the sequence continued across bursts. It leaves out the counter and the readings.
+
+To look for interference from an idle 100BASE-TX Ethernet link, use a sample rate of at least 4 MS/s
+with at least 3 MHz of usable spectrum. The relative strengths of the lines must fit the idle pattern.
+Other rows of regularly spaced lines remain ordinary combs.

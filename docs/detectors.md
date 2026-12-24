@@ -109,6 +109,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Bare carrier | good | synthetic recordings | - | A signal with nothing sent on it. When steady it is often a clock harmonic. When short it is often a transmitter that is on while nobody speaks. |
 | Interference: pulsed comb | good | synthetic recordings | - | Many lines that switch on and off together, from one nearby electronic device. |
 | Interference: steady comb | good | synthetic recordings | - | A row of evenly spaced lines from the clock of a nearby electronic device, such as a power supply or a screen. |
+| Idle 100BASE-TX Ethernet | good | synthetic recordings | - | A cable or port radiating the idle pattern of a 100 Mbit/s Ethernet link. The detector checks the relative strengths of the lines across a wide slice. |
 | Interference: broadband pulses | experimental | synthetic recordings | - | Very short bursts that fill the whole slice, from sparks, switches, motors or electric fences. |
 
 ## lora
@@ -188,7 +189,11 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | FSK device | good | synthetic recordings | - | A sensor, alarm or remote control that sends short bursts of data by shifting between two frequencies. |
 | On-off keyed device | misses some | synthetic recordings | - | A simple remote control, bell or sensor that sends data by switching its carrier on and off. |
+| RAMSES II | good | synthetic recordings | rtl_433 | Heating controls in the evohome family. Serial framing, Manchester coding, length and byte sum identify the message class. |
+| Si443x packet radio | good | synthetic recordings | - | Packets with a RadioHead RH_RF22 layout at 9600 or 4800 baud. The slower format can have a fixed length. The product is unknown. |
 | Sigfox | good | synthetic recordings | - | A very slow and very narrow message from a sensor or tracker, sent three times to reach far. |
+| 433.916 MHz telemetry sensor | good | synthetic recordings | - | An initial carrier followed by Manchester pairs and a CRC-8/MAXIM-DOW check. The product and the meaning of the fields are unknown. |
+| Toyota-type tyre pressure sensor | good | synthetic recordings | rtl_433 | A tyre sensor report with a CRC and a second, inverted copy of the pressure field. The reading is discarded. |
 | Wireless M-Bus | good | synthetic recordings | - | Readings from a water, heat, gas or electricity meter, or a smoke alarm, sent every few seconds or minutes. |
 | Delta Dore X3D | good | synthetic recordings | - | Heating and home control: thermostats, window contacts and switches of the maker Delta Dore. |
 | Smart meter Zigbee | good | synthetic recordings | - | The home network of a smart meter: electricity and gas meters, their display and their hub. What it says is encrypted. |

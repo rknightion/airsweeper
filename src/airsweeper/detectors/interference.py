@@ -1,12 +1,13 @@
 """Local interference: combs of lines, pulses across the whole slice, and carriers with nothing on them.
 
-Interference is a class of its own because it is what a receiver near other electronics hears most. No standard
-describes it; the rules come from watching what real interference has in common.
+Idle 100BASE-TX follows ANSI X3.263 and IEEE 802.3 clause 25. No standard describes the other
+sources. The rules come from watching what real interference has in common.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from functools import cache
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,13 +40,73 @@ def _comb(low: list[Candidate]) -> Candidate:
     )
 
 
+# ANSI X3.263 (TP-PMD), referenced by IEEE 802.3 clause 25. Idle is
+# scrambled ones. The scrambler repeats after 2047 bits and MLT-3
+# returns to its starting level after four such periods.
+IDLE_HZ = 125_000_000 / (4 * 2047)
+
+
+@cache
+def _idle_power() -> NDArray[np.float64]:
+    register = 0x7FF
+    advances = []
+    for _ in range(2047):
+        bit = ((register >> 10) ^ (register >> 8)) & 1
+        advances.append(1 - bit)
+        register = (register << 1 | bit) & 0x7FF
+    levels = np.array([0.0, 1.0, 0.0, -1.0])[np.cumsum(advances * 4) % 4]
+    return np.abs(np.fft.fft(levels)[1::2]) ** 2
+
+
+def _idle_match(subject: SliceSubject) -> tuple[float, float] | None:
+    """Match the relative powers of both interleaved families of odd harmonics."""
+    survey = subject.survey
+    if survey.rate_hz < 4_000_000 or survey.seconds < 0.02:
+        return None
+    step = 2 * IDLE_HZ
+    bins = survey.bin_hz
+    count = int(survey.usable_hz / step) - 2
+    if count < 90:
+        return None
+    grid = (np.arange(count) - count // 2) * step
+    phases = np.arange(0, step, bins / 2)
+    hz = grid[None, :] + phases[:, None]
+    at = np.rint(hz / bins).astype(int) + survey.freqs.size // 2
+    power = 10.0 ** ((survey.mean_db.astype(float) - survey.floor_db) / 10)
+    lines = power[at - 1] + power[at] + power[at + 1] - 3
+    lines[np.abs(hz) < 3 * bins] = 0
+    # One strong station or the receiver's centre spike cannot set the alignment.
+    scores = np.median(lines, axis=1)
+    best = int(np.argmax(scores))
+    middle = np.median(scores)
+    if scores[best] < middle + max(0.2, 7 * np.median(np.abs(scores - middle))):
+        return None
+    values = lines[best]
+    values = np.minimum(values, np.quantile(values, 0.98))
+    values -= values.mean()
+    # The receiver can be tuned anywhere. Compare every cyclic shift without
+    # constructing a matrix of thousands of copies of the spectrum.
+    pattern = _idle_power()
+    full = np.resize(pattern, pattern.size + count - 1)
+    total = np.concatenate(([0.0], np.cumsum(full)))
+    squares = np.concatenate(([0.0], np.cumsum(full**2)))
+    spread = squares[count:] - squares[:-count] - (total[count:] - total[:-count]) ** 2 / count
+    norms = np.linalg.norm(values) * np.sqrt(np.maximum(spread, 0))
+    corr = np.correlate(full, values, "valid") / np.maximum(norms, 1e-20)
+    score = float(corr.max())
+    if score < max(0.75, 4.6 / np.sqrt(count / 2)):
+        return None
+    return score, float(phases[best])
+
+
 class SteadyComb:
     name = "steady-comb"
-    version = 1
+    version = 3
     scope = "slice"
-    types = ("comb-steady",)
+    types = ("comb-steady", "ethernet-100tx")
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {
+        "correlation": Fact("", 0, 1),
         "spacing": Fact("Hz", *SPACING_HZ),
         "teeth": Fact("", TEETH, 1000),
     }
@@ -56,13 +117,36 @@ class SteadyComb:
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         everything = sorted(subject.candidates, key=lambda c: c.centre_hz)
         left = [c for c in everything if c.duty > 0.85]
+        if len(left) >= TEETH and (idle := _idle_match(subject)):
+            score, phase = idle
+            step = 2 * IDLE_HZ
+            teeth = [
+                c
+                for c in left
+                if abs((c.centre_hz - context.centre_hz - phase + step / 2) % step - step / 2)
+                <= TOOTH_SLACK_HZ
+            ]
+            if len(teeth) >= TEETH:
+                teeth = self._weak_teeth(
+                    everything, teeth, step, context.centre_hz + phase, TOOTH_SLACK_HZ
+                )
+                facts = {
+                    "spacing": round(4 * IDLE_HZ, 1),
+                    "teeth": len(teeth),
+                    "correlation": round(score, 3),
+                }
+                for target in (_comb(teeth), *teeth):
+                    yield Evidence("ethernet-100tx", Certainty.MEASURED, score, facts, target)
+                taken = {c.id for c in teeth}
+                left = [c for c in left if c.id not in taken]
         width = 2 * subject.survey.usable_hz / 2
         while len(left) >= TEETH:
             found = self._best(left, width)
             if not found:
                 return
             teeth, spacing = found
-            teeth = self._weak_teeth(everything, teeth, spacing)
+            slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
+            teeth = self._weak_teeth(everything, teeth, spacing, teeth[0].centre_hz, slack)
             facts = {"spacing": round(spacing, 1), "teeth": len(teeth)}
             score = score_count(len(teeth), TEETH)
             comb = _comb(teeth)
@@ -72,15 +156,19 @@ class SteadyComb:
             left = [c for c in left if c.id not in taken]
 
     def _weak_teeth(
-        self, items: list[Candidate], teeth: list[Candidate], spacing: float
+        self,
+        items: list[Candidate],
+        teeth: list[Candidate],
+        spacing: float,
+        first: float,
+        slack: float,
     ) -> list[Candidate]:
         """Add lines that sit on the comb but were too weak or broken to help find it."""
-        first = teeth[0].centre_hz
-        slack = min(TOOTH_SLACK_HZ, 0.04 * spacing)
+        limit = max(t.snr_db for t in teeth) + 3
         chosen = {c.id for c in teeth}
         for c in items:
             away = (c.centre_hz - first + spacing / 2) % spacing - spacing / 2
-            if abs(away) <= slack and c.snr_db < max(t.snr_db for t in teeth) + 3:
+            if abs(away) <= slack and c.snr_db < limit:
                 chosen.add(c.id)
         return [c for c in items if c.id in chosen]
 

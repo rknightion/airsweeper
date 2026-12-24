@@ -71,6 +71,7 @@ def one(
 ) -> tuple[Observed | None, tuple[Observed, ...]]:
     """Place one signal of a type in noise. Returns the observation on top of it, and all of them."""
     generator = generators()[type_id]
+    rate_hz = max(rate_hz, generator.min_rate_hz)
     rng = np.random.default_rng(seed)
     low, high = generator.band_hz
     hz = low + round(rng.uniform(0, high - low) / generator.raster_hz) * generator.raster_hz

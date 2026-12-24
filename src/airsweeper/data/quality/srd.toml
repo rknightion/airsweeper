@@ -16,6 +16,22 @@ false_limit = 0.012
 tested = "synthetic"
 crosscheck = ""
 
+[ramses2]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = "rtl_433"
+
+[si443x]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [sigfox]
 experimental = false
 weak = false
@@ -23,6 +39,22 @@ floor = 0.9
 false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
+
+[telemetry-crc8]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[toyota-tpms]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = "rtl_433"
 
 [wmbus]
 experimental = false

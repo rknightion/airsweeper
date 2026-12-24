@@ -173,3 +173,20 @@ def test_a_signal_is_no_piece_of_its_own_tone(wide_db: float, hidden: set[int]) 
     wide = _piece(0, 868_897_000, 94_000, wide_db)
     upper = _piece(1, 868_993_500, 9_000, 24.0)
     assert finding.companions([wide, upper], 0.0017) == hidden
+
+
+@pytest.mark.parametrize("samples", [0, 1, 40, 2000])
+def test_no_names_on_short_unmodulated_channels(samples: int) -> None:
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.fourfsk import DigitalVoice
+    from airsweeper.detectors.paging import Flex, Pocsag
+    from airsweeper.detectors.srd import ShortRange
+
+    rate = 50_000
+    seconds = samples / rate
+    spans = (Span(0, seconds),)
+    c = Candidate(0, -5000, 5000, 0, 20, -30, 1, spans)
+    channel = Channel(c, rate, fm(np.zeros(samples), rate), spans, 0.0001)
+    for detector in (Pocsag(), Flex(), DigitalVoice(), ShortRange()):
+        assert not list(detector.examine(channel, Context(0, rate, seconds)))

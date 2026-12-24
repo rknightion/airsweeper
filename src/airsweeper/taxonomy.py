@@ -28,6 +28,7 @@ class SignalType:
     general: bool = False  # only says what kind of signal it is; any exact type is a better name
     timing: bool = False  # only says when it is on air; any other type of signal is a better name
     told_by: str = ""  # one of model.NAMED_BY: what a name rests on when no checksum confirms it
+    preamble_s: float = 0.0  # shortest continuous burst for a band-plan suggestion
     settings: bool = False  # told from its parent only by its settings, and named in its place
 
 
@@ -109,6 +110,7 @@ def _parse(type_id: str, family: str, raw: dict[str, Any]) -> SignalType:
         wide=raw.get("wide", False),
         general=raw.get("general", False),
         timing=raw.get("timing", False),
+        preamble_s=raw.get("preamble_s", 0.0),
         settings=raw.get("settings", False),
         told_by=raw.get("told_by", ""),
     )

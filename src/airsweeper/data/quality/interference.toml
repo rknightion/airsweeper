@@ -24,6 +24,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[ethernet-100tx]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [pulses]
 experimental = true
 weak = false

@@ -133,6 +133,12 @@ def _repair(words: Bits) -> tuple[Bits, NDArray[np.bool_]]:
     return words, good & ~dull
 
 
+def _has_run(good: NDArray[np.bool_], count: int) -> NDArray[np.bool_]:
+    """Which batches or blocks have consecutive checked words."""
+    windows = np.lib.stride_tricks.sliding_window_view(good, count, axis=1)
+    return windows.all(axis=2).any(axis=1)
+
+
 def _wants(candidate: Candidate) -> bool:
     return 4_000 <= candidate.width_hz <= 30_000 and candidate.on_air_s >= 0.2
 
@@ -149,12 +155,13 @@ def _spaced(hits: list[_Hit], gaps: tuple[float, ...], slack: float) -> int:
 
 class Pocsag:
     name = "pocsag"
-    version = 1
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("pocsag",)
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "rate": Fact("bit/s", 512, 2400),
+        "checked_words": Fact("", 1, 100_000),
         "batches": Fact("batches", 1, 10_000),
         "deviation": Fact("Hz", *DEVIATION_HZ),
     }
@@ -169,10 +176,13 @@ class Pocsag:
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
         frequency = _Frequency(subject)
-        found = [self._at_rate(frequency, baud) for baud in (512, 1200, 2400)]
+        found = [
+            self._at_rate(frequency, baud, subject.candidate.longest_s)
+            for baud in (512, 1200, 2400)
+        ]
         yield from (evidence for evidence in found if evidence)
 
-    def _at_rate(self, frequency: _Frequency, baud: int) -> Evidence | None:
+    def _at_rate(self, frequency: _Frequency, baud: int, longest_s: float) -> Evidence | None:
         hits = frequency.search(self.SYNC, baud, 0.8)
         if not hits:
             return None
@@ -183,6 +193,8 @@ class Pocsag:
             soft = frequency.after(hit, first, 512, baud)
             bits, good = _repair((soft > 0).astype(np.uint8).reshape(16, 32))
             good &= first + 32 * symbol * np.arange(1, 17) < frequency.sum.size
+            if longest_s < 576 / baud and not _has_run(good[None], self.WORDS_NEEDED)[0]:
+                continue
             if good.sum() >= self.WORDS_NEEDED:
                 batches.append(hit)
                 words.append(bits)
@@ -190,7 +202,7 @@ class Pocsag:
         facts: dict[str, FactValue] = {"rate": baud}
         if not batches:
             count = _spaced(hits, (self.BATCH * symbol,), symbol)
-            if count < 2:
+            if count < 2 or longest_s < 576 / baud:
                 return None
             facts |= {"batches": count, "carries": "paging"}
             return Evidence("pocsag", Certainty.MEASURED, score_count(count, 2), facts)
@@ -201,6 +213,7 @@ class Pocsag:
             "carries": "paging" if busy else "idle",
         }
         good_words = int(np.sum(passed))
+        facts["checked_words"] = good_words
         score = score_count(good_words, self.WORDS_NEEDED)
         return Evidence("pocsag", Certainty.DECODED, score, facts, content=text)
 
@@ -252,13 +265,14 @@ def _numbers(parts: list[Bits]) -> str:
 
 class Flex:
     name = "flex"
-    version = 1
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("flex",)
     needs: tuple[str, ...] = ()
     facts = {  # noqa: RUF012 - the interface asks for a plain attribute
         "rate": Fact("bit/s", 1600, 6400),
         "levels": Fact("levels", 2, 4),
+        "checked_words": Fact("", 1, 100_000),
         "frames": Fact("frames", 1, 10_000),
         "deviation": Fact("Hz", *DEVIATION_HZ),
     }
@@ -283,6 +297,7 @@ class Flex:
         symbol = frequency.rate_hz / self.BAUD
         frames: list[tuple[_Hit, int]] = []
         checked = words = 0
+        short = subject.candidate.longest_s < 112 / self.BAUD
         for hit in frequency.search(self.MARKER, self.BAUD, 0.75):
             start = hit.at - 16 * symbol
             if not frequency.holds(start, 64, self.BAUD):
@@ -293,13 +308,17 @@ class Flex:
             frames.append((hit, mode))
             if self._information(frequency, hit, start + 80 * symbol):
                 checked += 1
-                words += self._words(frequency, hit, start + 112 * symbol, self.MODES[mode][0])
+                words += self._words(
+                    frequency, hit, start + 112 * symbol, self.MODES[mode][0], short
+                )
         if not frames:
             return
         # Noise matches the 64 bits of a sync word in under one recording in 10^5, and the frame information after it
         # then passes its code and checksum about once in 1,000 tries.
         spaced = _spaced([f[0] for f in frames], (self.FRAME_S * frequency.rate_hz,), 2 * symbol)
         if not checked and spaced < 2:
+            return
+        if not words and short:
             return
         modes = [mode for _, mode in frames]
         baud, levels = self.MODES[max(modes, key=modes.count)]
@@ -310,6 +329,8 @@ class Flex:
             "deviation": round(float(np.median([f[0].deviation_hz for f in frames]))),
             "carries": "paging",
         }
+        if checked:
+            facts["checked_words"] = checked + words
         if checked and not words:
             facts["carries"] = "idle"
         sure = Certainty.DECODED if checked else Certainty.MEASURED
@@ -337,7 +358,9 @@ class Flex:
         total = sum((value >> k) & 15 for k in range(0, 21, 4))
         return bool(good[0]) and total & 15 == 15 and (value >> 4) & 15 < 15
 
-    def _words(self, frequency: _Frequency, hit: _Hit, first: float, baud: int) -> int:
+    def _words(
+        self, frequency: _Frequency, hit: _Hit, first: float, baud: int, require_run: bool
+    ) -> int:
         """Good code words in the first phase. Its bit is the sign of the symbol at every speed."""
         short = frequency.rate_hz / baud
         # first is the middle of a slow symbol; the second sync takes 25 ms at the new speed
@@ -348,7 +371,10 @@ class Flex:
         bits = (soft > 0).astype(np.uint8).reshape(11, 32, 8).transpose(0, 2, 1).reshape(-1, 32)
         inside = (times < frequency.sum.size - 1).reshape(11, 256).all(axis=1)
         _, good = _repair(bits)
-        blocks = good.reshape(11, 8).sum(axis=1) * inside
+        good = good.reshape(11, 8)
+        if require_run:
+            inside &= _has_run(good, 4)
+        blocks = good.sum(axis=1) * inside
         return int(blocks[blocks >= 4].sum())
 
 

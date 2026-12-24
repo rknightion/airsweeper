@@ -59,3 +59,89 @@ def test_a_transmitter_on_for_two_seconds_with_nothing_said_is_a_carrier() -> No
     placed = [Placement(carrier, 433_200_000, 20.0, start_s=2.0, seconds=2.0)]
     found = analyse(placed, 433_000_000, 6.0, detectors=["carrier"])
     assert [o.named.type for o in found] == ["carrier"]
+
+
+@pytest.mark.parametrize("seed", [1, 3])
+def test_ethernet_needs_the_idle_spectrum(seed: int) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.interference import ethernet
+
+    wave = generators()["ethernet-100tx"]
+    wrong = replace(wave, make=partial(ethernet, shuffled=True))
+    for signal in (wave, wrong, None):
+        places = [Placement(signal, 150_008_450, 12)] if signal else []
+        found = analyse(
+            places, 150_000_000, 0.5, seed, rate_hz=4_800_000, detectors=["steady-comb"]
+        )
+        hits = [o for o in found if o.named.type == "ethernet-100tx"]
+        if signal is wave:
+            (observed,) = hits
+            assert observed.named.certainty == Certainty.MEASURED
+            assert len(observed.candidate.teeth) > 50
+            evidence = observed.findings[0].evidence
+            assert evidence and not evidence.content
+            assert float(evidence.facts["correlation"]) > 0.75
+            assert evidence.facts["spacing"] == pytest.approx(61_065, abs=1)
+        else:
+            assert not hits
+            if signal is wrong:
+                assert any(o.named.type == "comb-steady" for o in found)
+
+
+@pytest.mark.parametrize("line", [9805, 9803])
+def test_dmr_beacon_on_an_idle_ethernet_line(line: int) -> None:
+    from dataclasses import replace
+    from functools import partial
+
+    from airsweeper.synth.fourfsk import dmr_beacon
+    from airsweeper.synth.interference import ethernet
+
+    waves = generators()
+    idle = replace(waves["ethernet-100tx"], make=partial(ethernet, centre_line=line))
+    beacon = replace(waves["dmr"], make=dmr_beacon)
+    hz = 150_143_000
+    found = analyse(
+        [Placement(idle, hz, 4), Placement(beacon, hz, 42)],
+        150_000_000,
+        0.5,
+        rate_hz=4_800_000,
+        detectors=["steady-comb", "fourfsk"],
+    )
+    (comb,) = [o for o in found if o.named.type == "ethernet-100tx"]
+    assert len(comb.candidate.teeth) > 50
+    (signal,) = [o for o in found if o.named.type == "dmr"]
+    assert signal.named.certainty == Certainty.MEASURED and not signal.inside
+    assert signal.candidate.low_hz <= hz <= signal.candidate.high_hz
+    # On the faint harmonic only the burst is visible. On the strong
+    # harmonic the same candidate also contains a genuine steady line.
+    assert (signal.candidate.centre_hz in comb.candidate.teeth) == (line == 9803)
+
+
+def test_keyed_packet_on_a_steady_comb_tooth() -> None:
+    hz = 150_143_000
+    waves = generators()
+    found = analyse(
+        [
+            Placement(waves["comb-steady"], hz, 20),
+            Placement(waves["ook-device"], hz, 24, seconds=0.29),
+        ],
+        150_000_000,
+        1.0,
+        detectors=["steady-comb", "srd"],
+    )
+    (comb,) = [o for o in found if o.named.type == "comb-steady"]
+    (signal,) = [o for o in found if o.named.type == "ook-device"]
+    assert signal.named.certainty == Certainty.MEASURED and not signal.inside
+    assert signal.candidate.centre_hz in comb.candidate.teeth
+
+
+@pytest.mark.parametrize("seconds", [0.0, 0.01])
+def test_truncated_beacon_and_comb(seconds: float) -> None:
+    from airsweeper.synth.fourfsk import dmr_beacon
+    from airsweeper.synth.interference import ethernet
+
+    rng = np.random.default_rng(1)
+    assert ethernet(rng, seconds).size == round(seconds * 4_800_000)
+    assert dmr_beacon(rng, seconds).size == round(seconds * 48_000)
