@@ -149,3 +149,28 @@ def test_both_pulse_shapes_in_noise(gaussian: bool) -> None:
     channel.iq = mix([Placement(wave, 940, 10)], 0, 25000, channel.seconds, rng)
     (hit,) = Telemetry().examine(channel, Context(0, 25000, channel.seconds))
     assert hit.facts["bytes"] == 26
+
+
+@pytest.mark.parametrize(("name", "field"), [("ffsk-3b28", "frames"), ("pulse-12", "repeats")])
+def test_unchecked_patterns(name: str, field: str) -> None:
+    observed = harness.assert_named(
+        name, Certainty.MEASURED, rate_hz=400_000, detectors=["telemetry"]
+    )
+    hit = harness.evidence(observed, name)
+    assert hit and hit.certainty == Certainty.MEASURED and set(hit.facts) == {field}
+    maker = telemetry.ffsk if name == "ffsk-3b28" else telemetry.pulse_train
+    wrong = partial(repeat, rate_hz=48_000, burst=partial(maker, bad=True), pause_s=(1, 1))
+    valid = generators()[name]
+    for error in (-0.01, 0, 0.01):
+        for wave in (None, valid, replace(valid, make=wrong)):
+            places = (
+                [Placement(replace(wave, rate_hz=wave.rate_hz * (1 + error)), 650, 20)]
+                if wave
+                else []
+            )
+            spans = (Span(0, 1),)
+            candidate = Candidate(0, -5500, 5500, 0, 24, -30, 1, spans)
+            iq = mix(places, 0, 50000, 1, np.random.default_rng(90))
+            channel = Channel(candidate, 50000, iq, spans, 0.0001)
+            found = list(Telemetry().examine(channel, Context(0, 50000, 1)))
+            assert [e.type for e in found] == ([name] if wave is valid else [])

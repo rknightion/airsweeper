@@ -21,3 +21,19 @@ told_by = "marker"
 description = "Continuous four-level data at 4800 symbols per second. The receiver checks HDLC frame boundaries and the frame check sequence."
 widths_hz = [3500, 18000]
 waveform = ["constant_envelope"]
+
+[ffsk-3b28]
+label = "FFSK with 3B28 sync"
+kind = "signal"
+told_by = "marker"
+description = "Audio tones at 1200 and 1800 Hz on FM, alternating training symbols and a 3B28 marker. The marker alone does not identify the service."
+widths_hz = [2000, 18000]
+waveform = ["constant_envelope"]
+
+[pulse-12]
+label = "Repeated twelve-cell signalling"
+kind = "signal"
+told_by = "marker"
+description = "A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum."
+widths_hz = [2000, 18000]
+waveform = ["constant_envelope"]

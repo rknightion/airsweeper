@@ -145,3 +145,10 @@ kind = "signal"
 told_by = "marker"
 parent = "short-range-device"
 description = "The format B marker and a checksum over a complete frame at 2400 or 4800 baud. No readings are kept."
+
+[fsk-2504]
+label = "FSK telemetry with 2504 prefix"
+kind = "signal"
+told_by = "marker"
+parent = "short-range-device"
+description = "A 128-bit frame at 100000 baud with alternating training symbols and a relationship between three fields. No checksum is known."

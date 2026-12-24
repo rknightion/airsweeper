@@ -24,6 +24,14 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[fsk-2504]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [fsk-device]
 experimental = false
 weak = false

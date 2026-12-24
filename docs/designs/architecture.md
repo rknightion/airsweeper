@@ -114,6 +114,8 @@ These checks run in process and have synthetic tests. None needs another program
     frame when there are enough samples. A shorter valid check inside a longer packet is insufficient.
 *   The 2400 baud paired tones must dominate in turn during training and sync. The twelfth byte
     must match the low byte of the sum of the first eleven.
+*   For the 100,000 baud pattern with prefix 2504, the reader checks the alternating training
+    sequence, frame size and three related bits. That is a measurement. It has no known checksum.
 *   The 23,000 baud hopper decoder aligns to 64 alternating bits and Si443x sync. It keeps the clock
     running across the long low tone. The length in the header and CRC-16/ARC over the body must agree.
 *   The V.23 decoder demodulates FM and distinguishes 1300 Hz from 2100 Hz. It checks the idle marks,
@@ -130,7 +132,10 @@ parity block before the frame CRC. It makes no error corrections. A run of idle 
 the continuous four-level telemetry channel from a chance HDLC checksum match. The HDLC reader takes
 bits after line decoding, so packet radio and telemetry can share the stuffing and checksum checks.
 The PN9 test pattern shares its marker with mode N. Only a match across the long sequence earns a
-measured name. None of these readers reports readings or identities.
+measured name. The telemetry reader recognises 1200 baud FFSK by its two audio tones, alternating
+lead and 3B28 marker. It also measures twelve-cell pulse trains that repeat unchanged at least
+four times on a common grid. These two structures do not prove a protocol or verify a message.
+None of these readers reports readings or identities.
 
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general

@@ -80,6 +80,7 @@ def _found(wave: Generator, seconds: float) -> list[tuple[str, Certainty, dict[s
         ("zwave", Certainty.DECODED),
         ("x3d", Certainty.DECODED),
         ("zigbee-subghz", Certainty.MEASURED),
+        ("fsk-2504", Certainty.MEASURED),
         ("sigfox", Certainty.MEASURED),
         ("ook-device", Certainty.MEASURED),
         ("fsk-device", Certainty.MEASURED),
@@ -297,6 +298,7 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
         "e9ca",
         "paired-fsk",
         "cc-76800",
+        "fsk-2504",
         "mbus-n-b",
         "paired-2400",
         "fhss-23000",
@@ -334,7 +336,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
     assert not read(None)
     assert not read(generators()["fsk-device"])
     (hit,) = read(generator)
-    assert hit.certainty == (Certainty.DECODED)
+    assert hit.certainty == (Certainty.MEASURED if name == "fsk-2504" else Certainty.DECODED)
     if name == "x3d":
         return
 
@@ -353,6 +355,7 @@ def test_packet_with_tuning_error_and_lookalikes(name: str) -> None:
         "paired-fsk": synth.paired_packet,
         "paired-2400": synth.paired_slow,
         "cc-76800": synth.cc_fast,
+        "fsk-2504": synth.pattern,
         "mbus-n-b": synth.mbus_n_b,
         "fhss-23000": synth.hopper_packet,
         "mbus-2400": synth.mbus_2400,
@@ -453,6 +456,7 @@ def test_ramses_length_after_one_address_and_one_parameter(malformed: bool) -> N
         ("paired-fsk", 19_200, 43),
         ("paired-2400", 2400, 12),
         ("cc-76800", 76800, 255),
+        ("fsk-2504", 100000, 16),
         ("mbus-n-b", 2400, 256),
         ("mbus-n-b", 4800, 256),
         ("fhss-23000", 23_000, 64),
@@ -474,6 +478,7 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
     makers = {
         "e9ca": partial(synth.e9ca, payload=255),
         "cc-76800": partial(synth.cc_fast, payload=255),
+        "fsk-2504": synth.pattern,
         "paired-2400": synth.paired_slow,
         "mbus-n-b": partial(synth.mbus_n_b, size=256, baud=int(baud)),
         "paired-fsk": synth.paired_packet,
@@ -501,7 +506,9 @@ def test_packet_clock_tolerance(name: str, baud: float, size: int, error: float)
             assert not hits
             continue
         (hit,) = hits
-        assert hit.type == name and hit.certainty == (Certainty.DECODED)
+        assert hit.type == name and hit.certainty == (
+            Certainty.MEASURED if name == "fsk-2504" else Certainty.DECODED
+        )
         assert hit.facts["bytes"] == size
         assert hit.facts["frames"] == 1
         assert hit.facts["rate"] == pytest.approx(baud * (1 + error), rel=0.001)

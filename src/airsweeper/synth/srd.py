@@ -466,6 +466,17 @@ def _cc_body(rng: np.random.Generator, bad: bool, payload: int) -> list[int]:
     return [v ^ m for v, m in zip(frame, mask, strict=True)]
 
 
+def pattern(rng: np.random.Generator, *, bad: bool = False) -> IQ:
+    data = random_bits(rng, 128)
+    data[:16] = _bits([0x25, 0x04])
+    seq = int(rng.integers(16))
+    data[24:28] = bits_of(seq, 4)
+    data[23] = int(seq % 4 == 3) ^ int(bad)
+    data[30:32] = bits_of((seq + 1) % 4, 2)
+    bits = np.concatenate([_bits([0x55] * 4), data])
+    return gfsk(bits, 5, 500_000, 46_000, 0.5)
+
+
 def paired_slow(rng: np.random.Generator, *, bad: bool = False, lead: bool = True) -> IQ:
     body = list(rng.bytes(11))
     lead_bits = _bits([0xAA] * 3) if lead else random_bits(rng, 24)
@@ -633,6 +644,7 @@ GENERATORS = (
     _generator(
         "paired-2400", 384_000, 135_000, (868_100_000, 868_500_000), paired_slow, (0.2, 0.4)
     ),
+    _generator("fsk-2504", 500_000, 180_000, (433_400_000, 434_000_000), pattern, (0.2, 0.4)),
     _generator("cc-76800", 384_000, 155_000, (868_100_000, 868_500_000), cc_fast, (0.2, 0.4)),
     _generator("mbus-n-b", 48_000, 10_000, (169_400_000, 169_475_000), mbus_n_b, (0.3, 0.5)),
     _generator("si443x", 480_000, 105_000, (434_200_000, 434_200_000), si443x, (0.2, 0.4)),
