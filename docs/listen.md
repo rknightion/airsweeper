@@ -1,5 +1,5 @@
 ---
-description: Export clear digital voice calls and checked positions from recordings you may use.
+description: Export analogue and clear digital voice calls and checked positions from recordings you may use.
 kind: guide
 reader: operator
 ---
@@ -8,7 +8,7 @@ reader: operator
 
 Run `listen` only on recordings you have authority to decode. It saves speech, identifiers, times and positions in a private folder. Read [law and privacy](law-and-privacy.md) first.
 
-Install airsweeper on the computer holding the recordings. Install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
+Install airsweeper on the computer holding the recordings. For digital voice install [dsd-fme](https://github.com/lwvmobile/dsd-fme) with support for per-call WAV files, its event journal and Codec2 for M17. Install [FFmpeg](https://ffmpeg.org/) with the libmp3lame encoder for MP3 or the AAC encoder for AAC. Check the [licences and patent notice](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md) before installing. These are separate programs on your PATH. The standard container omits them. APRS works without either program.
 
 Give the centre frequency in MHz. To include extra recordings, repeat `--in` with a folder, a metadata file or its data file. For example, with invented frequencies and dates, run
 
@@ -19,6 +19,48 @@ airsweeper listen 440 440.025 --in archive --in cuts --out channel-audio \
 ```
 
 The first command looks in the recordings under `--data` or `AIRSWEEPER_DATA` and writes MP3s under `calls`. The second command also searches two folders and restricts the input interval. Give the UTC offset in both times. The end is exclusive.
+
+## Save analogue transmissions
+
+Choose a mode explicitly, for example `airsweeper listen 440 --mode amateur-fm`.
+These modes require FFmpeg alone. To keep each file and its measurements in a
+private database, add `--database calls/listen.db`.
+
+| Mode | Channel width | De-emphasis |
+| --- | --- | --- |
+| `airband-am` | 8 kHz | none |
+| `am`, `military-am` | 10 kHz | none |
+| `nfm`, `business-fm`, `short-fm` | 12.5 kHz | 300 µs |
+| `amateur-fm`, `repeater-fm` | 15 kHz | 300 µs |
+| `marine-fm` | 18 kHz | 300 µs |
+| `usb`, `lsb` | 3 kHz on the chosen side of the supplied carrier | none |
+| `broadcast-fm` | 200 kHz, mono | 50 µs |
+
+Give the suppressed carrier frequency for sideband speech. Broadcast FM needs
+100 kHz of usable recording bandwidth on each side of the centre. Squelch tests
+20 ms blocks and keeps up to
+80 ms either side of each transmission. A transmission must span at least 100 ms.
+The reader filters and levels each file and rejects unmodulated carriers. It checks
+longer narrow channels for speech. Weak calls and short access tones can be missed.
+
+The call fields include the file start, carrier onset, duration, input level in
+dBFS and any recognised `ctcss_hz` or `dcs_code`. Sort by `snr_db` to find poor
+audio. This estimates signal to noise after demodulation and before de-emphasis,
+using a nearby noise band or the opposite sideband. Adjacent signals can lower it.
+For long calls the reader reports the strongest qualifying four-second window,
+including any access tone found there. It keeps one gain and one file per call.
+Memory use stays bounded. Allow scratch space for filtered samples and a mono
+WAV, about 1.04 GB per hour of broadcast FM or 173 MB per hour of narrow audio.
+
+## Keep a digital squelch code without speech
+
+Run `airsweeper listen 440 --mode dcs --database calls/listen.db --save-data`.
+This stores signalling alone, even where squelch rejects the audio. Each run
+needs four matching 23-bit words out of five and a valid Golay check. The
+reader measures the bit rate and frequency offset. A continuous code has no
+start marker. Other rotations or the opposite polarity can represent the
+same waveform. The row keeps alternative readings alongside the preferred
+three-digit octal code. No station identity can be inferred from that code.
 
 ## Reuse the decoder on Linux
 
@@ -40,7 +82,7 @@ to retry with the standalone decoder. Use separate output folders to compare bot
 
 ## What it reads
 
-Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel in the largest recording, plus the decoder's temporary files.
+Use one-channel SigMF with a sample rate, frequency and start time. The reader follows links and accepts plain or zstd-compressed samples in `ci8`, `ci16_le` and `cf32_le`. An index in `listen.sqlite` under the data folder caches folder listings and recording headers. You can remove it between runs. If a narrow recording covers a whole requested interval, the reader prefers it. It takes simultaneous channels from one transform of each block. Allow scratch space for 384 kB per second per selected channel (1.92 MB for broadcast FM) in the largest recording, plus the decoder's temporary files.
 
 The default `--mode auto` checks sync before running a decoder. To restrict the check, choose `dmr`, `dpmr`, `nxdn48`, `nxdn96`, `p25-1`, `p25-2`, `ysf`, `dstar`, `m17`, `x2-tdma` or `aprs`. A short fragment may have too few sync words. For trunked systems you need recordings of the voice channels. A control channel alone cannot supply audio. Phase 2 decoding can also require system parameters unavailable in a voice cut.
 
@@ -89,7 +131,7 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 
 ## Decode a channel in memory
 
-An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
+An offline worker can call the same reader with a one-dimensional `complex64` array at 48,000 samples a second, or 240,000 for `broadcast-fm`. Set `cut.start` to the time of the first sample, with its UTC offset. Use a separate cut for each gap. `cut.rate` and `cut.first` describe the original recording. The reader never opens that recording.
 
 ```python
 from airsweeper.listen import decode_channel
@@ -99,7 +141,7 @@ batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
 
 This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Only clear calls have audio files. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
 
-For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at 48 kHz. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
+For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at its input rate. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
 
 ## Search a private copy
 

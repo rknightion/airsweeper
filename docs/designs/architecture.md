@@ -25,7 +25,9 @@ per busy channel thread. It passes the same arguments and a private directory de
 Unix socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
-`listen.decode_channel` accepts a contiguous array at that same rate. The command passes a memory
+`listen.decode_channel` accepts a contiguous array at that same rate, except for mono
+broadcast FM at 240 kHz. Explicit analogue modes use the same bank and call writer.
+They run squelch, demodulation and tone measurements in process. The command passes a memory
 map. An offline worker can pass samples straight from a channel bank. Both get the same batch of
 calls, checked positions, messages and retry offsets. The caller publishes audio before saving the batch.
 With SQLite output selected, listen_store writes a separate private WAL database in short batches.
