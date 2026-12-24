@@ -372,9 +372,12 @@ def si443x(
 ) -> IQ:
     """Si443x with RadioHead headers, or a fixed length known to the receiver."""
     body = [*rng.bytes(4), payload if length else 255, *rng.bytes(payload)]
+    return gfsk(si443x_bits(body, bad), 480_000 // baud, 480_000, 40_000, 0)
+
+
+def si443x_bits(body: Sequence[int], bad: bool = False) -> Bits:
     check = crc(_bits(body), 0x8005, 16) ^ int(bad)
-    bits = _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
-    return gfsk(bits, 480_000 // baud, 480_000, 40_000, 0)
+    return _bits([0xAA] * 6 + [0x2D, 0xD4, *body, check >> 8, check & 255])
 
 
 def telemetry(rng: np.random.Generator, *, bad: bool = False, sequence: int | None = None) -> IQ:
@@ -418,17 +421,20 @@ def _low_first(body: Sequence[int], polynomial: int, bad: bool) -> list[int]:
     return [check & 255, check >> 8]
 
 
+def hopper_bits(header: Sequence[int], body: Sequence[int], bad: bool = False) -> Bits:
+    return _bits([*header, *body, *_low_first(body, 0x8005, bad)])
+
+
 def hopper_packet(
     rng: np.random.Generator, *, bad: bool = False, length: int = 64, stuck_low: bool = False
 ) -> IQ:
     """One hop with isolated high symbols in a long run of the lower tone."""
     body = [*rng.bytes(3), *([0] * 55)]
     body[17] = 1
-    frame = [*rng.bytes(3), length, *body, *_low_first(body, 0x8005, bad)]
     if stuck_low:
-        # A header followed by an unmodulated low tone instead of a packet.
-        frame[4:] = [0] * 60
-    bits = _bits([0xAA] * 8 + [0x2D, 0xD4, *frame])
+        body = [0] * 58
+    packet = hopper_bits([*rng.bytes(3), length], body, bad)
+    bits = np.concatenate([_bits([0xAA] * 8 + [0x2D, 0xD4]), packet])
     return gfsk(bits, 8, 184_000, 11_500, 0)
 
 
@@ -447,13 +453,16 @@ def mbus_2400(
     return gfsk(bits, 20, 48_000, 2350, 0)
 
 
-def v23(rng: np.random.Generator, *, bad: bool = False, payload: int = 12) -> IQ:
-    body = list(rng.bytes(payload))
+def v23_bits(body: Sequence[int], bad: bool = False) -> Bits:
     frame = [1, *body, *_low_first(body, 0x1021, bad)]
     bits = [1] * 30
     for byte in frame:
         bits.extend([0, *bits_of(byte, 8)[::-1], 1])
-    tone = np.repeat(np.where(bits + [1] * 10, 1300.0, 2100.0), 40)
+    return np.array(bits + [1] * 10, np.uint8)
+
+
+def v23(rng: np.random.Generator, *, bad: bool = False, payload: int = 12) -> IQ:
+    tone = np.repeat(np.where(v23_bits(list(rng.bytes(payload)), bad), 1300.0, 2100.0), 40)
     audio = np.sin(2 * np.pi * np.cumsum(tone) / 48_000)
     return fm(1500 * audio, 48_000)
 

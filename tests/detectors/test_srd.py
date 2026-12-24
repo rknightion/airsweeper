@@ -494,3 +494,43 @@ def test_hopper_cannot_borrow_checksum_bits_across_a_gap() -> None:
     channel = Channel(c, rate, iq, spans, 0.0001)
     hits = srd.ShortRange().examine(channel, Context(0, rate, 2))
     assert not any(hit.type == "fhss-23000" for hit in hits)
+
+
+@pytest.mark.parametrize("case", ["zero-crc", "ones-crc", "zero-body", "ones-body"])
+@pytest.mark.parametrize("mode", ["length", "fixed", "ARC", "KERMIT"])
+def test_crc_extremes_are_valid_only_on_nonconstant_bodies(mode: str, case: str) -> None:
+    from airsweeper.synth import srd as synth
+
+    # Independent vectors for CRC-16/BUYPASS, ARC and KERMIT. The last
+    # two body octets give the desired CRC with the preceding test pattern.
+    size, zero, ones = {
+        "length": (15, "18ca", "f262"),
+        "fixed": (15, "c4e0", "2e48"),
+        "ARC": (58, "09ca", "5edf"),
+        "KERMIT": (12, "75ad", "545e"),
+    }[mode]
+    valid = case.endswith("crc")
+    if valid:
+        body = [0xA5] * (size - 2) + list(bytes.fromhex(zero if case == "zero-crc" else ones))
+        if mode == "length":
+            body[4] = size - 5
+    else:
+        body = [0 if case == "zero-body" else 255] * size
+    if mode == "ARC":
+        bits = synth.hopper_bits([1, 2, 3, 64], body)
+        accepted = srd._hopper_packet(bits)
+        check = bits[-16:]
+    elif mode == "KERMIT":
+        bits = synth.v23_bits(body)
+        accepted = bool(list(srd._v23(bits)))
+        check = bits[-30:-10].reshape(2, 10)[:, 1:9].ravel()
+    else:
+        bits = synth.si443x_bits(body)
+        frames = list(srd._si443x(bits, 9600 if mode == "length" else 4800))
+        accepted = bool(frames)
+        if valid:
+            assert [(f.mode, f.size) for f in frames] == [(mode, size)]
+        check = bits[-16:]
+    if valid:
+        assert np.all(check == int(case == "ones-crc"))
+    assert accepted == valid

@@ -477,6 +477,11 @@ def _toyota(bits: Bits) -> Iterator[_Frame]:
             yield _Frame("toyota-tpms", "CRC-8", True, size=9)
 
 
+def _has_transitions(body: bytes) -> bool:
+    """Reject a stuck tone across the checked bits. Every CRC value is possible."""
+    return any(body) and min(body) != 255
+
+
 def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
     for at in _find(bits, _bits("0010110111010100"), 0):
         # Include the alternating preamble in the test. A short sync and
@@ -493,7 +498,8 @@ def _si443x(bits: Bits, baud: float) -> Iterator[_Frame]:
             if end + 2 > len(data):
                 continue
             check = int.from_bytes(data[end : end + 2], "big")
-            if check not in (0, 65535) and _crc(data[:end], 0x8005, 0) == check:
+            body = data[:end]
+            if _has_transitions(body) and _crc(body, 0x8005, 0) == check:
                 yield _Frame("si443x", "length" if end == ends[0] else "fixed", True, size=end)
                 break
 
@@ -545,8 +551,7 @@ def _hopper_packet(bits: Bits) -> bool:
     return (
         len(packet) == 64
         and packet[3] == 64
-        # A low tone after the header reads as all zeros, including a valid zero CRC.
-        and any(packet[4:-2])
+        and _has_transitions(packet[4:-2])
         and _reflected(packet[4:-2], 0xA001) == int.from_bytes(packet[-2:], "little")
     )
 
@@ -650,7 +655,8 @@ def _v23(bits: Bits) -> Iterator[_Frame]:
             continue
         data = _pack(rows[:, 1:9][:, ::-1].ravel())
         check = int.from_bytes(data[-2:], "little")
-        if check and _reflected(data[1:-2], 0x8408) == check:
+        body = data[1:-2]
+        if _has_transitions(body) and _reflected(body, 0x8408) == check:
             yield _Frame("v23-kermit", "KERMIT", True, size=len(data))
 
 
