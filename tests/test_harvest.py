@@ -201,6 +201,33 @@ def test_saved_interval(tmp_path: Path) -> None:
         assert db.execute("select count(*) from observations").fetchone() == (len(actual),)
 
 
+def test_one_detector_result_counts_once(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from airsweeper import telemetry
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+    from airsweeper.synth.telemetry import four_level
+
+    iq = four_level(np.random.default_rng(9), 0.2)
+    meta = write_scene(tmp_path, "one", iq, CENTRE, 48_000)
+    plan = parse([f"{CENTRE}:15000:telemetry"])
+    work = decode.Work(tmp_path / "one.sigmf-meta", meta, plan, 0, False, tmp_path, True)
+    with patch.object(telemetry, "start") as start:
+        rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    result = rows[plan[0], 0]
+    assert result.frames == 1
+    assert [(kind, item["passed"]) for kind, item in result.output] == [("messages", True)]
+    job = start.return_value
+    job.outcome.assert_called_once_with("telemetry", 1)
+    job.rows.assert_called_once_with(1)
+    stats = job.stage.call_args.kwargs
+    assert (stats["results"], stats["passed"]) == (1, 1)
+
+
 def test_mixed_readers(tmp_path: Path) -> None:
     import numpy as np
 

@@ -689,20 +689,6 @@ def _scan(
                                     out.extend(
                                         events.messages(meta, channel, name, evidence, work.retain)
                                     )
-                                row.add(evidence)
-                                if best is None or evidence.certainty > best.certainty:
-                                    best = evidence
-                                if evidence.type in events.METADATA:
-                                    metadata_only = True
-                                    row.restrictions.append((0, 2**63 - 1))
-                                    protected.add((tune.centre, tune.width))
-                                    out.append(events.metadata(meta, channel, name, evidence))
-                                elif not restricted and not (
-                                    item.facts.get("encrypted") or item.facts.get("protected")
-                                ):
-                                    out.extend(
-                                        events.messages(meta, channel, name, evidence, work.retain)
-                                    )
                     # A stateful reader may require earlier input to verify a
                     # selected event. Never publish or checkpoint this prefix.
                     if saved and saved.get("warm_up"):
