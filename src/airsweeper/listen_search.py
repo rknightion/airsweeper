@@ -117,6 +117,49 @@ def _source(path: Path):
     return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
 
 
+def _replace_recording(pg, owner, rid, digest):
+    """A sealed recording owns the entire batch. Nothing else can share its rows."""
+    prior = pg.execute(
+        "SELECT recording_id FROM harvest_source WHERE source=%s", (owner,)
+    ).fetchone()
+    if prior and prior[0] != rid:
+        raise ValueError("recording identity changed")
+    pg.execute(
+        """INSERT INTO harvest_source VALUES(%s,%s,%s)
+        ON CONFLICT(source) DO UPDATE SET digest=excluded.digest""",
+        (owner, rid, digest),
+    )
+    if prior:
+        pg.execute(
+            """CREATE TEMP TABLE removed ON COMMIT DROP AS
+              SELECT id FROM event WHERE recording_id=%s""",
+            (rid,),
+        )
+        pg.execute("""INSERT INTO harvest_transcript SELECT e.event_key,d.text,d.text_hash
+            FROM removed r JOIN event e ON r.id=e.id JOIN document d ON d.event_id=e.id
+            WHERE d.part='transcript' AND e.kind='call' AND NOT e.encrypted
+            ON CONFLICT(event_key) DO UPDATE SET body=excluded.body,body_hash=excluded.body_hash""")
+        pg.execute("""CREATE TEMP TABLE affected_party ON COMMIT DROP AS
+            SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id""")
+        pg.execute("DELETE FROM event USING removed WHERE event.id=removed.id")
+        pg.execute("DELETE FROM batch WHERE recording_id=%s", (rid,))
+    _, start, sql = _sql("fill").partition("-- Begin typed events")
+    body, boundary, remaining = sql.partition("-- Hourly rollup")
+    _, parties, remaining = remaining.partition("-- Repair parties")
+    repair, end, _ = remaining.partition("-- Whole replica cleanup")
+    if not all((start, boundary, parties, end)):
+        raise ValueError("missing scoped import boundary")
+    pg.execute(body, prepare=False)
+    pg.execute("""INSERT INTO batch(recording_id,decoder_id,source_key,rows)
+          SELECT rid,did,min(event_key),count(*) FROM ready GROUP BY rid,did;
+        INSERT INTO document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+          SELECT r.eid,'transcript',r.t,r.hz,r.pid,h.body,h.body_hash
+          FROM ready r JOIN harvest_transcript h USING(event_key)
+          WHERE kind='call' AND v->>'encrypted'='0' ON CONFLICT(event_id,part) DO NOTHING""")
+    if prior:
+        pg.execute(repair, prepare=False)
+
+
 def sync(
     pg,
     path: Path,
@@ -124,9 +167,11 @@ def sync(
     invalidated: set[str] | None = None,
     recording: int | None = None,
     owner: str | None = None,
+    part: str = "all",
+    digest: str | None = None,
 ):
     """For a sealed recording, scope the source and every input table together."""
-    if recording is not None and not owner:
+    if (recording is not None or part != "all") and not owner:
         raise ValueError("scoped recording needs an independent owner")
     source = owner or _source(path)
     counts = [0, 0, 0]
@@ -136,6 +181,18 @@ def sync(
         pg.transaction(),
     ):
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        cluster = pg.execute("SELECT to_regclass('radio.harvest_source')").fetchone()[0] is not None
+        if bool(owner) != cluster:
+            raise ValueError("use a separate schema for single-source recordings")
+        if owner and (not digest or part != "events"):
+            raise ValueError("need a sealed calls and messages source")
+        if (
+            owner
+            and pg.execute(
+                "SELECT 1 FROM harvest_source WHERE source=%s AND digest=%s", (owner, digest)
+            ).fetchone()
+        ):
+            return counts
         if recording is not None:
             # Filtering views keep message positions and call transcripts on the ordinary import path.
             for table in ("recordings", "calls", "messages", "observations"):
@@ -190,21 +247,24 @@ def sync(
                     r["rate"],
                 ),
             ).fetchone()[0]
-        for table in ("messages", "calls", "observations"):
+        tables = {"events": ("messages", "calls"), "all": ("messages", "calls", "observations")}
+        for table in tables[part]:
             for chunk in batched(_rows(db, table), 2048, strict=False):
                 stamp = max(path.stat().st_mtime, _wal_time(path))
                 with activity("sync", max(0, time.time() - stamp)) as totals, pg.cursor() as cur:
                     keys = [v[0] for v in chunk]
-                    past = {
-                        uid.hex: d
-                        for uid, d in cur.execute(
-                            "SELECT uid,digest FROM import_source WHERE source=%s AND uid=ANY(%s::uuid[])",
-                            (source, keys),
-                        )
-                    }
-                    with cur.copy("COPY seen FROM STDIN") as copy:
-                        for key in keys:
-                            copy.write_row((key,))
+                    past = {}
+                    if not owner:
+                        past = {
+                            uid.hex: d
+                            for uid, d in cur.execute(
+                                "SELECT uid,digest FROM import_source WHERE source=%s AND uid=ANY(%s::uuid[])",
+                                (source, keys),
+                            )
+                        }
+                        with cur.copy("COPY seen FROM STDIN") as copy:
+                            for key in keys:
+                                copy.write_row((key,))
                     changed = [item for item in chunk if past.get(item[0]) != item[1]]
                     if changed:
                         if produced:
@@ -230,6 +290,11 @@ def sync(
         if not owner and db.execute("pragma foreign_key_check").fetchone():
             raise ValueError("inconsistent source")
         db.rollback()
+        if owner:
+            if len(recs) != 1:
+                raise ValueError("recording lacks a start time")
+            _replace_recording(pg, owner, next(iter(recs.values())), digest)
+            return counts
         pg.execute(
             """INSERT INTO import_source SELECT %s,uid,digest FROM incoming
           ON CONFLICT(source,uid) DO UPDATE SET digest=excluded.digest""",
@@ -255,29 +320,21 @@ def sync(
         ).rowcount
         calls_changed = False
         if counts[1] or counts[2]:
-            if pg.execute(
-                """SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
-                         WHERE i.event_key<>e.event_key OR (%s AND i.rid<>e.recording_id))""",
-                (bool(owner),),
-            ).fetchone()[0]:
+            if pg.execute("""SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
+                         WHERE i.event_key<>e.event_key)""").fetchone()[0]:
                 raise ValueError("event key collision")
             pg.execute("INSERT INTO changed SELECT uid FROM incoming")
             calls_changed = pg.execute("""SELECT EXISTS(SELECT FROM incoming WHERE kind='call')
                 OR EXISTS(SELECT FROM changed JOIN event USING(uid) WHERE kind='call')""").fetchone()[
                 0
             ]
-            fill = _sql("fill")
-            if owner:
-                fill, marker, _ = fill.partition("-- Whole replica cleanup")
-                if not marker:
-                    raise ValueError("missing scoped import boundary")
-            pg.execute(fill, prepare=False)
+            pg.execute(_sql("fill"), prepare=False)
         if pg.execute("SELECT to_regclass('radio.event_uid')").fetchone()[0] is None:
             pg.execute(_sql("indexes"), prepare=False)
         from airsweeper.listen_conversations import VERSION, rebuild
 
         # Keep the idle sync loop read-only for an up-to-date conversation index.
-        if not owner and (
+        if (
             calls_changed
             or pg.execute("SELECT to_regclass('radio.conversations')").fetchone()[0] is None
             or pg.execute("SELECT version FROM conversations LIMIT 1").fetchone()

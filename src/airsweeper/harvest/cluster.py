@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,8 +34,8 @@ def settings(path):
         cfg["lease_seconds"] < 5
         or cfg["workers"] > 64
         or cfg.get("reserve_bytes", 0) < 0
-        or cfg.get("timeout_seconds", 194400) <= 0
-        or type(cfg["gpu"]) is not bool
+        or cfg.get("timeout_seconds", 3600) <= 0
+        or cfg.get("idle_seconds", 1500) <= 0
         or min(cfg["floor_bytes"], cfg["result_floor_bytes"]) < 0
     ):
         raise ValueError("invalid node settings")
@@ -62,6 +63,21 @@ class Child:
     paused: bool = False
     began: float = field(default_factory=time.monotonic)
     frozen: float = 0
+    oom: int = 0
+    last: float = field(default_factory=time.monotonic)
+    tick: float = 0
+
+    def stalled(self, cfg):
+        with suppress(FileNotFoundError):
+            data = (self.root / "clock").read_bytes()
+            if len(data) == 16:
+                tick = struct.unpack("dd", data)[0]
+                if tick != self.tick:
+                    self.last = time.monotonic()
+                    self.tick = tick
+        return time.monotonic() - self.last > cfg.get(
+            "idle_seconds", 1500
+        ) or time.monotonic() - self.began > cfg.get("timeout_seconds", 3600)
 
     def signal(self, sig):
         with suppress(ProcessLookupError):
@@ -69,12 +85,13 @@ class Child:
 
 
 def start(root, slot, lock):
+    oom = memory_kills()
     proc = subprocess.Popen(
         [sys.executable, "-BsP", "-m", "airsweeper.harvest.recording", str(root)],
         pass_fds=(lock.fileno(),),
         start_new_session=True,
     )
-    return Child(root, proc, slot)
+    return Child(root, proc, slot, oom=oom)
 
 
 def setup(cfg, plan, entry, lease, slot, spool):
@@ -93,7 +110,16 @@ def reconcile(pg, plan, cfg, root, lease):
     receipt = progress.read(root / "receipt.json")
     if not receipt:
         return False
-    if leases.recover(pg, plan, cfg["node"], lease.ordinal, lease.attempt, receipt["digest"]):
+    if leases.recover(
+        pg,
+        plan,
+        cfg["node"],
+        lease.ordinal,
+        lease.attempt,
+        receipt["digest"],
+        fetched=receipt.get("fetched", 0),
+        published=receipt.get("published", 0),
+    ):
         shutil.rmtree(root)
     else:
         root.rename(root.with_suffix(".stale"))
@@ -111,67 +137,144 @@ def recovery(pg, plan, cfg, spool, lock, active):
         if lease in active or reconcile(pg, plan, cfg, root, lease):
             continue
         if (root / "result/manifest.json").exists():
+            if not leases.heartbeat(pg, plan, cfg, [lease]):
+                root.rename(root.with_suffix(".stale"))
+                continue
             if len(active) >= cfg["workers"]:
                 return False
             active[lease] = start(root, spec["slot"], lock)
         else:
-            leases.finish(pg, plan, cfg["node"], lease.ordinal, lease.attempt)
+            leases.finish(pg, plan, cfg["node"], lease.ordinal, lease.attempt, stopped=True)
             root.rename(root.with_suffix(".interrupted"))
     return True
 
 
-def supervise(pg, cfg, plan, entries, spool, active, lock, restoring):
-    """No database transaction spans a child, a file transfer or waiting for a result."""
+def reap(child):
+    child.signal(signal.SIGKILL)
+    child.proc.wait(timeout=10)
+
+
+def freeze(child, paused):
+    if child.paused == paused:
+        return
+    if child.paused:
+        child.began += time.monotonic() - child.frozen
+        child.last += time.monotonic() - child.frozen
+    else:
+        child.frozen = time.monotonic()
+    child.paused = paused
+    child.signal(signal.SIGSTOP if paused else signal.SIGCONT)
+
+
+def memory_kills():
+    """Use the cgroup v2 OOM counter to distinguish an operator kill from a memory kill."""
+    try:
+        group = Path("/proc/self/cgroup").read_text().split("0::")[1].splitlines()[0]
+        base = Path("/sys/fs/cgroup")
+        events = base / group.lstrip("/") / "memory.events"
+        if not events.exists():
+            events = base / "memory.events"
+        return int(dict(line.split() for line in events.read_text().splitlines())["oom_kill"])
+    except OSError, KeyError, IndexError, ValueError:
+        return 0
+
+
+def clean_marks(pg, plan, spool, active, cfg):
+    leftovers = [p for p in spool.iterdir() if p.suffix in (".stale", ".interrupted")]
+    pending = (
+        {int(p.name) for p in (spool / "marks").glob("*") if p.name.isdecimal()}
+        | {int(p.name.split("-")[0]) for p in leftovers}
+    ) - {x.ordinal for x in active}
+    if pending:
+        for (i,) in pg.execute(
+            "SELECT ordinal FROM radio.harvest_job WHERE plan=%s AND state='done' AND ordinal=ANY(%s::int[])",
+            (plan, list(pending)),
+        ):
+            folder = spool / "marks" / str(i)
+            if folder.exists():
+                with (folder / "lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(folder)
+            for path in leftovers:
+                if path.name.startswith(f"{i}-"):
+                    if (path / "result/manifest.json").exists():
+                        if active:
+                            continue
+                        target = Path(progress.read(path / "attempt.json")["target"])
+                        bundles.quarantine(path, path / "result", target, cfg["result_floor_bytes"])
+                    else:
+                        shutil.rmtree(path)
+
+
+def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
+    """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
     mode = leases.mode_of(pg, plan, node)
-    leases.heartbeat(pg, plan, cfg, active)
+    renewed = leases.heartbeat(pg, plan, cfg, active)
     for lease, child in list(active.items()):
+        root = child.root
+        if (lease.ordinal, lease.attempt) not in renewed:
+            reap(child)
+            if not reconcile(pg, plan, cfg, root, lease):
+                root.rename(root.with_suffix(".stale"))
+            del active[lease]
+            continue
         timeout = False
+        stopping = mode == "stop"
         if child.proc.poll() is None:
-            if child.paused != (mode == "pause"):
-                if child.paused:
-                    child.began += time.monotonic() - child.frozen
-                else:
-                    child.frozen = time.monotonic()
-                child.paused = not child.paused
-                child.signal(signal.SIGSTOP if child.paused else signal.SIGCONT)
+            freeze(child, mode == "pause")
             timeout = (
                 not child.paused
-                and time.monotonic() - child.began > cfg.get("timeout_seconds", 194400)
-                and not (child.root / "result/manifest.json").exists()
+                and child.stalled(cfg)
+                and not (root / "result/manifest.json").exists()
             )
-            if mode != "stop" and not timeout:
+            if not stopping and not timeout:
                 continue
-            child.signal(signal.SIGKILL)
-            child.proc.wait(timeout=10)
-        root = child.root
+            reap(child)
         if not reconcile(pg, plan, cfg, root, lease):
-            if (root / "result/manifest.json").exists() and not (root / "error.json").exists():
-                if mode != "stop":
-                    active[lease] = start(root, child.slot, lock)
-                    continue
-            else:
-                error = "Timeout" if timeout else progress.read(root / "error.json").get("error")
-                if not error and lease.attempt >= 3 and mode != "stop":
-                    error = "WorkerExit"
-                leases.finish(pg, plan, node, lease.ordinal, lease.attempt, error=error)
-                root.rename(root.with_suffix(".interrupted"))
+            sealed = (root / "result/manifest.json").exists()
+            error = None if timeout else progress.read(root / "error.json").get("error")
+            if (
+                not stopping
+                and child.proc.returncode == -signal.SIGKILL
+                and memory_kills() > child.oom
+            ):
+                error = "MemoryKill"
+            crash = not stopping and not error
+            if sealed and crash and leases.retry_publish(pg, plan, node, lease):
+                active[lease] = start(root, child.slot, lock)
+                continue
+            leases.finish(
+                pg,
+                plan,
+                node,
+                lease.ordinal,
+                lease.attempt,
+                error=error,
+                crash=crash,
+                stopped=stopping,
+            )
+            root.rename(root.with_suffix(".interrupted"))
         del active[lease]
     if restoring and mode in ("resume", "drain"):
         restoring = not recovery(pg, plan, cfg, spool, lock, active)
+    clean_marks(pg, plan, spool, active, cfg)
+    stats = leases.counts(pg, plan)
+    closing = (
+        not active and not stats.get("running") and not stats.get("ready") and not stats.get("kept")
+    )
     while not restoring and mode == "resume" and len(active) < cfg["workers"]:
         if shutil.disk_usage(spool).free <= cfg["floor_bytes"] + (1 + len(active)) * cfg.get(
             "reserve_bytes", 0
         ):
             break
-        lease = leases.claim(pg, plan, cfg, active)
+        lease = leases.claim(pg, plan, cfg, active, takeover=takeover)
         if not lease:
             break
         slots = {child.slot for child in active.values()}
         slot = next(n for n in range(1, cfg["workers"] + 1) if n not in slots)
         root = setup(cfg, plan, entries[lease.ordinal - 1], lease, slot, spool)
         active[lease] = start(root, slot, lock)
-    stats = leases.counts(pg, plan)
     stats.update(mode=mode, local_open=len(active))
     progress.write(spool / "status.json", stats)
     telemetry.update(
@@ -181,9 +284,7 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring):
         paused=int(mode == "pause"),
     )
     return restoring, mode == "stop" or (
-        not active
-        and not restoring
-        and (mode == "drain" or (not stats.get("running") and not stats.get("ready")))
+        not active and not restoring and (mode == "drain" or (mode == "resume" and closing))
     )
 
 
@@ -198,6 +299,11 @@ def run(cfg, plan, entries):
     restoring = True
     began = time.monotonic()
     initial = None
+    if cfg.get("reference_plan") and progress.read(spool / "reference.json").get(
+        "answer"
+    ) != bundles.sha(Path(cfg["reference_results"]) / "answers.json"):
+        raise ValueError("run reference-check before joining")
+    connected = last = time.monotonic()
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
@@ -205,9 +311,23 @@ def run(cfg, plan, entries):
                 try:
                     if pg is None:
                         pg = connect(cfg)
+                        connected = last = time.monotonic()
                         pg.execute("SET statement_timeout='10s'")
+                    pg.execute("SELECT 1")
+                    now = time.monotonic()
+                    if now - last >= cfg["lease_seconds"]:
+                        connected = now
+                    last = now
                     restoring, done = supervise(
-                        pg, cfg, plan, entries, spool, active, lock, restoring
+                        pg,
+                        cfg,
+                        plan,
+                        entries,
+                        spool,
+                        active,
+                        lock,
+                        restoring,
+                        now - connected >= cfg["lease_seconds"],
                     )
                     if telemetry.enabled():
                         (remaining,) = pg.execute(
@@ -218,6 +338,8 @@ def run(cfg, plan, entries):
                             initial = remaining
                         speed = max(0, initial - remaining) / max(1, time.monotonic() - began)
                         telemetry.update(
+                            **leases.metrics(pg, plan, cfg["node"]),
+                            free_bytes=shutil.disk_usage(spool).free,
                             seconds_waiting=remaining,
                             speed=speed,
                             finish_time=time.time() + remaining / speed
@@ -240,25 +362,32 @@ def run(cfg, plan, entries):
                 child.proc.wait(timeout=10)
 
 
-def audit(cfg, plan, entries, ordinal, pg):
+def audit(cfg, plan, entries, ordinal, pg, legacy=None):
     entry = entries[ordinal - 1]
-    found = pg.execute(
-        """SELECT node,artifact,digest FROM radio.harvest_job
-        WHERE plan=%s AND ordinal=%s AND state='done'""",
-        (plan, ordinal),
-    ).fetchone()
-    if (
-        not found
-        or not found[1]
-        or found[0] == cfg["node"]
-        or entry.get("only_node", cfg["node"]) != cfg["node"]
-        or (entry.get("gpu") and not cfg["gpu"])
-        or entry["memory_mib"] > cfg["budget_mib"]
-        or entry.get("sensor_workers", 1) > cfg["threads"]
-    ):
-        raise ValueError("need a completed recording from another compatible node")
-    target = Path(cfg["results"]) / plan / str(ordinal) / str(found[1])
-    bundles.verify(target, found[2])
+    owner = None
+    if legacy:
+        source = Path(entry["metadata"])
+        with bundles.immutable(legacy) as db:
+            meta = recording.store.read_meta(source, sequential=True)
+            [(rid,)] = db.execute(
+                "SELECT recording FROM recording_identity WHERE location=?",
+                (str(source.parent / meta.file),),
+            )
+        expected = bundles.audit_hash(legacy.parent, snapshot=legacy, recording=rid, source=source)
+    else:
+        found = pg.execute(
+            """SELECT node,artifact,digest FROM radio.harvest_job
+            WHERE plan=%s AND ordinal=%s AND state='done'""",
+            (plan, ordinal),
+        ).fetchone()
+        if not found or not found[1] or found[0] == cfg["node"]:
+            raise ValueError("need a completed recording from another node")
+        owner = found[0]
+        target = Path(cfg["results"]) / plan / str(ordinal) / str(found[1])
+        bundles.verify(target, found[2])
+        expected = bundles.audit_hash(target)
+    if not leases.capacity(entry, {cfg["node"]: cfg}):
+        raise ValueError("incompatible recording")
     spool = Path(cfg["spool"]) / plan
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (spool / "node.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=spool) as tmp:
@@ -269,7 +398,11 @@ def audit(cfg, plan, entries, ordinal, pg):
         progress.write(folder.parent / "input.jsonl", entry)
         with recording.prepare(cfg, entry, folder):
             recording.record(cfg, entry, folder, folder)
-        if bundles.audit_hash(folder) != bundles.audit_hash(target):
+        if bundles.audit_hash(folder) != expected:
+            if owner:
+                with pg.transaction():
+                    leases.control(pg, plan, owner, "drain")
+                    leases.hold(pg, plan, owner, True)
             raise ValueError("recording audit mismatch")
         print("audit matched")
 
@@ -281,6 +414,7 @@ def command(argv=None):
         "action",
         choices=(
             "seed",
+            "adopt",
             "run",
             "status",
             "resume",
@@ -292,21 +426,84 @@ def command(argv=None):
             "audit",
             "verify",
             "retry",
+            "release",
+            "reject",
+            "hold-load",
+            "allow-load",
+            "reference-build",
+            "reference-check",
+            "finalise",
         ),
     )
+    parser.add_argument("--kept", type=Path)
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--legacy", type=Path)
     parser.add_argument("--ordinal", type=int)
+    parser.add_argument("--node", type=leases.node_name)
+    parser.add_argument("--memory-mib", type=int)
+    parser.add_argument("--clips", type=Path)
     args = parser.parse_args(argv)
+    if (args.node and args.all) or (
+        args.legacy and (args.kept or (args.clips and args.action != "finalise"))
+    ):
+        parser.error("conflicting arguments")
+    controls = ("pause", "resume", "drain", "stop")
+    allowed = {
+        "all": controls,
+        "node": (*controls, "release", "retry", "reject", "hold-load", "allow-load"),
+        "kept": ("seed",),
+        "legacy": ("seed", "adopt", "audit", "verify", "load", "finalise"),
+        "clips": ("load", "finalise"),
+        "ordinal": ("load", "verify", "audit", "retry", "reject"),
+        "memory_mib": ("retry",),
+    }
+    for name, actions in allowed.items():
+        if (
+            getattr(args, name) is not None
+            and getattr(args, name) is not False
+            and args.action not in actions
+        ):
+            parser.error("unsupported option for action")
+    if args.ordinal is not None and (args.ordinal < 1 or (args.clips and args.action == "load")):
+        parser.error("invalid ordinal")
     cfg = settings(args.settings)
     plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
+    nodes = cfg.get("nodes", {cfg["node"]: cfg})
+    if args.action in ("reference-build", "reference-check"):
+        spool = Path(cfg["spool"]) / plan
+        spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (spool / "node.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.action == "reference-build":
+                recording.references(cfg, build=True)
+            else:
+                digest = bundles.sha(Path(cfg["reference_results"]) / "answers.json")
+                recording.references(cfg)
+                progress.write(spool / "reference.json", {"answer": digest})
+        print("reference success")
+        return
+    if args.action == "audit" and args.legacy:
+        if not args.ordinal or not 1 <= args.ordinal <= len(entries):
+            parser.error("need an ordinal")
+        audit(cfg, plan, entries, args.ordinal, None, args.legacy.absolute())
+        return
     if args.action == "run":
         run(cfg, plan, entries)
         return
     with connect(cfg) as pg:
         if args.action == "seed":
             prior = bundles.carry_over(args.legacy.absolute(), entries) if args.legacy else {}
-            leases.seed(pg, plan, entries, prior)
+            kept = ()
+            if args.kept:
+                data = json.loads(args.kept.read_bytes())
+                kept = data["ordinals"]
+                if data["plan"] != plan or len(set(kept)) != len(kept):
+                    raise ValueError("wrong kept list")
+            leases.seed(pg, plan, entries, prior, nodes=nodes, kept=kept)
+        elif args.action == "adopt":
+            if not args.legacy:
+                parser.error("provide the closed snapshot")
+            leases.adopt(pg, plan, bundles.carry_over(args.legacy.absolute(), entries))
         elif args.action == "audit":
             if not args.ordinal or not 1 <= args.ordinal <= len(entries):
                 parser.error("provide an ordinal in the plan")
@@ -314,29 +511,42 @@ def command(argv=None):
         elif args.action in ("load", "verify"):
             from . import replica
 
-            replica.consume(pg, cfg, plan, args.legacy, args.action == "load", args.ordinal)
-        elif args.action == "conversations":
-            from airsweeper.listen_conversations import rebuild
+            if args.clips and args.action == "load":
+                replica.clips(pg, plan, args.clips.absolute())
+            else:
+                replica.consume(pg, cfg, plan, args.legacy, args.action == "load", args.ordinal)
+        elif args.action in ("conversations", "finalise"):
+            from . import replica
 
-            listen_search.initialise(pg)
-            with pg.transaction():
-                pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-                if leases.counts(pg, plan)["loaded"] != len(entries):
-                    raise ValueError("finish loading this plan first")
-                rebuild(pg, replica=True)
+            if args.action == "finalise":
+                replica.compare(pg, cfg, plan, args.legacy, args.clips)
+            replica.refresh(pg, plan, final=args.action == "finalise")
+        elif args.action == "release":
+            if not args.node:
+                parser.error("name the dead node")
+            print("released", leases.release(pg, plan, args.node))
+        elif args.action == "reject":
+            print("rejected", leases.reject(pg, plan, args.node, args.ordinal))
+        elif args.action in ("hold-load", "allow-load"):
+            leases.hold(pg, plan, args.node or cfg["node"], args.action == "hold-load")
         elif args.action == "retry":
-            if not args.ordinal:
-                parser.error("provide a failed ordinal")
-            pg.execute(
-                """UPDATE radio.harvest_job SET state='ready',error=NULL
-                WHERE plan=%s AND ordinal=%s AND state='error'""",
-                (plan, args.ordinal),
-            )
+            leases.retry(pg, plan, args.ordinal, nodes, node=args.node, memory=args.memory_mib)
         elif args.action != "status":
-            leases.control(pg, plan, "" if args.all else cfg["node"], args.action)
+            leases.control(pg, plan, "" if args.all else args.node or cfg["node"], args.action)
         stats = leases.counts(pg, plan)
         stats.update(mode=leases.mode_of(pg, plan, cfg["node"]), plan=plan, total=len(entries))
         if args.action == "status":
+            stats["errors"] = list(
+                pg.execute(
+                    "SELECT ordinal,error,load_error FROM radio.harvest_job WHERE plan=%s AND (error IS NOT NULL OR load_error IS NOT NULL)",
+                    (plan,),
+                )
+            )
+            stats["controls"] = list(
+                pg.execute(
+                    "SELECT node,mode,hold_load FROM radio.harvest_control WHERE plan=%s", (plan,)
+                )
+            )
             stats["failed_ordinals"] = [
                 r[0]
                 for r in pg.execute(
@@ -357,5 +567,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         command()
+    except leases.PlanError as error:
+        sys.exit(str(error))
     except Exception as error:  # noqa: BLE001 - database errors can include private rows
         sys.exit("Cluster command failed: " + type(error).__name__)

@@ -6,12 +6,13 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from airsweeper.sigmf import sync_folder
 
 from . import parse, progress, store
+from .leases import PlanError
 
 
 def sha(path):
@@ -39,15 +40,17 @@ def carry_over(path: Path, entries):
         if db.execute("pragma foreign_key_check").fetchone():
             raise ValueError("inconsistent prior store")
         by_path = {}
+        unfinished = set()
         for source, hz, width, name, state in db.execute(
             "SELECT path,hz,width,decoder,state FROM work"
         ):
-            if state == "done":
-                by_path.setdefault(source, set()).add((source, hz, width, name))
+            by_path.setdefault(source, set()).add((source, hz, width, name))
+            if state != "done":
+                unfinished.add(source)
         ids = {}
         for rid, location in db.execute("SELECT recording,location FROM recording_identity"):
             if location in ids:
-                raise ValueError("ambiguous prior recording")
+                raise PlanError(f"ambiguous prior recording IDs {ids[location]}, {rid}")
             ids[location] = rid
         for ordinal, entry in enumerate(entries, 1):
             source = Path(entry["metadata"])
@@ -58,13 +61,15 @@ def carry_over(path: Path, entries):
                     store.key(source, r) for r in parse(entry["channels"]) if r.tuning.covered(meta)
                 }
                 if requested != prior:
-                    raise ValueError(f"partial or changed work at ordinal {ordinal}")
+                    raise PlanError(f"partial or changed work at ordinal {ordinal}")
+                if str(source) in unfinished:
+                    continue
                 rid = ids.get(str(source.parent / meta.file))
                 if rid is None:
-                    raise ValueError(f"unmatched completed recording at ordinal {ordinal}")
+                    raise PlanError(f"unmatched completed recording at ordinal {ordinal}")
                 result[ordinal] = (digest, rid)
         if by_path:
-            raise ValueError("completed recording outside plan")
+            raise PlanError("completed recording outside plan")
     return result
 
 
@@ -76,6 +81,27 @@ def files(folder):
 
 def manifest(folder):
     return {str(p.relative_to(folder)): sha(p) for p in files(folder)}
+
+
+def arithmetic():
+    return {
+        k: os.environ.get(k)
+        for k in (
+            "OPENBLAS_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OMP_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+            "OPENBLAS_CORETYPE",
+            "NPY_DISABLE_CPU_FEATURES",
+            "MKL_CBWR",
+            "BLIS_NUM_THREADS",
+            "OMP_THREAD_LIMIT",
+            "OMP_DYNAMIC",
+            "GLIBC_TUNABLES",
+            "VOLK_GENERIC",
+            "VECLIB_MAXIMUM_THREADS",
+        )
+    }
 
 
 def seal(folder):
@@ -97,7 +123,9 @@ def seal(folder):
         with p.open("rb") as f:
             os.fsync(f.fileno())
         sync_folder(p.parent)
-    progress.write(folder / "manifest.json", manifest(folder))
+    progress.write(
+        folder / "manifest.json", {"files": manifest(folder), "arithmetic": arithmetic()}
+    )
     sync_folder(folder)
     sync_folder(folder.parent)
 
@@ -105,8 +133,30 @@ def seal(folder):
 def verify(folder, digest):
     """A good manifest alone cannot prove the bytes it references."""
     path = folder / "manifest.json"
-    if sha(path) != digest or manifest(folder) != json.loads(path.read_bytes()):
+    if sha(path) != digest or manifest(folder) != json.loads(path.read_bytes())["files"]:
         raise ValueError("result digest mismatch")
+
+
+@contextmanager
+def private_copy(folder, digest, spool, floor=0):
+    """The shared mount may map UID numbers. Authenticate the exact local bytes opened."""
+    data = (folder / "manifest.json").read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("manifest changed")
+    files = json.loads(data)["files"]
+    with tempfile.TemporaryDirectory(dir=spool) as tmp:
+        if shutil.disk_usage(tmp).free < floor + (folder / "harvest.db").stat().st_size:
+            raise OSError("loader disk floor")
+        target = Path(tmp) / "harvest.db"
+        with (folder / "harvest.db").open("rb") as src, target.open("xb") as dst:
+            os.fchmod(dst.fileno(), 0o600)
+            shutil.copyfileobj(src, dst, 4 << 20)
+        if sha(target) != files["harvest.db"]:
+            raise ValueError("database changed")
+        for name, expected in files.items():
+            if name != "harvest.db" and sha(folder / name) != expected:
+                raise ValueError("attachment changed")
+        yield target
 
 
 def publish(folder, target, floor):
@@ -122,10 +172,13 @@ def publish(folder, target, floor):
         with tempfile.TemporaryDirectory(dir=root, prefix=".incoming-") as tmp:
             incoming = Path(tmp) / "data"
             incoming.mkdir(mode=0o700)
+            incoming.chmod(0o700)
             for p in (*files(folder), folder / "manifest.json"):
                 dest = incoming / p.relative_to(folder)
                 dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                dest.parent.chmod(0o700)
                 with p.open("rb") as src, dest.open("xb") as out:
+                    os.fchmod(out.fileno(), 0o600)
                     while chunk := src.read(4 << 20):
                         if shutil.disk_usage(root).free < floor + len(chunk):
                             raise OSError("result floor reached")
@@ -142,10 +195,28 @@ def publish(folder, target, floor):
     return digest
 
 
-def audit_hash(folder):
-    """Compare independent single-recording results, ignoring run clocks and output roots."""
+def quarantine(root, folder, target, floor):
+    """An unaccepted attempt can never be reused. Preserve its checked copy on the share."""
+    digest = sha(folder / "manifest.json")
+    hold = target.parent / "holding" / target.name
+    if not hold.exists() and target.exists():
+        verify(target, digest)
+        hold.parent.mkdir(mode=0o700, exist_ok=True)
+        target.rename(hold)
+        sync_folder(target.parent)
+        sync_folder(hold.parent)
+    elif not hold.exists():
+        publish(folder, hold, floor)
+    verify(hold, digest)
+    shutil.rmtree(root)
+
+
+def audit_hash(folder, *, snapshot=None, recording=1, source=None):
+    """Compare rows in storage order. Resolve local IDs and hash the referenced MP3 bytes."""
     digest = hashlib.sha256()
-    with immutable(folder / "harvest.db") as db:
+    with immutable(snapshot or folder / "harvest.db") as db:
+        if source is None:
+            [(source,)] = db.execute("SELECT path FROM indexed_input")
         for table in (
             "indexed_input",
             "recordings",
@@ -157,21 +228,47 @@ def audit_hash(folder):
             "interval_work",
             "messages",
             "calls",
-            "positions",
             "observations",
             "packet_checks",
             "amateur_rejections",
             "decoder_passes",
-            "conversations",
-            "conversation_members",
         ):
-            columns = [r[1] for r in db.execute(f"pragma table_info({table})") if r[1] != "run"]
-            items = ",".join("substr(mp3,-68)" if c == "mp3" else c for c in columns)
+            columns = [r[1] for r in db.execute(f"pragma table_info({table})")]
+            by_path = "path" in columns and table != "recordings"
+            field = "path" if by_path else "id" if table == "recordings" else "recording"
+            visible = [
+                c
+                for c in columns
+                if c not in ("run", "id", "recording") and not (table == "work" and c == "attempts")
+            ]
+            order = " ORDER BY id" if "id" in columns else ""
             digest.update(table.encode())
-            for row in db.execute(f"SELECT {items} FROM {table}"):
+            for row in db.execute(
+                f"SELECT {','.join(visible)} FROM {table} WHERE {field}=?{order}",
+                (str(source) if by_path else recording,),
+            ):
+                if table == "indexed_input":
+                    row = (row[0], json.loads(row[1])[:3])
+                if table == "work":
+                    row = tuple(
+                        {k: v for k, v in json.loads(v).items() if k not in ("mtime", "metadata")}
+                        if c == "settings"
+                        else v
+                        for c, v in zip(visible, row, strict=True)
+                    )
+                if table == "calls" and (audio := row[visible.index("mp3")]):
+                    path = Path(str(audio))
+                    if not snapshot:
+                        path = folder / "audio" / path.name
+                    row = tuple(
+                        (path.name, sha(path)) if c == "mp3" else v
+                        for c, v in zip(visible, row, strict=True)
+                    )
                 digest.update(repr(row).encode())
-    for p in files(folder):
-        if p.parent.name == "audio":
-            digest.update(p.name.encode())
-            digest.update(sha(p).encode())
+        for row in db.execute(
+            """SELECT m.event_key,p.call,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format
+             FROM messages m JOIN positions p ON p.message=m.id WHERE m.recording=? ORDER BY m.id""",
+            (recording,),
+        ):
+            digest.update(repr(row).encode())
     return digest.hexdigest()

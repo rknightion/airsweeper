@@ -5,6 +5,7 @@ CREATE TEMP TABLE removed ON COMMIT DROP AS
 CREATE TEMP TABLE affected_party ON COMMIT DROP AS
   SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id;
 DELETE FROM event USING removed WHERE event.id=removed.id;
+-- Begin typed events
 INSERT INTO protocol(name,family)
   SELECT DISTINCT protocol,protocol FROM incoming i WHERE NOT EXISTS (SELECT FROM protocol WHERE name=i.protocol);
 INSERT INTO decoder(name,version)
@@ -56,6 +57,7 @@ INSERT INTO measurement SELECT r.eid,coalesce(p.id,o.party_id),r.t,x->>'name',(x
  FROM ready r LEFT JOIN owners o USING(eid)
  CROSS JOIN LATERAL jsonb_array_elements(f->'measurements') x
  LEFT JOIN party p ON p.scheme=x->'party'->>'scheme' AND p.value=x->'party'->>'value';
+-- Hourly rollup
 CREATE TEMP TABLE changed_hours ON COMMIT DROP AS
  SELECT DISTINCT date_trunc('hour',t) AS hour FROM ready UNION SELECT hour FROM removed;
 DELETE FROM activity_hour USING changed_hours c WHERE activity_hour.hour=c.hour;
@@ -66,6 +68,7 @@ CREATE TEMP TABLE touched ON COMMIT DROP AS
 DELETE FROM batch b USING touched WHERE b.recording_id=rid AND b.decoder_id=did;
 INSERT INTO batch(recording_id,decoder_id,source_key,rows)
  SELECT rid,did,min(e.event_key),count(*) FROM event e JOIN touched ON recording_id=rid AND decoder_id=did GROUP BY rid,did;
+-- Repair parties
 DELETE FROM party p USING affected_party a WHERE p.id=a.party_id AND NOT EXISTS(SELECT FROM event_party WHERE party_id=p.id);
 UPDATE party p SET first_t=s.a,last_t=s.b FROM (SELECT party_id,min(t) a,max(t) b FROM event_party
  JOIN affected_party USING(party_id) GROUP BY party_id) s WHERE p.id=s.party_id;

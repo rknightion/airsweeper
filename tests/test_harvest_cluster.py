@@ -98,7 +98,7 @@ def test_cluster_replay(postgres, tmp_path):
                     "copy_slots": 1,
                     "floor_bytes": 0,
                     "result_floor_bytes": 0,
-                    "gpu": False,
+                    "nodes": {n: {"budget_mib": 1024, "threads": 2} for n in ("left", "right")},
                     "lease_seconds": 8,
                 }
             )
@@ -108,7 +108,12 @@ def test_cluster_replay(postgres, tmp_path):
     def act(*args):
         cluster.command([str(tmp_path / "left"), *args])
 
-    act("seed", "--legacy", str(legacy))
+    key, _ = leases.read_plan(plan, "test")
+    held = tmp_path / "kept"
+    held.write_text(json.dumps({"plan": key, "ordinals": [1, 2, 3]}))
+    act("seed", "--kept", str(held))
+    assert leases.counts(pg, key) == {"kept": 3, "ready": 1, "loaded": 0}
+    act("adopt", "--legacy", str(legacy))
     key, _ = leases.read_plan(plan, "test")
     assert leases.counts(pg, key) == {"done": 2, "ready": 2, "loaded": 0}
     act("resume", "--all")
@@ -130,6 +135,17 @@ def test_cluster_replay(postgres, tmp_path):
     act("load", "--legacy", str(legacy), "--ordinal", "1")
     first = pg.execute("SELECT id,uid FROM radio.event ORDER BY id").fetchall()
     assert first and pg.execute("SELECT count(*) FROM radio.recording").fetchone() == (1,)
+    act("conversations")
+    act("hold-load", "--node", "right")
+    damaged = results / key / "3/1/manifest.json"
+    restore = damaged.read_bytes()
+    damaged.write_text("{}")
+    act("load", "--legacy", str(legacy))
+    assert pg.execute(
+        "SELECT ordinal,load_error FROM radio.harvest_job WHERE loaded IS NULL ORDER BY ordinal"
+    ).fetchall() == [(3, "ValueError"), (4, None)]
+    damaged.write_bytes(restore)
+    act("allow-load", "--node", "right")
     act("load", "--legacy", str(legacy))
     all_rows = pg.execute("SELECT id,uid FROM radio.event ORDER BY id").fetchall()
     assert all_rows[: len(first)] == first
@@ -139,3 +155,122 @@ def test_cluster_replay(postgres, tmp_path):
     assert leases.counts(pg, key) == {"done": 4, "loaded": 4}
     act("conversations")
     assert pg.execute("SELECT count(*) FROM radio.conversation_members").fetchone() == (4,)
+
+    assert pg.execute("SELECT count(*) FROM radio.event WHERE kind='signal'").fetchone() == (0,)
+    assert not pg.execute("SELECT 1 FROM radio.activity_hour").fetchone()
+    old_path = results / key / "3/1"
+    old_id = pg.execute(
+        "SELECT event_id FROM radio.call WHERE mp3 LIKE %s", (str(old_path) + "/%",)
+    ).fetchone()[0]
+    pg.execute(
+        """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,'synthetic',uid FROM radio.event WHERE id=%s""",
+        (old_id,),
+    )
+    act("reject", "--ordinal", "3")
+    assert leases.counts(pg, key)["ready"] == 1
+    subprocess.run(commands[0], env=env, check=True, timeout=30)
+    act("load", "--legacy", str(legacy))
+    assert old_path.exists()
+    assert not pg.execute("SELECT 1 FROM radio.event WHERE id=%s", (old_id,)).fetchone()
+    assert pg.execute(
+        """SELECT text FROM radio.document JOIN radio.call USING(event_id) WHERE mp3 LIKE %s""",
+        (str(results / key / "3/2") + "/%",),
+    ).fetchall() == [("synthetic",)]
+    clips = tmp_path / "clips"
+    extra = example(tmp_path, 7)
+    assert harvest.run(
+        clips, [Path(extra["metadata"])], extra["channels"], 1, 0, False, False, retain=True
+    )
+    act("load", "--clips", str(clips / "harvest.db"))
+    act("load", "--clips", str(clips / "harvest.db"))
+    act("finalise", "--legacy", str(legacy), "--clips", str(clips / "harvest.db"))
+    assert pg.execute("SELECT sum(events) FROM radio.activity_hour").fetchone()[0] == 5
+
+
+def test_single_machine_imports_without_driver():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+sys.modules["psycopg"]=None
+from airsweeper.harvest import stream,service
+for name in ('cluster','leases','recording','bundles','replica'):
+    assert 'airsweeper.harvest.'+name not in sys.modules
+""",
+        ],
+        check=True,
+        timeout=20,
+    )
+
+
+def test_join_progress_and_private_copy(tmp_path, monkeypatch):
+    import sqlite3
+
+    from airsweeper.harvest import progress
+
+    row = example(tmp_path, 6)
+    plan = tmp_path / "plan"
+    progress.write(plan, row)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    settings = tmp_path / "node.json"
+    cfg: dict = {
+        "node": "worker",
+        "spool": str(tmp_path / "spool"),
+        "results": str(shared),
+        "plan": str(plan),
+        "release": "synthetic",
+        "dsn_file": str(tmp_path / "unused"),
+        "workers": 1,
+        "threads": 1,
+        "budget_mib": 1024,
+        "copy_slots": 1,
+        "floor_bytes": 0,
+        "result_floor_bytes": 0,
+        "lease_seconds": 9,
+        "reference_plan": str(plan),
+        "reference_results": str(shared / "answers"),
+    }
+    progress.write(settings, cfg)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    cluster.command([str(settings), "reference-build"])
+    cluster.command([str(settings), "reference-check"])
+    key, entries = leases.read_plan(plan, cfg["release"])
+    spool = Path(cfg["spool"]) / key
+    saved = None
+    for n in (1, 2):
+        job = cluster.setup(cfg, key, entries[0], leases.Lease(1, n, 512, 1), 1, spool)
+        recording.execute(job)
+        journal = next((spool / "marks/1/result/.unfinished").rglob("windows.db"))
+        if saved is not None:
+            assert journal.stat().st_ino == saved
+        saved = journal.stat().st_ino
+        target = shared / key / "1" / str(n)
+        assert bundles.audit_hash(target) == bundles.audit_hash(shared / "answers" / "1")
+        digest = progress.read(job / "receipt.json")["digest"]
+        with bundles.private_copy(target, digest, spool) as local:
+            assert local.stat().st_mode & 0o777 == 0o600
+            assert local.parent.stat().st_mode & 0o777 == 0o700
+            assert bundles.sha(local) == bundles.sha(target / "harvest.db")
+    folder = job / "result"
+    with pytest.raises(OSError, match="floor"), bundles.private_copy(target, digest, spool, 10**24):
+        pytest.fail("ignored disk floor")
+    with sqlite3.connect(folder / "harvest.db") as db:
+        db.execute("UPDATE calls SET encrypted=0,status='unknown'")
+    db.close()
+    bundles.seal(folder)
+    with sqlite3.connect(folder / "harvest.db") as db:
+        db.execute("UPDATE calls SET mp3=NULL,encrypted=1")
+    db.close()
+    bundles.seal(folder)
+    with sqlite3.connect(folder / "harvest.db") as db:
+        db.execute("UPDATE calls SET encrypted=0,status='unknown',mp3='missing.mp3'")
+    db.close()
+    with pytest.raises(FileNotFoundError):
+        bundles.seal(folder)
+    (target / "manifest.json").write_text("{}")
+    with pytest.raises(ValueError, match="manifest"), bundles.private_copy(target, digest, spool):
+        pytest.fail("bad manifest admitted")

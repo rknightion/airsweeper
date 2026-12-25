@@ -272,6 +272,7 @@ def replace(
     db.execute("SAVEPOINT decoder_write")
     try:
         rec = _recording(db, recording)
+        resolved = (identity(recording), rec) if recording.get("path") else None
         scope = (rec, frequency_hz, decoder)
         if db.execute(
             """SELECT 1 FROM decoder_passes WHERE recording=? AND frequency_hz=? AND decoder=?
@@ -317,7 +318,9 @@ def replace(
                 raise ValueError("row outside replacement interval")
             if row.get("status") == "failed":
                 raise ValueError("failed pass cannot replace content")
-            _item(db, run_id, recording, {**row, "decoder": decoder}, kind, folder)
+            _item(
+                db, run_id, recording, {**row, "decoder": decoder}, kind, folder, resolved=resolved
+            )
             count += 1
         db.execute(
             "INSERT OR REPLACE INTO decoder_passes VALUES(?,?,?,?,?,?)",
@@ -379,11 +382,17 @@ def call_index(source, destination) -> int:
 
 
 def _item(
-    db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path
+    db: sqlite3.Connection,
+    run_id: int,
+    r: dict,
+    row: dict,
+    kind: str,
+    folder: Path,
+    *,
+    resolved: tuple[str, int] | None = None,
 ) -> str | None:
     r = _source(r, row, folder)
-    uid = identity(r)
-    rec = _recording(db, r)
+    uid, rec = resolved or (identity(r), _recording(db, r))
     utc = _stamp(row.get("utc") or row.get("start_utc") or r["start"])
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"

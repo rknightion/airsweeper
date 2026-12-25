@@ -1,11 +1,15 @@
 """One short-lived process owns both decoding and saving a recording."""
 
+import fcntl
 import importlib
 import json
+import mmap
 import os
+import shutil
 import sys
+import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,12 +33,11 @@ def prepare(cfg, entry, folder):
         AIRSWEEPER_SENSOR_WORKERS=str(entry.get("sensor_workers", 1)),
         AIRSWEEPER_HARVEST_NODE=cfg["node"],
     )
-    if not cfg["gpu"]:
-        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     return hook(cfg["input"])(entry, cfg) if cfg.get("input") else nullcontext()
 
 
-def record(cfg, entry, folder, target):
+def record(cfg, entry, folder, target, *, journal=None):
     """Use the ordinary recording contract without sending large Python results over IPC."""
     processor = hook(cfg["processor"]) if cfg.get("processor") else decode.scan
     source = Path(entry["metadata"])
@@ -48,15 +51,29 @@ def record(cfg, entry, folder, target):
     task = telemetry.start()
     try:
         with store.connect(folder, {"retain": True, "release": cfg["release"]}) as (db, run):
+            # Bound the random index working set per short-lived writer.
+            db.execute("PRAGMA cache_size=-32768")
             work = store.claim(
                 db, source, requests, 0, False, False, folder, True, False, meta=meta
             )
             if work is None:
                 raise ValueError("recording has no covered channels")
             task.phase("decode")
-            rows, errors, seconds, checksum = processor(work, task.token)
+            decoding = work
+            if journal:
+                journal.mkdir(mode=0o700, parents=True, exist_ok=True)
+                for name in ("marks", "checks"):
+                    (journal / name).mkdir(mode=0o700, exist_ok=True)
+                decoding = replace(work, folder=journal, checkpoint=True)
+            rows, errors, seconds, checksum = processor(decoding, task.token)
             if errors:
                 raise ValueError("reader failed")
+            if journal:
+                for name in ("marks", "checks", "audio"):
+                    if (journal / name).is_dir():
+                        shutil.copytree(
+                            journal / name, folder / name, dirs_exist_ok=True, copy_function=os.link
+                        )
             task.phase("write")
             start = time.monotonic()
             store.finish(db, run, work, rows, errors, seconds, checksum)
@@ -83,6 +100,9 @@ def execute(root: Path):
     target = Path(spec["target"])
     entry = json.loads((root / "input.jsonl").read_bytes())
     folder = root / "result"
+    with (root / "clock").open("w+b") as out:
+        out.truncate(16)
+        decode._clock = memoryview(mmap.mmap(out.fileno(), 16)).cast("d")
     if not (folder / "manifest.json").exists():
         with prepare(cfg, entry, folder):
             telemetry.init(
@@ -91,18 +111,74 @@ def execute(root: Path):
                 source=__file__,
                 decoders=set(decode.registry()) | decode.EXTRA,
             )
-            record(cfg, entry, folder, target)
+            journal = root.parent / "marks" / str(spec["lease"]["ordinal"]) / "result"
+            journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with (journal.parent / "lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                record(cfg, entry, folder, target, journal=journal)
     while True:
         try:
             digest = bundles.publish(folder, target, cfg["result_floor_bytes"])
-            progress.write(root / "receipt.json", {"digest": digest})
+            progress.write(
+                root / "receipt.json",
+                {
+                    "digest": digest,
+                    "published": sum(p.stat().st_size for p in bundles.files(folder))
+                    + (folder / "manifest.json").stat().st_size,
+                    "fetched": entry.get("fetch_bytes", 0),
+                },
+            )
             return
         except OSError:
             print("Waiting for result storage", file=sys.stderr, flush=True)
             time.sleep(10)
 
 
+def references(cfg, *, build=False):
+    """Reference pieces use the production reader and are separate from the queue."""
+    from .leases import read_plan
+
+    plan, entries = read_plan(Path(cfg["reference_plan"]), cfg["release"])
+    base = Path(cfg["reference_results"])
+    path = base / "answers.json"
+    if build:
+        base.mkdir(mode=0o700, parents=True, exist_ok=False)
+        answers = {"plan": plan, "digests": [], "arithmetic": bundles.arithmetic()}
+    else:
+        answers = progress.read(path)
+        if (
+            answers.get("plan") != plan
+            or len(answers["digests"]) != len(entries)
+            or answers.get("arithmetic") != bundles.arithmetic()
+        ):
+            raise ValueError("wrong reference set or arithmetic")
+    spool = Path(cfg["spool"])
+    spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for i, entry in enumerate(entries, 1):
+        if shutil.disk_usage(spool).free <= cfg["floor_bytes"] + cfg.get("reserve_bytes", 0):
+            raise ValueError("audit disk floor")
+        with tempfile.TemporaryDirectory(dir=spool) as tmp:
+            folder = Path(tmp) / "result"
+            progress.write(folder.parent / "input.jsonl", entry)
+            target = base / str(i)
+            with prepare(cfg, entry, folder):
+                record(cfg, entry, folder, target)
+            digest = bundles.audit_hash(folder)
+            if build:
+                bundles.publish(folder, target, cfg["result_floor_bytes"])
+                answers["digests"].append(digest)
+            elif answers["digests"][i - 1] != digest:
+                raise ValueError("reference mismatch")
+    if build:
+        progress.write(path, answers)
+        bundles.sync_folder(base)
+
+
 if __name__ == "__main__":
+    oom = Path("/proc/self/oom_score_adj")
+    if oom.exists():
+        with suppress(OSError):
+            oom.write_text("800")
     launch = Path(sys.argv[1])
     try:
         execute(launch)
