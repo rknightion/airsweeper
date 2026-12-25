@@ -1664,3 +1664,245 @@ The optional offline collection uses its own SQLite file. The survey database ca
 Sighting keys prevent repeat imports from adding counts. Entry aliases and user edits are separate from the automatic observations.
 The database owns the media and the static site is a disposable copy. A SQLite backup captures both in one snapshot.
 The web server never exposes the collection automatically. See [operations](../operations.md#keep-a-personal-signal-collection).
+
+## Optional distributed harvest
+
+The original harvest runs with SQLite alone. A distributed plan needs the search
+extra, PostgreSQL with the search extensions, a dedicated empty search schema
+`radio`, a private local spool per node and a common result mount. Each child
+owns a single SQLite writer. Its local save never waits for another writer or a
+search index. The queue and replica share a database so a load and its mark
+commit together. One plan owns the replica.
+
+### Queue and replica
+
+`harvest/leases.py` installs the queue at seed time. All times come from the
+server. An empty node label controls the plan. The following is the DDL used
+by the queue and the additional source table created by `harvest/replica.py`
+after the ordinary search tables.
+
+```sql
+CREATE TABLE IF NOT EXISTS radio.harvest_control(
+ plan text, node text, mode text NOT NULL CHECK(mode IN ('resume','pause','drain','stop')),
+ hold_load boolean NOT NULL DEFAULT false,
+ PRIMARY KEY(plan,node));
+CREATE TABLE IF NOT EXISTS radio.harvest_transcript(
+ event_key text PRIMARY KEY, body text NOT NULL, body_hash uuid NOT NULL);
+CREATE TABLE IF NOT EXISTS radio.harvest_job(
+ plan text, ordinal int CHECK(ordinal>0), cost double precision NOT NULL,
+ memory_mib int NOT NULL CHECK(memory_mib>0), threads int NOT NULL CHECK(threads>0),
+ only_node text, resume_node text, seconds double precision NOT NULL DEFAULT 0,
+ fetched bigint DEFAULT 0, published bigint DEFAULT 0, accepted timestamptz,
+ state text NOT NULL CHECK(state IN ('kept','ready','running','done','error')),
+ node text, attempt bigint NOT NULL DEFAULT 0, heartbeat timestamptz, expires timestamptz,
+ load_error text, crashes int DEFAULT 0,
+ digest text, error text, loaded timestamptz, legacy_id bigint, artifact bigint,
+ PRIMARY KEY(plan,ordinal),
+ CHECK ((state='done')=(digest IS NOT NULL)),
+ CHECK ((state='running')=(expires IS NOT NULL)));
+CREATE INDEX IF NOT EXISTS harvest_available ON radio.harvest_job(plan,ordinal)
+ WHERE state IN ('ready','running');
+CREATE INDEX IF NOT EXISTS harvest_load ON radio.harvest_job(plan,ordinal)
+ WHERE state='done' AND loaded IS NULL;
+CREATE TABLE radio.harvest_source(
+ source text PRIMARY KEY,
+ recording_id int UNIQUE NOT NULL REFERENCES radio.recording ON DELETE CASCADE,
+ digest text NOT NULL);
+```
+
+The control modes from least to most restrictive are resume, drain, pause and
+stop. The stricter of the global and node rows wins. A load hold is independent.
+Each autocommit supervisor uses short transactions. `claim(pg, plan, cfg, active,
+takeover=False)` locks the controls for share and picks one eligible job with
+`FOR UPDATE SKIP LOCKED`. A claim increments the attempt, sets running and returns
+a `Lease(ordinal, attempt, memory, threads)`. Work stopped here takes priority,
+then work tied to this node, then plan order. Skip jobs that can never fit this
+node. Wait for the next eligible large job if it will fit once other jobs end.
+Charge the entire local budget for a job that must run alone here.
+
+`heartbeat(pg, plan, cfg, active)` renews all matching running attempts in one
+statement. The supervisor polls at most every half second while busy and renews
+even when paused. No transaction spans decoding. A late heartbeat or publication
+can succeed until a replacement claims the job or the operator releases it.
+Taking over another node's expired job requires an uninterrupted connection for
+a lease period. After a database outage this gives each node time to renew.
+`finish(pg, plan, node, ordinal, attempt, digest=...)` accepts only the current
+owner or a repeat of the identical committed receipt. The winning attempt is
+stored in artifact. Reject clears the mark, artifact and digest and returns the
+job to ready. A later claim always gets a higher attempt.
+
+### Inputs and settings
+
+Use UTF-8 JSON lines in plan order, one distinct original metadata path per
+recording. Ordinals start at one. This example is synthetic.
+
+```json
+{"metadata":"/input/example.sigmf-meta","channels":["200000000:15000:listen-am"],"memory_mib":512,"seconds":20,"cost":4.5,"sensor_workers":1,"fetch_bytes":0}
+```
+
+The first three fields are required. The channel list uses the ordinary harvest
+syntax. Optional fields give radio seconds, estimated processing seconds, an
+integer thread charge from one to eight, and expected transferred bytes.
+`only_node` pins local inputs to a node. A `timing` of `parent-only` takes the
+start from `parent_start`. Other plan fields pass through to the reader.
+The plan key is the lowercase SHA-256 of the non-empty release string in UTF-8,
+one zero byte and the exact plan bytes. Use the verified digest of the deployed
+code, native decoders, hooks and common decoder settings as the release.
+Provisioning must check that inventory before launch. A release label alone
+cannot check the binaries.
+
+```json
+{
+  "node":"west", "release":"synthetic",
+  "plan":"/config/input.jsonl", "dsn_file":"/config/writer.dsn",
+  "spool":"/local/spool", "results":"/shared/results",
+  "workers":2, "threads":4, "copy_slots":1, "budget_mib":2048,
+  "lease_seconds":60, "floor_bytes":100000000, "result_floor_bytes":500000000,
+  "reserve_bytes":25000000, "timeout_seconds":3600, "idle_seconds":1500,
+  "nodes":{"west":{"budget_mib":2048,"threads":4}}
+}
+```
+
+Use absolute paths and a regular DSN file owned by the process user with no
+group or other access. Node labels match `[a-z][a-z0-9_-]{0,23}`. The positive
+integer limits count simultaneous children (up to 64), total charged threads,
+copy slots, memory in MiB and lease seconds (at least five). Local and shared
+floors are non-negative bytes. Optional `reserve_bytes` reserves estimated space
+per open child at admission. Enforce hard limits separately. The optional
+`nodes` object lists the capacities seed and retry may use, defaulting to this
+node. Optional wall and idle limits above show the defaults in seconds.
+An optional `env` maps strings to child environment values. Arithmetic settings
+must be exported before Python starts. The distributed worker hides CUDA.
+Set `reference_plan` and `reference_results` together to gate joining.
+
+`input` and `processor` are optional trusted module:callable strings.
+`input(entry, cfg)` returns a context manager making the original paths available.
+The default reads them in place. A fetcher limits concurrent copies using
+`HARVEST_SLOTS`, checks free space and length, and preserves metadata and sample
+modification times to the nanosecond. For processor-side staging, keep the
+original path for identity and use the temporary file only for sample reads.
+`recording.prepare(cfg, entry, folder)` sets `HARVEST_PLAN` to the one-line
+input file, `HARVEST_OUTPUT` to the private result, `HARVEST_SLOTS` to copy slots,
+`AIRSWEEPER_SENSOR_WORKERS` to the row charge and `AIRSWEEPER_HARVEST_NODE` to
+the node. `recording.record(cfg, entry, folder, target, journal=None)` uses
+`store.claim(db, source, requests, 0, False, False, folder, True, False, meta=meta)`.
+`processor(work, trace_token)` defaults to `decode.scan` and returns rows, errors,
+seconds and checksum. The decoder gets a copy of work with checkpoint enabled
+and the persistent journal as its folder. The original goes to `store.finish`.
+This keeps completed windows through a local retry. Another node starts afresh.
+
+### Result and recovery protocol
+
+`cluster.setup` creates `spool/PLAN/ORDINAL-ATTEMPT/` with `input.jsonl` and
+`attempt.json` containing settings, slot, lease and destination. The separate
+process runs `python -m airsweeper.harvest.recording DIRECTORY`. It inherits the
+supervisor's exclusive node lock. A second lock protects
+`spool/PLAN/marks/ORDINAL/result` and its window checkpoints. The 16-byte
+`clock` holds two native doubles for progress time and completed windows.
+The parent monitors progress with a monotonic clock and excludes time paused.
+Pause sends SIGSTOP to the whole child process group, resume sends SIGCONT and
+stop or timeout sends SIGKILL and waits. Publication can wait for storage after
+sealing. A child reports an exception class in `error.json`. This means error
+immediately. A SIGKILL with an increased cgroup v2 oom_kill counter also means
+error unless stopped deliberately. Use an isolated cgroup and disable group
+kills. The counter alone cannot distinguish simultaneous independent kills.
+Other unreported exits count towards three crashes, including timed out decodes.
+A sealed publisher retries the same attempt. On the third crash the job waits
+for an operator.
+
+The result contains a closed `harvest.db` and any `audio/`, `marks/` and `checks/`
+files. Before sealing, rewrite non-null calls.mp3 paths to the final absolute
+`results/PLAN/ORDINAL/ATTEMPT/audio/BASENAME`. Every named MP3 must exist and
+be non-empty. Encrypted calls need no audio. Unknown status retains its audio.
+Check SQLite quick_check, foreign keys, work and run success. Flush files and
+directories. `manifest.json` contains a files map from relative name to lowercase
+SHA-256 and an arithmetic map of numerical library and CPU settings. The manifest
+digest covers its exact bytes. Copy under a hidden sibling, set private modes,
+flush and rehash, rename atomically, then sync the parent. Require a filesystem
+that supports those operations. A directory alone never establishes acceptance.
+
+A child writes `receipt.json` with digest, fetched and published bytes after
+publication. On restart the supervisor reconciles receipts, republishes sealed
+attempts and requeues unfinished work. It removes accepted local copies only
+after acknowledgement. A losing sealed copy is checked and kept in
+`results/PLAN/ORDINAL/holding/ATTEMPT` after a winner exists and the node is
+idle. Keep the spool and immutable directories through outages. An interrupted
+transfer may leave a hidden directory. Never select results by directory order.
+
+`bundles.audit_hash` compares table name and row values for indexed_input,
+recordings, recording_identity, work, result, intervals, metadata_only,
+interval_work, messages, calls, observations, packet_checks, amateur_rejections
+and decoder_passes. Read in id order where present, otherwise SQLite scan order.
+Omit id, recording, run and work.attempts. Keep the first three stamp elements
+and omit mtime and metadata from work.settings. Compare each referenced MP3 by
+basename and SHA-256. Append positions joined to the message event key in message
+id order. Exclude run bookkeeping, derived groups, auxiliary files and SQLite
+page layout. There is no numeric tolerance.
+
+### Loading and identity
+
+`replica.consume` checks a local private copy (directory 0700, file 0600) against
+the authenticated manifest before opening SQLite immutable. This works across
+mounts that map user IDs. Keep snapshots local, closed and owned by the loader.
+Recheck the winning digest and hold under a job row lock. In that transaction
+`listen_search.sync(pg, path, recording=..., owner=..., part="events", digest=...)`
+imports only calls and messages and commits the loaded mark. Failure rolls back
+that recording and records load_error separately. Continue with the next one.
+
+The source key hashes UTF-8 `recording:PLAN:ORDINAL` or `clips:PLAN:SQLITE_ID`
+with SHA-256. The job's attempt and the directory never enter that key.
+One source owns a recording. The ordinary importer may share an event among
+several source files and still needs import_source and origin_by_event. The
+dedicated importer writes neither per event. Its event_uid index is unique on
+(recording_id, uid). Event foreign keys use the bigint identity. External links
+must use event_key because a replacement allocates new numeric ids. Preserve
+transcripts by event_key, restore matching eligible calls, keep absent transcripts
+hidden and retain embeddings by text hash. Rebuild conversations after replacement.
+The typed inserts in `listen_fill.sql` are shared. Count batches from ready,
+skip global cleanup and defer hourly activity until finalisation. Observations
+remain in the immutable results.
+
+### Operator commands
+
+Run `python -m airsweeper.harvest.cluster NODE.json ACTION`. Commands exit zero
+on success, one on refusal or failure and two on argument syntax errors. The
+loader and supervisor report per-job failures in status and can exit zero with
+errors pending. Check status even after a normal exit. N is a one-based ordinal.
+Control commands default to the configured node. Restart an exited supervisor
+after resuming. Do not run two supervisors with the same label or spool.
+
+| Action and options | When and effect |
+| --- | --- |
+| `reference-build` | Idle node, fresh reference directory. Publish reference answers once. |
+| `reference-check` | Idle node. Match every answer and arithmetic setting. Record the answer digest under the plan in the spool. |
+| `seed [--kept FILE or --legacy DB]` | New plan. Validate capacities and install paused. FILE contains plan and an ordinals array. A closed DB directly adopts completed work. |
+| `adopt --legacy DB` | With kept rows. Match paths, identities and covered channels. Adopt completed work and release incomplete reservations atomically. |
+| `status` | Seeded plan. Return JSON totals, controls, errors and node counts. |
+| `run` | Seeded plan. Check any required reference receipt, recover and supervise until stopped, drained or complete. |
+| `pause [--all or --node NAME]` | Seeded plan. Freeze children while renewing leases. |
+| `resume [--all or --node NAME]` | Seeded plan. Clear only the selected control. |
+| `drain [--all or --node NAME]` | Seeded plan. Finish open jobs, claim nothing and exit. A pause at another scope still wins. |
+| `stop [--all or --node NAME]` | Seeded plan. End children, reserve unfinished jobs for this node and exit. |
+| `release --node NAME` | Dead node. Fence running attempts and free stopped work. Input restrictions remain. |
+| `retry --ordinal N [--memory-mib M] [--node NAME]` | Error only. A memory kill needs a larger estimate or explicit node. |
+| `reject --ordinal N or --node NAME` | Completed non-legacy results. Keep files and queue a replacement for each match. |
+| `hold-load [--node NAME]` | Seeded plan. Withhold future loads from this producer. |
+| `allow-load [--node NAME]` | Seeded plan. Remove the load hold. |
+| `audit --ordinal N [--legacy DB]` | Idle compatible node. Repeat another node's accepted job or compare a closed old store offline. A mismatch drains and holds the producer for investigation. |
+| `verify [--legacy DB] [--ordinal N]` | Completed results. Check accepted digests. Supply the frozen snapshot for inherited rows. |
+| `load [--legacy DB] [--ordinal N]` | Load eligible completed results, inherited ones first. Supply the frozen snapshot for them. |
+| `load --clips DB` | Closed single-machine clip store. Import each recording under its own source key. |
+| `conversations` | At any point after seed. Rebuild call groups on the partial replica. |
+| `finalise [--legacy DB] [--clips DB]` | Once loaded. Check per-recording calls and messages against all supplied sources, build hourly counts and regroup. |
+
+Schedule load every five minutes and conversations hourly. A long load also
+regroups between recordings after an hour. Telemetry keeps the existing names
+with a bounded `radio.node` label. Node gauges include open work, accepted radio
+seconds, errors, crashes, expired claims, oldest heartbeat age, accepted fetch
+and publication bytes, free spool bytes and oldest load delay. Plan totals are
+repeated on each node. Use a maximum for those totals. The fetch figure uses
+the plan's byte estimate for accepted work and excludes repeated transfers.
+
+Synthetic tests cover lease races, carry-over, replacement, checked audio,
+partial loads, controls and a single machine without a PostgreSQL driver.
+They do not establish parity for real recordings or remote mount semantics.

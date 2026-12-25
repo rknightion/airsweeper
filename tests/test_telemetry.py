@@ -646,3 +646,17 @@ def test_harvest_read_wait_resets(receiver):
     ]
     assert 0 < max(waits) <= job.input_seconds
     assert waits[-1] == 0
+
+
+def test_cluster_label(receiver, monkeypatch):
+    monkeypatch.setenv("AIRSWEEPER_HARVEST_NODE", "left")
+    ot.init("radio-harvest")
+    ot.update(files_waiting=4)
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    waiting = next(metric for metric in metrics if metric.name == "radio.job.files.waiting")
+    assert any(
+        p.as_int == 4
+        and ("radio.node", "left") in {(a.key, a.value.string_value) for a in p.attributes}
+        for p in waiting.gauge.data_points
+    )

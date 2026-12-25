@@ -252,10 +252,12 @@ def claim(
     cache_types: tuple[str, ...] = (),
     cache_limit: int = 0,
     gate_sensors: bool = False,
+    *,
+    meta: Meta | None = None,
 ) -> Work | None:
     if from_cache:
         return cached(db, path, requests, folder, repeat)
-    meta = read_meta(path, sequential=True)
+    meta = meta or read_meta(path, sequential=True)
     data = path.parent / meta.file
     info = data.stat()
     source = {
