@@ -79,6 +79,17 @@ Once there are enough short exchanges and long pauses to distinguish them, use
 Repeat the option for more modes. The search copy keeps its own settings, so repeat with
 `--dsn-file FILE` in place of `--database PATH` there.
 
+### Browser snapshots
+
+An append-only harvest commits each recording with its calls. The optional
+[page feed](../web-page.md#browse-a-growing-call-store) takes a recording ID high water
+mark and closes each bounded read before sleeping, decoding audio or writing locally.
+It walks the frequency and time index only over call windows. Observations stay in the
+source. A single writer stages the previous snapshot, appends new recordings, refreshes
+transcripts and regroups locally when calls may have changed. An atomic rename publishes
+the closed file. Requests already reading the old file can finish on that version.
+Start a fresh snapshot if recordings are replaced or decoded again.
+
 ### Listening in the browser
 
 Set `conversation_database` under `[web]` to the private SQLite file, or set

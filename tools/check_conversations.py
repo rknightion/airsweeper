@@ -11,7 +11,14 @@ from playwright.sync_api import expect, sync_playwright
 
 STATIC = Path(__file__).resolve().parents[1] / "src/airsweeper/web/static"
 PART = {"utc": "2025-01-01T00:00:00Z", "hz": 440000000, "mode": "dmr", "playable": True}
-ITEM = {"id": "a" * 64, "start": PART["utc"], "end": PART["utc"], "parts": [PART], "messages": []}
+ITEM = {
+    "id": "a" * 64,
+    "start": PART["utc"],
+    "end": PART["utc"],
+    "parts": [PART],
+    "messages": [],
+    "reason": "channel",
+}
 
 
 def check(page):
@@ -38,6 +45,12 @@ def check(page):
     page.get_by_role("button", name="Retry audio").click(timeout=2000)
     expect(page.get_by_role("button", name="Retry audio")).to_be_visible()
     assert len(audio) >= 2
+    page.locator("[name=type]").fill("dmr")
+    page.get_by_role("button", name="Search", exact=True).click()
+    expect(page.locator(".call-row")).to_have_count(1)
+    page.get_by_role("link", name="Spectrum").click()
+    page.go_back()
+    expect(page.locator("[name=type]")).to_have_value("dmr", timeout=2000)
     code = 404
     page.reload()
     expect(page.get_by_text("Conversations are not set up")).to_be_visible(timeout=2000)

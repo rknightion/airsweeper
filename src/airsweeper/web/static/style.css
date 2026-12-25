@@ -136,3 +136,7 @@ summary { cursor: pointer; }
   .call-detail { margin-top: 12px; padding: 14px; }
   .call-body section { padding-right: 0; }
 }
+.feed-info { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; margin: 4px 0 12px; font-size: 14px; }
+.feed-info label { cursor: pointer; }
+.feed-info input { vertical-align: middle; margin: 0 4px 0 0; }
+.call-detail > button { margin-bottom: 12px; }

@@ -61,3 +61,25 @@ The collection is a separate set of files that you open in a browser. It keeps e
 Each entry has its identification, its measurements and examples to look at, play or download.
 
 ![An entry for APRS with two spectrograms and an audio player](images/collection-entry.png)
+
+## Browse a growing call store
+
+For an append-only export that commits one whole recording at a time, give the browser
+its own small SQLite file. Install the optional Python package `soundfile` in the feed
+environment. In a private folder, run the following command again after each save or on
+a timer. Use a fresh output path for each new export.
+
+```sh
+python -m airsweeper.listen_feed /private/export/listen.db /private/page/calls.db /private/export/audio
+```
+
+Point `conversation_database` at the page file and `conversation_audio` at the original
+audio folder. Reload Conversations to see the last successful refresh and the sum of
+recording durations. Overlapping recordings count separately. Search covers checked clear
+messages during calls and available transcripts. A separate transcription writer can use
+a copy of the listen database with the same call IDs and event keys. Pass that copy to the
+feed with `--transcripts PATH`.
+
+Calls shorter than 0.7 seconds or with a peak below −50 dBFS are hidden until you tick
+the box above the filters. The player uses listening copies from `listen enhance` where
+available. Choose **Play original** to hear the input files.
