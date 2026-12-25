@@ -312,6 +312,7 @@ class Job:
             "multimon-ng",
             "dsd-fme",
             "rtl_433",
+            "satdump",
             "airspy_rx",
             "lame",
         ):

@@ -660,3 +660,56 @@ def test_cluster_label(receiver, monkeypatch):
         and ("radio.node", "left") in {(a.key, a.value.string_value) for a in p.attributes}
         for p in waiting.gauge.data_points
     )
+
+
+def test_orbcomm_timeout_restarts_once_in_fresh_directory(receiver, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    import numpy as np
+
+    from airsweeper import listen_space
+    from airsweeper.listen_readers import ReaderError
+
+    attempts = []
+    failure = subprocess.TimeoutExpired("satdump", 150)
+
+    def external(argv, **kwargs):
+        output = Path(argv[5])
+        assert argv[:3] == ["satdump", "pipeline", "orbcomm_stx"]
+        assert not list(output.glob("*.frm"))
+        attempts.append(Path(argv[4]).read_bytes())
+        (output / "partial.frm").write_bytes(b"")
+        if len(attempts) != 2:
+            raise failure
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    iq = np.ones(960, dtype="c8")
+    ot.init("example", decoders=["packet-orbcomm"])
+    job = ot.start()
+    with monkeypatch.context() as patch, job.reader("packet-orbcomm"):
+        patch.setattr(subprocess, "run", external)
+        assert list(listen_space.read(iq, 96000, "orbcomm")) == []
+        assert attempts == [iq.tobytes()] * 2
+        with pytest.raises(ReaderError):
+            list(listen_space.read(iq, 96000, "orbcomm"))
+        assert len(attempts) == 4
+        failure = subprocess.CalledProcessError(1, "satdump")
+        with pytest.raises(ReaderError):
+            list(listen_space.read(iq, 96000, "orbcomm"))
+        assert len(attempts) == 5
+    job.finish()
+    ot.shutdown()
+    _, _, metrics = signals(receiver)
+    assert (
+        sum(
+            p.as_int
+            for m in metrics
+            if m.name == "radio.job.child.restarts"
+            for p in m.sum.data_points
+            if any(
+                a.key == "radio.command" and a.value.string_value == "satdump" for a in p.attributes
+            )
+        )
+        == 2
+    )

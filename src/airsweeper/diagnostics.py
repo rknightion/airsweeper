@@ -177,7 +177,7 @@ def waiting(count: int) -> None:
 reader_job: ContextVar[Job | None] = ContextVar("radio_reader", default=None)
 
 
-def run_program(command, *, check, **kwargs):
+def run_program(command, *, check, restarted=False, **kwargs):
     """Time one invocation. Only the allowlisted executable and exit status leave here."""
     import subprocess
 
@@ -196,7 +196,7 @@ def run_program(command, *, check, **kwargs):
         code = exc.returncode
         raise
     finally:
-        job.child(command[0], time.monotonic() - began, code)
+        job.child(command[0], time.monotonic() - began, code, restarted=restarted)
 
 
 def pooled(seconds, code, restarted):

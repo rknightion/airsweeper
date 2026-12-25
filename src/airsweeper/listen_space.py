@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
+from airsweeper.diagnostics import run_program
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space"
@@ -15,11 +16,18 @@ VERSION = 3
 MODES = ("orbcomm", "inmarsat-c", "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 
-def _run(args, work, data=None):
+def _run(args, work, data=None, *, restarted=False):
     env = dict(os.environ, GR_SATELLITES_SUBMIT_TLM="no")
     try:
-        done = subprocess.run(
-            args, cwd=work, input=data, capture_output=True, timeout=150, env=env, check=True
+        done = run_program(
+            args,
+            cwd=work,
+            input=data,
+            capture_output=True,
+            timeout=150,
+            env=env,
+            check=True,
+            restarted=restarted,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReaderError("satellite decoder failed") from exc
@@ -220,9 +228,29 @@ def read(iq, rate, mode, *, centre=1624500000, norad=None):
             yield from pictures(work, source, mode, params, len(iq) / rate)
             return
         if mode == "orbcomm":
-            _run(
-                ["satdump", "pipeline", "orbcomm_stx", "baseband", str(source), tmp, *params], work
-            )
+            # Replay the closed input once after a timeout. A killed pipeline
+            # can leave a partial frame file, so never reuse its output folder.
+            for retry in (False, True):
+                work = Path(tmp) / ("retry" if retry else "first")
+                work.mkdir()
+                try:
+                    _run(
+                        [
+                            "satdump",
+                            "pipeline",
+                            "orbcomm_stx",
+                            "baseband",
+                            str(source),
+                            str(work),
+                            *params,
+                        ],
+                        work,
+                        restarted=retry,
+                    )
+                    break
+                except ReaderError as exc:
+                    if retry or not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                        raise
         elif mode == "inmarsat-c":
             _run(
                 [

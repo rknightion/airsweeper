@@ -136,7 +136,7 @@ def execute(root: Path):
 
 def references(cfg, *, build=False):
     """Reference pieces use the production reader and are separate from the queue."""
-    from .leases import read_plan
+    from .leases import PlanError, read_plan
 
     plan, entries = read_plan(Path(cfg["reference_plan"]), cfg["release"])
     base = Path(cfg["reference_results"])
@@ -156,19 +156,31 @@ def references(cfg, *, build=False):
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)
     for i, entry in enumerate(entries, 1):
         if shutil.disk_usage(spool).free <= cfg["floor_bytes"] + cfg.get("reserve_bytes", 0):
-            raise ValueError("audit disk floor")
-        with tempfile.TemporaryDirectory(dir=spool) as tmp:
-            folder = Path(tmp) / "result"
+            raise PlanError(f"reference {i} disk floor")
+        tmp = Path(tempfile.mkdtemp(dir=spool, prefix=f"reference-{i}-"))
+        stage = "prepare"
+        detail = None
+        try:
+            folder = tmp / "result"
             progress.write(folder.parent / "input.jsonl", entry)
             target = base / str(i)
             with prepare(cfg, entry, folder):
+                stage = "decode"
                 record(cfg, entry, folder, target)
+            stage = "audit"
             digest = bundles.audit_hash(folder)
             if build:
+                stage = "publish"
                 bundles.publish(folder, target, cfg["result_floor_bytes"])
                 answers["digests"].append(digest)
             elif answers["digests"][i - 1] != digest:
-                raise ValueError("reference mismatch")
+                stage = "comparison unavailable"
+                detail = bundles.difference(target, folder)
+        except Exception:  # noqa: BLE001 - private paths and received content must stay local
+            raise PlanError(f"reference {i} {stage}") from None
+        if detail is not None:
+            raise PlanError(f"reference {i} {detail}")
+        shutil.rmtree(tmp)
     if build:
         progress.write(path, answers)
         bundles.sync_folder(base)
