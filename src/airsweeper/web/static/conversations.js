@@ -27,8 +27,9 @@ export function conversations(view, el, get, current) {
   const count = el("p", { class: "quiet", role: "status" });
   const list = el("div", { class: "call-list" });
   const detail = el("section", { class: "panel call-detail", "aria-label": "Selected conversation" });
-  view.replaceChildren(el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count),
-    controls, el("div", { class: "call-layout" }, list, detail));
+  const heading = el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count);
+  const layout = el("div", { class: "call-layout" }, list, detail);
+  view.replaceChildren(heading);
 
   function select(item, button, clicked) {
     detail.querySelector("audio")?.pause();
@@ -79,13 +80,17 @@ export function conversations(view, el, get, current) {
     try {
       const { items, more } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
+      view.replaceChildren(heading, controls, layout);
       count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
       detail.hidden = !items.length;
       detail.querySelector("audio")?.pause();
       detail.replaceChildren();
       list.replaceChildren();
       if (!items.length) {
-        list.append(el("p", {}, "No conversations match these filters."));
+        list.append(Object.values(query).some(Boolean)
+          ? el("section", {}, el("p", {}, "No conversations match these filters."),
+            el("button", { onclick: () => controls.reset() }, "Clear filters"))
+          : el("p", {}, "No conversations to show yet."));
         return;
       }
       const rows = items.map((item) => {
@@ -108,7 +113,21 @@ export function conversations(view, el, get, current) {
       detail.hidden = true;
       detail.querySelector("audio")?.pause();
       detail.replaceChildren();
-      count.textContent = error.message;
+      count.textContent = "";
+      if (error.status === 404) {
+        view.replaceChildren(heading, el("section", { class: "panel" },
+          el("h2", {}, "Conversations are not set up"),
+          el("p", {}, "Connect a private call store to search and play recorded calls."),
+          el("details", {}, el("summary", {}, "Set up the call store"),
+            el("p", {}, "Set conversation_database or conversation_dsn_file under [web] in config.toml and restart the server.")),
+          el("a", { href: "#/" }, "Back to Spectrum")));
+      } else if (error.status === 400) {
+        view.replaceChildren(heading, controls, el("p", { role: "alert" }, error.message));
+      } else {
+        view.replaceChildren(heading, el("section", { class: "panel", role: "alert" },
+          el("p", {}, "The call store is unavailable."),
+          el("button", { onclick: () => load(offset) }, "Retry")));
+      }
     }
   }
   controls.addEventListener("submit", (e) => { e.preventDefault(); load(); });

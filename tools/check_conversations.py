@@ -18,7 +18,10 @@ def check(page):
     def serve(route):
         name = route.request.url.split("/", 3)[3].split("?")[0]
         if name == "api/conversations":
-            route.fulfill(json={"items": [ITEM], "more": False})
+            if code != 200:
+                route.fulfill(status=code, json={"error": "conversation_database"})
+            else:
+                route.fulfill(json={"items": [ITEM], "more": False})
         elif name.endswith(".mp3"):
             route.fulfill(status=409 if len(audio) == 0 else 503, body=json.dumps({}))
             audio.append(name)
@@ -27,6 +30,7 @@ def check(page):
         else:
             route.fulfill(path=STATIC / (name or "index.html"))
 
+    code = 200
     audio = []
     page.route("**/*", serve)
     page.goto("http://localhost/#/conversations")
@@ -34,6 +38,16 @@ def check(page):
     page.get_by_role("button", name="Retry audio").click(timeout=2000)
     expect(page.get_by_role("button", name="Retry audio")).to_be_visible()
     assert len(audio) >= 2
+    code = 404
+    page.reload()
+    expect(page.get_by_text("Conversations are not set up")).to_be_visible(timeout=2000)
+    expect(page.get_by_role("search")).to_have_count(0)
+    code = 503
+    page.reload()
+    expect(page.get_by_role("alert")).to_be_visible()
+    code = 200
+    page.get_by_role("button", name="Retry").click()
+    expect(page.get_by_role("search")).to_be_visible()
 
 
 if __name__ == "__main__":
