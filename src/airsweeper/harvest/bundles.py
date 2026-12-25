@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
+from itertools import zip_longest
 from pathlib import Path
 
 from airsweeper.sigmf import sync_folder
@@ -214,6 +215,28 @@ def quarantine(root, folder, target, floor):
 def audit_hash(folder, *, snapshot=None, recording=1, source=None):
     """Compare rows in storage order. Resolve local IDs and hash the referenced MP3 bytes."""
     digest = hashlib.sha256()
+    for _, payload, _ in _audit_rows(folder, snapshot, recording, source):
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def difference(expected, actual):
+    """Describe the first differing audit item without exposing either row."""
+    previous = "indexed_input"
+    with closing(_audit_rows(expected)) as left, closing(_audit_rows(actual)) as right:
+        for a, b in zip_longest(left, right):
+            if a is None or b is None or a[0] != b[0]:
+                # Table boundaries are emitted even for empty tables.
+                table = (a or b)[0] if a is None or b is None else previous
+                return f"{table} count"
+            previous = a[0]
+            if a[1] != b[1]:
+                kind = "audio" if a[2] != b[2] else "row"
+                return f"{previous} {kind}"
+    return "index digest"
+
+
+def _audit_rows(folder, snapshot=None, recording=1, source=None):
     with immutable(snapshot or folder / "harvest.db") as db:
         if source is None:
             [(source,)] = db.execute("SELECT path FROM indexed_input")
@@ -242,7 +265,7 @@ def audit_hash(folder, *, snapshot=None, recording=1, source=None):
                 if c not in ("run", "id", "recording") and not (table == "work" and c == "attempts")
             ]
             order = " ORDER BY id" if "id" in columns else ""
-            digest.update(table.encode())
+            yield table, table.encode(), None
             for row in db.execute(
                 f"SELECT {','.join(visible)} FROM {table} WHERE {field}=?{order}",
                 (str(source) if by_path else recording,),
@@ -256,19 +279,20 @@ def audit_hash(folder, *, snapshot=None, recording=1, source=None):
                         else v
                         for c, v in zip(visible, row, strict=True)
                     )
+                media = None
                 if table == "calls" and (audio := row[visible.index("mp3")]):
                     path = Path(str(audio))
                     if not snapshot:
                         path = folder / "audio" / path.name
+                    media = sha(path)
                     row = tuple(
-                        (path.name, sha(path)) if c == "mp3" else v
+                        (path.name, media) if c == "mp3" else v
                         for c, v in zip(visible, row, strict=True)
                     )
-                digest.update(repr(row).encode())
+                yield table, repr(row).encode(), media
         for row in db.execute(
             """SELECT m.event_key,p.call,p.latitude,p.longitude,p.altitude,p.speed,p.course,p.format
              FROM messages m JOIN positions p ON p.message=m.id WHERE m.recording=? ORDER BY m.id""",
             (recording,),
         ):
-            digest.update(repr(row).encode())
-    return digest.hexdigest()
+            yield "positions", repr(row).encode(), None

@@ -477,6 +477,7 @@ def command(argv=None):
             if args.action == "reference-build":
                 recording.references(cfg, build=True)
             else:
+                (spool / "reference.json").unlink(missing_ok=True)
                 digest = bundles.sha(Path(cfg["reference_results"]) / "answers.json")
                 recording.references(cfg)
                 progress.write(spool / "reference.json", {"answer": digest})

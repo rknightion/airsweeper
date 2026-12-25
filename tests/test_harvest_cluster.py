@@ -275,3 +275,65 @@ def test_join_progress_and_private_copy(tmp_path, monkeypatch):
     (target / "manifest.json").write_text("{}")
     with pytest.raises(ValueError, match="manifest"), bundles.private_copy(target, digest, spool):
         pytest.fail("bad manifest admitted")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires the real MP3 encoder")
+def test_reference_failure_keeps_private_result(tmp_path):
+    from airsweeper.harvest import progress
+
+    plan = tmp_path / "plan"
+    progress.write(plan, example(tmp_path, 6))
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    settings = tmp_path / "node.json"
+    spool = tmp_path / "spool"
+    answers = shared / "answers"
+    progress.write(
+        settings,
+        {
+            "node": "worker",
+            "spool": str(spool),
+            "results": str(shared),
+            "plan": str(plan),
+            "release": "synthetic",
+            "dsn_file": str(tmp_path / "unused"),
+            "workers": 1,
+            "threads": 1,
+            "budget_mib": 1024,
+            "copy_slots": 1,
+            "floor_bytes": 0,
+            "result_floor_bytes": 0,
+            "lease_seconds": 9,
+            "reference_plan": str(plan),
+            "reference_results": str(answers),
+        },
+    )
+    cmd = [sys.executable, "-m", "airsweeper.harvest.cluster", str(settings)]
+    subprocess.run([*cmd, "reference-build"], check=True)
+    subprocess.run([*cmd, "reference-check"], check=True)
+    receipt = next(spool.glob("*/reference.json"))
+    # Make the expected digest describe different audio.
+    next((answers / "1/audio").glob("*.mp3")).write_bytes(b"private placeholder")
+    index = progress.read(answers / "answers.json")
+    index["digests"] = [bundles.audit_hash(answers / "1")]
+    progress.write(answers / "answers.json", index)
+    failed = subprocess.run([*cmd, "reference-check"], check=False, capture_output=True, text=True)
+    assert failed.returncode
+    assert failed.stderr.strip() == "reference 1 calls audio"
+    assert not receipt.exists()
+    [kept] = spool.glob("reference-1-*/result")
+    assert kept.parent.stat().st_mode & 0o777 == 0o700
+    assert (kept / "harvest.db").is_file()
+    assert next((kept / "audio").glob("*.mp3")).stat().st_size > 100
+
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(kept / "harvest.db")) as db:
+        db.execute("UPDATE work SET state='pending'")
+        db.commit()
+    assert bundles.difference(answers / "1", kept) == "work row"
+    with closing(sqlite3.connect(kept / "harvest.db")) as db:
+        db.execute("DELETE FROM work")
+        db.commit()
+    assert bundles.difference(answers / "1", kept) == "work count"
