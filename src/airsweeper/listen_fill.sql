@@ -69,6 +69,7 @@ INSERT INTO batch(recording_id,decoder_id,source_key,rows)
 DELETE FROM party p USING affected_party a WHERE p.id=a.party_id AND NOT EXISTS(SELECT FROM event_party WHERE party_id=p.id);
 UPDATE party p SET first_t=s.a,last_t=s.b FROM (SELECT party_id,min(t) a,max(t) b FROM event_party
  JOIN affected_party USING(party_id) GROUP BY party_id) s WHERE p.id=s.party_id;
+-- Whole replica cleanup
 DELETE FROM signal_group g WHERE NOT EXISTS(SELECT FROM signal_shape WHERE group_id=g.id);
 DELETE FROM embedding e WHERE NOT EXISTS(SELECT FROM document d WHERE d.text_hash=e.text_hash);
 DELETE FROM recording r WHERE NOT EXISTS(SELECT FROM event WHERE recording_id=r.id);

@@ -48,7 +48,9 @@ def page_identity(fields: dict) -> str:
     )
 
 
-def _open(path: Path, *, read_only: bool = False, allow_feed: bool = False) -> sqlite3.Connection:
+def _open(
+    path: Path, *, read_only: bool = False, allow_feed: bool = False, immutable: bool = False
+) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
         try:
@@ -58,7 +60,7 @@ def _open(path: Path, *, read_only: bool = False, allow_feed: bool = False) -> s
         if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
     if read_only:
-        return _connect(path, read_only=True, allow_feed=allow_feed)
+        return _connect(path, read_only=True, allow_feed=allow_feed, immutable=immutable)
     # Serialise the first WAL change too. SQLite cannot change journal
     # mode inside a transaction, and simultaneous first opens can race it.
     # POSIX closes release every record lock this process owns on that inode.
@@ -72,9 +74,14 @@ def _open(path: Path, *, read_only: bool = False, allow_feed: bool = False) -> s
         return _connect(path, read_only=False)
 
 
-def _connect(path: Path, *, read_only: bool, allow_feed: bool = False) -> sqlite3.Connection:
+def _connect(
+    path: Path, *, read_only: bool, allow_feed: bool = False, immutable: bool = False
+) -> sqlite3.Connection:
     db = sqlite3.connect(
-        path.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=20
+        path.absolute().as_uri()
+        + ("?immutable=1" if immutable else "?mode=ro" if read_only else "?mode=rw"),
+        uri=True,
+        timeout=20,
     )
     try:
         db.row_factory = sqlite3.Row

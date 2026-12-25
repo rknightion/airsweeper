@@ -508,8 +508,15 @@ class _Run:
 
         with (Path(source) if Path(source).is_file() else Path(__file__)).open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
+        node = os.getenv("AIRSWEEPER_HARVEST_NODE", "")
+        extra = (
+            {"radio.node": node}
+            if service == "radio-harvest" and re.fullmatch("[a-z][a-z0-9_-]{0,23}", node)
+            else {}
+        )
         resource = Resource(
             {
+                **extra,
                 "service.name": service,
                 "service.namespace": "airsweeper",
                 "service.version": digest,
@@ -623,6 +630,8 @@ class _Providers:
         self.labels = {"radio.program": service, "radio.role": instance}
         self.tp = provider
         resource = provider.resource
+        if "radio.node" in resource.attributes:
+            self.labels["radio.node"] = resource.attributes["radio.node"]
         self.lp = LoggerProvider(resource=resource, shutdown_on_exit=False)
         if "traces" in signals:
             self.tp.add_span_processor(

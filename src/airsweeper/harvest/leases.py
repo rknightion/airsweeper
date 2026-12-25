@@ -141,10 +141,17 @@ def claim(pg, plan, cfg, active):
         row = pg.execute(
             """SELECT ordinal,memory_mib,threads,phase FROM radio.harvest_job
           WHERE plan=%s AND (only_node IS NULL OR only_node=%s) AND (NOT gpu OR %s)
-          AND memory_mib<=%s AND threads<=%s AND
+          AND memory_mib<=%s AND threads<=%s AND ordinal<>ALL(%s::int[]) AND
           (state='ready' OR (state='running' AND expires<=clock_timestamp()))
           ORDER BY ordinal LIMIT 1 FOR UPDATE SKIP LOCKED""",
-            (plan, node, cfg["gpu"], cfg["budget_mib"], cfg["threads"]),
+            (
+                plan,
+                node,
+                cfg["gpu"],
+                cfg["budget_mib"],
+                cfg["threads"],
+                [x.ordinal for x in active],
+            ),
         ).fetchone()
         if row is None:
             return None

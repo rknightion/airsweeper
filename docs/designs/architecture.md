@@ -1673,3 +1673,35 @@ number. Node and plan controls block new claims independently. A lease never
 requires an open transaction during a recording. A late worker can acknowledge
 an already committed result, but cannot replace a later attempt. The original
 single machine command still owns one SQLite store and needs no queue.
+
+Use `python -m airsweeper.harvest.cluster NODE.json ACTION` with the search extra
+and a prepared `radio` schema. The original command needs neither. The node
+configuration contains `node` (a short label), `release`, absolute paths
+`dsn_file`, `plan`, `spool` and `results`, integer limits `workers`, `threads`,
+`copy_slots`, `budget_mib`, `floor_bytes`, `result_floor_bytes`,
+`lease_seconds` and a boolean `gpu`. Keep the DSN owner only. Set
+`reserve_bytes` to allow for each open result above the local floor. Keep
+the same private result mount and user identity on all hosts. The input
+JSON lines give an absolute `metadata` path, the usual list of `channels`
+and a positive `memory_mib`. Optional fields include `cost` in seconds,
+`only_node`, `gpu` and `sensor_workers`. For local staging, an optional
+`input` hook returns a context manager for the original paths. A custom
+`processor` takes the ordinary work item and trace token. Both hooks use
+module:callable names. Set a small fixed node label for telemetry.
+
+Use `seed` once. To reuse an old store give the seed, verification and load
+commands the same frozen database through the legacy option. Reconcile
+`status` before `resume` at plan scope. Start `run` once per node. Use
+`pause`, `resume`, `drain` or `stop` at node scope, or the all option for a
+plan. Drain finishes open work and exits. Stop interrupts it. Start the
+exited process again after resuming. The retry action takes a failed ordinal.
+
+The child closes a private SQLite store before hashing and copying the result.
+The destination must support durable atomic directory rename. The plan,
+ordinal and attempt select an immutable directory. Only a queue winner counts.
+Keep the local spool through outages. A sealed attempt can finish publication
+after a restart. Keep stale and interrupted directories for inspection. An
+audit replays a chosen ordinal on a different idle node and compares logical
+rows and audio. Use `verify` to check committed bytes and `load` to copy the
+current backlog into the search tables. Each recording and its load mark share
+one transaction. Finish with `conversations` to group calls across recordings.

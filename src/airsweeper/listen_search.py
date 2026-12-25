@@ -117,15 +117,34 @@ def _source(path: Path):
     return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
 
 
-def sync(pg, path: Path, *, invalidated: set[str] | None = None):
-    source = _source(path)
+def sync(
+    pg,
+    path: Path,
+    *,
+    invalidated: set[str] | None = None,
+    recording: int | None = None,
+    owner: str | None = None,
+):
+    """For a sealed recording, scope the source and every input table together."""
+    if recording is not None and not owner:
+        raise ValueError("scoped recording needs an independent owner")
+    source = owner or _source(path)
     counts = [0, 0, 0]
     with (
         telemetry.queued(),
-        closing(listen_store._open(path, read_only=True)) as db,
+        closing(listen_store._open(path, read_only=True, immutable=bool(owner))) as db,
         pg.transaction(),
     ):
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+        if recording is not None:
+            # Filtering views keep message positions and call transcripts on the ordinary import path.
+            for table in ("recordings", "calls", "messages", "observations"):
+                field = "id" if table == "recordings" else "recording"
+                db.execute(
+                    f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE {field}={int(recording)}"
+                )
+        if owner and db.execute("SELECT count(*) FROM recordings").fetchone()[0] != 1:
+            raise ValueError("expected one recording")
         db.execute("BEGIN")
         if db.execute("pragma user_version").fetchone()[0] != 2:
             raise ValueError("upgrade SQLite with the writer first")
@@ -208,7 +227,7 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
                     totals[:] = [len(keys), len(changed)]
                     counts[0] += len(keys)
                     counts[1] += len(changed)
-        if db.execute("pragma foreign_key_check").fetchone():
+        if not owner and db.execute("pragma foreign_key_check").fetchone():
             raise ValueError("inconsistent source")
         db.rollback()
         pg.execute(
@@ -236,21 +255,29 @@ def sync(pg, path: Path, *, invalidated: set[str] | None = None):
         ).rowcount
         calls_changed = False
         if counts[1] or counts[2]:
-            if pg.execute("""SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
-                         WHERE i.event_key<>e.event_key)""").fetchone()[0]:
+            if pg.execute(
+                """SELECT EXISTS(SELECT FROM incoming i JOIN event e ON i.uid=e.uid
+                         WHERE i.event_key<>e.event_key OR (%s AND i.rid<>e.recording_id))""",
+                (bool(owner),),
+            ).fetchone()[0]:
                 raise ValueError("event key collision")
             pg.execute("INSERT INTO changed SELECT uid FROM incoming")
             calls_changed = pg.execute("""SELECT EXISTS(SELECT FROM incoming WHERE kind='call')
                 OR EXISTS(SELECT FROM changed JOIN event USING(uid) WHERE kind='call')""").fetchone()[
                 0
             ]
-            pg.execute(_sql("fill"), prepare=False)
+            fill = _sql("fill")
+            if owner:
+                fill, marker, _ = fill.partition("-- Whole replica cleanup")
+                if not marker:
+                    raise ValueError("missing scoped import boundary")
+            pg.execute(fill, prepare=False)
         if pg.execute("SELECT to_regclass('radio.event_uid')").fetchone()[0] is None:
             pg.execute(_sql("indexes"), prepare=False)
         from airsweeper.listen_conversations import VERSION, rebuild
 
         # Keep the idle sync loop read-only for an up-to-date conversation index.
-        if (
+        if not owner and (
             calls_changed
             or pg.execute("SELECT to_regclass('radio.conversations')").fetchone()[0] is None
             or pg.execute("SELECT version FROM conversations LIMIT 1").fetchone()
