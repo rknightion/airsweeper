@@ -38,8 +38,16 @@ export function conversations(view, el, get, current) {
     const first = parts[0];
     const speakers = unique(parts.map((p) => p.speaker));
     const channels = unique(parts.map((p) => mhz(p.hz)));
-    const player = el("audio", { controls: true, preload: "none", src: `api/conversations/${encodeURIComponent(item.id)}.mp3`,
-      "aria-label": "Play conversation", onerror: () => player.replaceWith(el("p", { class: "warning" }, "Audio unavailable. Check the original clips.")) });
+    const audio = el("audio", { controls: true, preload: "none", src: `api/conversations/${encodeURIComponent(item.id)}.mp3`,
+      "aria-label": "Play conversation", onerror() {
+        player.replaceChildren(el("p", { role: "alert" }, "Could not play audio. The server may be busy or a clip unavailable."),
+          el("button", { onclick() {
+            player.replaceChildren(audio);
+            audio.load();
+            audio.play().catch(() => {}); // The native controls remain available if autoplay is blocked.
+          } }, "Retry audio"));
+      } });
+    const player = el("div", {}, audio);
     const meta = [first.mode.toUpperCase(), first.group != null && channels.join(", ") + " MHz", first.slot != null && `Slot ${first.slot}`].filter(Boolean);
     const transcript = parts.map((p) => {
       const who = p.speaker ? `Speaker ${speakers.indexOf(p.speaker) + 1}` : "Unknown speaker";

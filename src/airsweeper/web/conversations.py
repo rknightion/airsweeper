@@ -240,7 +240,7 @@ def routes(folder, web):
             return JSONResponse(
                 {"error": "Conversation store unavailable. Check the settings and grouping."}, 503
             )
-        if not rendering.acquire(blocking=False):
+        if not rendering.acquire(timeout=0.5):
             return JSONResponse({"error": "Another conversation is being prepared."}, 409)
         work = tempfile.TemporaryDirectory()
         output = Path(work.name) / "conversation.mp3"
