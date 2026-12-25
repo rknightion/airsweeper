@@ -206,6 +206,7 @@ for name in ('cluster','leases','recording','bundles','replica'):
     )
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires the real MP3 encoder")
 def test_join_progress_and_private_copy(tmp_path, monkeypatch):
     import sqlite3
 
