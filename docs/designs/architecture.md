@@ -1664,3 +1664,12 @@ The optional offline collection uses its own SQLite file. The survey database ca
 Sighting keys prevent repeat imports from adding counts. Entry aliases and user edits are separate from the automatic observations.
 The database owns the media and the static site is a disposable copy. A SQLite backup captures both in one snapshot.
 The web server never exposes the collection automatically. See [operations](../operations.md#keep-a-personal-signal-collection).
+
+## Optional distributed harvest
+
+A recording is the unit of admission and recovery. The queue in
+`src/airsweeper/harvest/leases.py` uses a PostgreSQL clock and a rising attempt
+number. Node and plan controls block new claims independently. A lease never
+requires an open transaction during a recording. A late worker can acknowledge
+an already committed result, but cannot replace a later attempt. The original
+single machine command still owns one SQLite store and needs no queue.
