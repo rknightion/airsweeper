@@ -48,7 +48,7 @@ def page_identity(fields: dict) -> str:
     )
 
 
-def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def _open(path: Path, *, read_only: bool = False, allow_feed: bool = False) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
         try:
@@ -58,7 +58,7 @@ def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
     if read_only:
-        return _connect(path, read_only=True)
+        return _connect(path, read_only=True, allow_feed=allow_feed)
     # Serialise the first WAL change too. SQLite cannot change journal
     # mode inside a transaction, and simultaneous first opens can race it.
     # POSIX closes release every record lock this process owns on that inode.
@@ -72,7 +72,7 @@ def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         return _connect(path, read_only=False)
 
 
-def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
+def _connect(path: Path, *, read_only: bool, allow_feed: bool = False) -> sqlite3.Connection:
     db = sqlite3.connect(
         path.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=20
     )
@@ -80,6 +80,15 @@ def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
         db.row_factory = sqlite3.Row
         db.execute("pragma foreign_keys=on")
         v = db.execute("pragma user_version").fetchone()[0]
+        if (
+            read_only
+            and allow_feed
+            and v == 1
+            and db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
+            ).fetchone()
+        ):
+            return db
         if v == 0 and not read_only:
             if db.execute("select 1 from sqlite_schema where type='table'").fetchone():
                 raise ValueError("not a listen database")

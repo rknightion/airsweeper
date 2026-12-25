@@ -21,7 +21,7 @@ PAGE = 12
 # Both backends expose the same columns. Keep the optional transcript reader
 # independent of the call schema so a store without speech recognition works.
 _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol AS mode,
-    c.slot,c.seconds,c.source AS sender,c.recording AS rec,
+    c.encrypted,c.slot,c.seconds,c.source AS sender,c.recording AS rec,
     CASE WHEN json_extract(c.fields,'$.group')=0 THEN c.destination END AS recipient,
     coalesce(c.fields->>'talkgroup',CASE WHEN json_extract(c.fields,'$.group')=1
         THEN c.destination END) AS tg,
@@ -30,7 +30,7 @@ _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol A
     {speaker} AS speaker,m.conversation,m.ordinal,m.copy_of
     FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
 _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
-    c.slot,c.audio_seconds AS seconds,e.fields->>'source' AS sender,e.recording_id AS rec,
+    e.encrypted,c.slot,c.audio_seconds AS seconds,e.fields->>'source' AS sender,e.recording_id AS rec,
     CASE WHEN e.fields->>'group'='false' THEN e.fields->>'destination' END AS recipient,
     coalesce(e.fields->>'talkgroup',CASE WHEN e.fields->>'group'='true'
         THEN e.fields->>'destination' END) AS tg,
@@ -49,7 +49,7 @@ _PG_MESSAGES = """SELECT e.id AS mid,e.recording_id AS rec,e.t AS sent,e.freq_hz
     JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='message' AND e.checked='passed' AND NOT e.encrypted"""
 
 
-def _parts(db, pg):
+def _parts(db, pg, hide=False):
     if pg:
         return _REPLICA
     views = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='view'")}
@@ -63,7 +63,8 @@ def _parts(db, pg):
     if "transcript_speakers" in views:
         joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
         speaker = "coalesce(s.label,m.speaker)"
-    return _LOCAL.format(joins=joins, speaker=speaker, transcript=text)
+    parts = _LOCAL.format(joins=joins, speaker=speaker, transcript=text)
+    return parts + (" WHERE NOT c.hidden AND m.copy_of IS NULL" if hide else "")
 
 
 def _stamp(value):
@@ -106,7 +107,24 @@ def _filters(query, pg, related):
     return " AND ".join(tests) or "TRUE", [*params, PAGE + 1, offset]
 
 
+def _feed(db, pg):
+    return not pg and bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='feed'").fetchone())
+
+
+def _cleaned(path, root):
+    candidate = path.with_suffix(".listening.mp3")
+    return (
+        candidate
+        if candidate.is_file()
+        and not candidate.is_symlink()
+        and candidate.resolve().is_relative_to(root.resolve())
+        else None
+    )
+
+
 def _search(db, pg, query, root):
+    feed = _feed(db, pg)
+    hide = feed and query.get("all") != "1"
     mark = "%s" if pg else "?"
     end = (
         "p.at_utc + coalesce(p.seconds,0)*interval '1 second'"
@@ -117,22 +135,24 @@ def _search(db, pg, query, root):
     related = f"""n.rec=p.rec AND n.hz=p.hz AND n.sent>=p.at_utc AND {sent}<={end}
         AND (n.slot IS NULL OR p.slot IS NULL OR cast(n.slot AS text)=cast(p.slot AS text))"""
     tests, params = _filters(query, pg, related)
-    source = (
-        f"""WITH parts AS ({_parts(db, pg)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
-    )
+    source = f"""WITH parts AS ({_parts(db, pg, hide)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
     sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
         WHERE g.id IN (SELECT p.conversation FROM parts p WHERE {tests})
         ORDER BY g.start_utc DESC,g.id LIMIT ? OFFSET ?"""
+    if feed:
+        sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
+            WHERE EXISTS (SELECT 1 FROM parts p WHERE p.conversation=g.id AND {tests})
+            ORDER BY g.start_utc DESC,g.id LIMIT ? OFFSET ?"""
     hits = db.execute(sql.replace("?", mark), params).fetchall()
     items = []
     for key, start, stop, reason, uncertain in hits[:PAGE]:
         parts = []
         for row in db.execute(
-            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of
+            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of,encrypted
             FROM parts WHERE conversation={mark} ORDER BY ordinal""",
             (key,),
         ):
-            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy = row
+            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy, encrypted = row
             parts.append(
                 {
                     "utc": _stamp(utc),
@@ -144,6 +164,10 @@ def _search(db, pg, query, root):
                     "group": tg,
                     "transcript": text,
                     "copy": copy is not None,
+                    "encrypted": bool(encrypted),
+                    "cleaned": bool(
+                        root and audio and copy is None and _cleaned(Path(audio), root)
+                    ),
                     "playable": bool(root and audio and copy is None),
                 }
             )
@@ -167,7 +191,13 @@ def _search(db, pg, query, root):
                 "more_messages": len(messages) > 100,
             }
         )
-    return {"items": items, "more": len(hits) > PAGE}
+    result = {"items": items, "more": len(hits) > PAGE}
+    if feed:
+        result["feed"] = dict(
+            db.execute("""SELECT refreshed,(SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
+            EXISTS(SELECT 1 FROM documents) AS transcripts FROM feed""").fetchone()
+        )
+    return result
 
 
 @contextmanager
@@ -189,17 +219,18 @@ def _store(folder, web):
         path = folder.root / web.conversation_database
         if not path.is_file():
             raise OSError
-        with closing(listen_store._open(path, read_only=True)) as db:
+        with closing(listen_store._open(path, read_only=True, allow_feed=True)) as db:
             db.execute("BEGIN")
             yield db, False, root or path.parent
 
 
-def _files(db, pg, key, root):
+def _files(db, pg, key, root, query):
+    hide = _feed(db, pg) and query.get("all") != "1"
     if not root or not re.fullmatch("[0-9a-f]{64}", key):
         raise FileNotFoundError
     mark = "%s" if pg else "?"
     rows = db.execute(
-        f"""WITH parts AS ({_parts(db, pg)})
+        f"""WITH parts AS ({_parts(db, pg, hide)})
         SELECT audio,at_utc,seconds FROM parts WHERE conversation={mark}
         AND copy_of IS NULL AND audio IS NOT NULL ORDER BY ordinal""",
         (key,),
@@ -209,6 +240,8 @@ def _files(db, pg, key, root):
         path = Path(name).resolve(strict=True)
         if path.suffix != ".mp3" or not path.is_relative_to(root.resolve()) or not path.is_file():
             raise FileNotFoundError
+        if query.get("original") != "1":
+            path = _cleaned(path, root) or path
         result.append((path, _stamp(start), seconds))
     if not result:
         raise FileNotFoundError
@@ -231,7 +264,7 @@ def routes(folder, web):
             with _store(folder, web) as (db, pg, root):
                 if "key" not in request.path_params:
                     return JSONResponse(_search(db, pg, request.query_params, root))
-                files = _files(db, pg, request.path_params["key"], root)
+                files = _files(db, pg, request.path_params["key"], root, request.query_params)
         except FileNotFoundError:
             return JSONResponse({"error": "Audio unavailable"}, 404)
         except ValueError, OverflowError:
@@ -240,7 +273,9 @@ def routes(folder, web):
             return JSONResponse(
                 {"error": "Conversation store unavailable. Check the settings and grouping."}, 503
             )
-        if not rendering.acquire(blocking=False):
+        if len(files) == 1:
+            return FileResponse(files[0][0], media_type="audio/mpeg")
+        if not rendering.acquire(timeout=0.5):
             return JSONResponse({"error": "Another conversation is being prepared."}, 409)
         work = tempfile.TemporaryDirectory()
         output = Path(work.name) / "conversation.mp3"

@@ -152,3 +152,72 @@ def test_private_player(tmp_path):
         assert client.get(url).status_code == 404
         assert client.get(API, params={"words": "hello"}).json()["items"] == []
         assert client.get(f"{API}/other.mp3").status_code == 404
+
+
+def test_browser_feed(tmp_path, monkeypatch):
+    from airsweeper import listen_feed
+
+    source = _store(tmp_path)
+    page = tmp_path / "page.db"
+    original = tmp_path / "part.mp3"
+    cleaned = tmp_path / "part.listening.mp3"
+    original.write_bytes(b"original")
+    cleaned.write_bytes(b"cleaned")
+    monkeypatch.setattr(listen_feed, "_BATCH", 1)
+    with closing(sqlite3.connect(source, timeout=0)) as writer:
+        writer.execute("UPDATE calls SET seconds=0.5 WHERE id=2")
+        writer.execute("UPDATE calls SET encrypted=1 WHERE id=3")
+        writer.execute("UPDATE recordings SET seconds=3600")
+        writer.commit()
+
+        def check_read_released(name, root):
+            # A pinned source snapshot would prevent truncation here.
+            writer.execute("UPDATE recordings SET seconds=3600")
+            writer.commit()
+            assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+            return False
+
+        monkeypatch.setattr(listen_feed, "_quiet", check_read_released)
+        listen_feed.publish(source, page, tmp_path)
+        with _client(tmp_path, conversation_database=page.name) as client:
+            response = client.get(API).json()
+            assert response["feed"]["hours"] == 2
+            encrypted, clear = response["items"]
+            assert encrypted["parts"][0]["encrypted"]
+            assert not encrypted["parts"][0]["playable"]
+            assert [m["text"] for m in clear["messages"]] == ["<img src=x> blue"]
+            assert len(clear["parts"]) == 1
+            assert clear["parts"][0]["cleaned"]
+            url = f"{API}/{clear['id']}.mp3"
+            assert client.get(url).content == b"cleaned"
+            assert client.get(url + "?original=1").content == b"original"
+            assert not client.get(API + "?words=hello").json()["items"]
+            assert client.get(API + "?words=hello&all=1").json()["items"]
+            speech = tmp_path / "speech.db"
+            with closing(sqlite3.connect(speech)) as other:
+                writer.backup(other)
+                other.execute("DROP VIEW transcript_document")
+                other.execute(
+                    "CREATE VIEW transcript_document AS SELECT 1 AS call,'separate' AS text"
+                )
+            listen_feed.publish(source, page, tmp_path, speech)
+            assert client.get(API + "?words=separate").json()["items"]
+            writer.execute("DROP VIEW transcript_document")
+            writer.execute("CREATE VIEW transcript_document AS SELECT 1 AS call,'later' AS text")
+            writer.execute("INSERT INTO recordings(path,seconds) VALUES('next',3600)")
+            writer.commit()
+            monkeypatch.setattr(listen_feed, "_quiet", lambda *_: pytest.fail("old audio reopened"))
+            listen_feed.publish(source, page, tmp_path)
+            new = client.get(API + "?words=later").json()
+            assert new["feed"]["hours"] == 3 and len(new["items"]) == 1
+            writer.execute("INSERT INTO recordings(path,seconds) VALUES('partial',3600)")
+            writer.commit()
+
+            def fail(*args):
+                raise OSError("interrupted")
+
+            monkeypatch.setattr(listen_feed, "_recording", fail)
+            with pytest.raises(OSError, match="interrupted"):
+                listen_feed.publish(source, page, tmp_path)
+            assert client.get(API + "?words=later").json() == new
+    assert original.read_bytes() == b"original" and cleaned.read_bytes() == b"cleaned"
