@@ -992,10 +992,11 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
 A **merged signal** can carry several types, because channels are shared. Each type that was `measured` or `decoded` in
 any visit is kept with its count, certainty and last date. The signal's main name is the one with the highest certainty,
 then the most visits; the others are listed as "also heard as". A name therefore survives a visit when the signal was
-too weak, and a single decode does not hide a different type heard many times. Signals and groups are derived data:
-after an analysis, those near its frequencies are recomputed from observations in frequency and time order, so the
-result does not depend on the order of analysis. A recomputed signal keeps the id of the old signal that it matches
-under the same merge rule, so links keep working.
+too weak, and a single decode does not hide a different type heard many times. Examine jobs save observations without
+rebuilding signals or groups, so they hold the catalogue write lock for less time. The analyser rebuilds both from all
+observations in frequency and time order at startup, when work drains, and at short intervals while busy. This catches
+results left unmerged after a stop, keeps the result independent of the order of analysis, and means new signals may take
+a short time to appear. Matched signals keep their ids across rebuilds, but ids can differ when jobs are batched.
 
 **data/types/*.toml** holds one file per family. Together they list each type once: id, label, family, parent, a
 sentence of description, whether it is a signal, interference or a receiver artefact, and `recognition` (`"detector"`,

@@ -96,17 +96,21 @@ def cluster(rows: list[sqlite3.Row], taxonomy: Taxonomy) -> list[_Group]:
                 wide[kind].append(_Group())
                 wide[kind][-1].add(row)
             continue
-        width = row["high_hz"] - row["low_hz"]
+        centre, width = row["centre_hz"], row["high_hz"] - row["low_hz"]
+        # same() uses the smaller width, so this observation alone bounds its reach.
+        reach = max(NEAR_HZ, NEAR_SHARE * max(width, 1.0))
+        teeth = bool(row["teeth"])
         best = None
         for group in reversed(narrow[-60:]):
+            away = abs(group.centre - centre)
+            if away > reach:
+                continue
             # One or two lines cannot be matched by comb spacing. Keep
             # their aggregate separate from a radio on the same channel.
-            if bool(row["teeth"]) != bool(group.observations[0]["teeth"]):
+            if teeth != bool(group.observations[0]["teeth"]):
                 continue
-            if same(row["centre_hz"], width, group.centre, group.width):
-                away = abs(group.centre - row["centre_hz"])
-                if best is None or away < best[0]:
-                    best = (away, group)
+            if same(centre, width, group.centre, group.width) and (best is None or away < best[0]):
+                best = (away, group)
         if best:
             best[1].add(row)
         else:
