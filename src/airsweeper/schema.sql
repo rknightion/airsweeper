@@ -26,4 +26,5 @@ CREATE INDEX observation_centre ON observation(centre_hz);
 CREATE INDEX observation_signal ON observation(signal);
 CREATE INDEX observation_recording ON observation(recording);
 CREATE INDEX evidence_observation ON evidence(observation);
+CREATE INDEX content_observation ON content(observation);
 CREATE INDEX signal_centre ON signal(centre_hz);
