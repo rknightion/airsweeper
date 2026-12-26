@@ -58,6 +58,10 @@ jobs:
           enable-cache: false
           github-token: ''
           download-from-astral-mirror: false
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - name: Run selected pytest cases
         env:
           PROOF_PACKAGE: ${{ inputs.package }}
