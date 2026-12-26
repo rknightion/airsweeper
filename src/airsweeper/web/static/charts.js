@@ -51,14 +51,18 @@ export class Spectrum {
     this.canvas.setAttribute("role", "img");
     this.canvas.setAttribute("aria-label", "Spectrum. The table below holds the same signals.");
     this.tip = document.createElement("div");
-    this.tip.className = "tip";
+    this.tip.className = "tip spectrum-tip";
     this.tip.hidden = true;
     host.replaceChildren(this.canvas, this.tip);
     this.onRange = onRange;
     this.onSignal = onSignal;
     this.canvas.addEventListener("pointermove", (e) => this.move(e));
     this.canvas.addEventListener("pointerleave", () => { this.tip.hidden = true; });
-    this.canvas.addEventListener("pointerdown", (e) => { this.from = this.place(e); this.canvas.setPointerCapture(e.pointerId); });
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (!this.parts?.length) return;
+      this.from = this.place(e);
+      this.canvas.setPointerCapture(e.pointerId);
+    });
     this.canvas.addEventListener("pointerup", (e) => this.release(e));
     this.canvas.addEventListener("pointercancel", () => this.unselect());
   }
@@ -67,13 +71,19 @@ export class Spectrum {
 
   draw(parts, spectra, signals) {
     Object.assign(this, { parts, spectra, signals });
+    this.canvas.hidden = !parts.length;
+    if (!parts.length) {
+      this.unselect();
+      this.tip.hidden = true;
+      this.marks = [];
+      return;
+    }
     const height = 300;
     const [pen, across] = sheet(this.canvas, height);
     this.left = 34;
     this.right = across - 4;
     this.bottom = 218;
     this.top = 10;
-    if (!parts.length) return;
     const gap = parts.length > 1 ? 6 : 0;
     const room = this.right - this.left - gap * (parts.length - 1);
     const total = parts.reduce((sum, p) => sum + p.high - p.low, 0);
@@ -174,8 +184,10 @@ export class Spectrum {
       : this.reading(x);
     this.tip.replaceChildren(...lines.flatMap((t, i) => [i ? document.createElement("br") : "", i ? t : Object.assign(document.createElement("b"), { textContent: t })]));
     this.tip.hidden = false;
-    const room = this.host.clientWidth - this.tip.offsetWidth - 14;
-    this.tip.style.left = `${x > room ? x - this.tip.offsetWidth - 12 : x + 12}px`;
+    const tipWidth = this.tip.offsetWidth;
+    const maxLeft = this.host.clientWidth - tipWidth;
+    const preferred = x + 12 > maxLeft ? x - tipWidth - 12 : x + 12;
+    this.tip.style.left = `${Math.max(0, Math.min(maxLeft, preferred))}px`;
     this.tip.style.top = mark ? "170px" : "14px";
   }
 

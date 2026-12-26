@@ -101,7 +101,9 @@ const row = (s) => ({
 
 // Spectrum and list ------------------------------------------------------------------------------------------------
 
-const shown = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", sort: "frequency", limit: 200, radio: "", gaps: false };
+const maxPage = 5000;
+const clearFilters = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200 };
+const shown = { ...clearFilters, sort: "frequency", radio: "", gaps: false };
 
 const overviewData = (status = get("status")) => Promise.all([status, get("slices"), get("detectors")]);
 
@@ -114,13 +116,16 @@ async function overview(mine, _id, prepared) {
     return;
   }
   const chart = el("div", { class: "chart" });
+  const empty = el("p", { class: "quiet", role: "status", hidden: true });
   const refreshError = el("div", { role: "alert" });
   const list = el("div");
   const heading = el("h1");
+  let more;
   const spectrum = new Spectrum(chart, {
     onRange: (low, high) => { Object.assign(shown, { low, high }); fill(); },
     onSignal: (id) => { location.hash = `#/signal/${id}`; },
   });
+  chart.append(empty);
   const hovering = new Set(), held = new Set();
   chart.addEventListener("pointerenter", (e) => hovering.add(e.pointerId));
   chart.addEventListener("pointerleave", (e) => hovering.delete(e.pointerId));
@@ -144,43 +149,75 @@ async function overview(mine, _id, prepared) {
     el("label", {}, "Found by", choice("found", [["", "Any method"], ...methods(status.methods.found)])),
     el("label", {}, "Named by", choice("basis", [["", "Any method"], ...methods(status.methods.named)])),
     radios.length > 1 ? el("label", {}, "Radio", choice("radio", radios.map((r) => [r, r]))) : null,
-    el("button", { onclick: () => { Object.assign(shown, { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200 }); route(); } }, "Show everything"));
+    el("button", { onclick: () => { Object.assign(shown, clearFilters); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
       el("ul", { class: "legend" }, el("li", {}, el("span", { class: "dot named" }), "Named signal"), el("li", {}, el("span", { class: "dot unknown" }), "Unknown"), el("li", {}, el("span", { class: "dot" }), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, list));
 
-  async function fill() {
+  async function fill(target = shown.limit, previous) {
+    if (mine !== turn) return;
     const call = (fill.count = (fill.count || 0) + 1);
+    if (more) more.disabled = true;
     try {
       low.value = shown.low ? mhz(shown.low, 3) : "";
       high.value = shown.high ? mhz(shown.high, 3) : "";
       const { radio, gaps, ...query } = shown;
       const own = slices.slices.filter((s) => s.radio === radio);
-      const all = stretches(own, shown.low, shown.high, true);
+      const all = stretches(own, query.low, query.high, true);
       const span = all.length ? all.at(-1).high - all[0].low : 0;
-      const parts = stretches(own, shown.low, shown.high, covered < 0.6 * span || gaps);
+      const parts = stretches(own, query.low, query.high, covered < 0.6 * span || gaps);
+      const inverted = query.low && query.high && query.low > query.high;
+      if (!parts.length) {
+        heading.textContent = "Spectrum";
+        setTitle(heading);
+        empty.hidden = false;
+        empty.textContent = inverted ? "From is above To. Nothing recorded in this range." : "Nothing recorded in this range.";
+        repaint = () => spectrum.draw([], [], []);
+        repaint();
+      }
       const total = parts.reduce((sum, p) => sum + p.high - p.low, 0);
-      const [found, ...spectra] = await Promise.all([
-        get("signals", query),
+      // Refresh the entire prefix until the API limit requires an offset.
+      const page = (offset) => get("signals", { ...query, limit: target, offset, prefix: target === maxPage ? 1 : 0 });
+      let offset = previous?.signals.length || 0;
+      let [found, ...spectra] = await Promise.all([
+        inverted ? { total: 0, signals: [] } : page(offset),
         ...parts.map((p) => get("spectrum", { low: Math.floor(p.low), high: Math.ceil(p.high), points: Math.max(30, Math.round((1600 * (p.high - p.low)) / total)) })),
       ]);
       if (mine !== turn || call !== fill.count) return;
+      const restarted = previous && (!previous.through || previous.through !== found.prefix?.before);
+      if (restarted) {
+        offset = 0;
+        found = await page(0);
+        if (mine !== turn || call !== fill.count) return;
+      }
       const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
-      heading.textContent = shown.low || shown.high ? `${mhz(parts[0]?.low || shown.low, 2)} to ${mhz(parts.at(-1)?.high || shown.high, 2)} MHz` : "Everything heard";
-      setTitle(heading);
-      repaint = () => spectrum.draw(parts, levels, found.signals);
-      repaint();
+      const signals = offset ? [...previous.signals, ...found.signals] : found.signals;
+      if (parts.length) {
+        heading.textContent = query.low || query.high ? `${mhz(parts[0].low, 2)} to ${mhz(parts.at(-1).high, 2)} MHz` : "Everything heard";
+        setTitle(heading);
+        empty.hidden = true;
+        repaint = () => spectrum.draw(parts, levels, signals);
+        repaint();
+      }
+      shown.limit = target;
       const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
+      more = found.signals.length > 0 && signals.length < found.total ? el("button", { onclick: () => {
+        const sameQuery = Object.entries(query).every(([key, value]) => key === "limit" || shown[key] === value);
+        const anchor = sameQuery && target === maxPage ? { signals, through: found.prefix?.through } : undefined;
+        fill(Math.min(maxPage, target * 4), anchor);
+      } }, "Show more") : null;
       list.replaceChildren(
-        el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, found.signals.length < found.total ? `, the first ${found.signals.length} are shown` : ""),
-        table(HEAD, found.signals.map(row), sort),
-        found.signals.length < found.total ? el("p", {}, el("button", { onclick: () => { shown.limit = Math.min(5000, shown.limit * 4); fill(); } }, "Show more")) : "");
+        el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, signals.length < found.total ? `, the first ${signals.length} are shown` : ""),
+        table(HEAD, signals.map(row), sort),
+        restarted ? el("p", { class: "quiet", role: "status" }, "The signal list changed. Showing the first page again.") : "",
+        more ? el("p", {}, more) : "");
       refreshError.textContent = "";
     } catch (error) {
       if (mine === turn && call === fill.count) {
         if (!heading.textContent) heading.textContent = "Everything heard";
+        if (more) more.disabled = false;
         refreshError.textContent = `Could not refresh the spectrum: ${error.message}`;
       }
     }
@@ -314,7 +351,7 @@ async function unknown(mine, only) {
       el("a", { href: `#/unknown/${x.id}` }, String(x.size)), width(x.signature.occupied_hz), x.signature.waveform.map((w) => w.replaceAll("_", " ")).join(", "),
       x.signature.burst_s ? `${(x.signature.burst_s * 1000).toFixed(0)} ms${x.signature.repeat_s ? `, every ${x.signature.repeat_s.toFixed(2)} s` : ""}` : "steady",
       x.signature.line_hz ? x.signature.line_hz.toFixed(0) : "", x.signals.slice(0, 6).map((s) => mhz(s.centre_hz, 3)).join(", ") + (x.signals.length > 6 ? " and more" : "")] }))) : el("p", {}, "No two unknown signals look alike."),
-    el("p", {}, `${g.ungrouped} more ${g.ungrouped === 1 ? "is" : "are"} unlike any other. `, el("a", { href: "#/", onclick: () => { shown.type = "unknown"; } }, "List every unknown signal"))));
+    el("p", {}, `${g.ungrouped} more ${g.ungrouped === 1 ? "is" : "are"} unlike any other. `, el("a", { href: "#/", onclick: () => { Object.assign(shown, clearFilters, { type: "unknown" }); } }, "List every unknown signal"))));
 }
 
 // Recordings --------------------------------------------------------------------------------------------------------
