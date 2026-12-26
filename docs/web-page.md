@@ -26,6 +26,11 @@ Each observation links to its recording.
 
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 
+For an observation with samples still kept, enter **From (s)** as the time since the start of its
+recording and **Length (s)** as the duration to keep. **Download these samples** saves a SigMF pair
+in a tar archive. The page starts with the whole recording where it fits, and says when it has
+shortened the length to fit the 100 MB cut limit. See [Settings](configuration.md) for who may download samples.
+
 ## Recordings
 
 The list includes recordings even when nothing was found in them. If the list is cut off, it tells you how many

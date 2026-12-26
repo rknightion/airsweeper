@@ -217,12 +217,33 @@ const measured = (m) => Object.entries(m || {}).filter(([, v]) => v !== null && 
   return [name, show(v)];
 });
 
+const CUT_BYTES = 100_000_000;
+
 function cutLink(o, text) {
   const pad = Math.max(2000, 0.1 * (o.high_hz - o.low_hz));
-  const query = new URLSearchParams({ recording: o.recording, low: Math.round(o.low_hz - pad), high: Math.round(o.high_hz + pad) });
+  const low = Math.round(o.low_hz - pad), high = Math.round(o.high_hz + pad);
+  // Match the estimate in app.py, using the same rounded frequency bounds as the request.
+  const bytesPerSecond = 1.6 * (high - low) * 8;
+  let maxLength = CUT_BYTES / bytesPerSecond;
+  if (bytesPerSecond * maxLength > CUT_BYTES) maxLength *= 1 - Number.EPSILON;
+  const defaultLength = Math.min(o.seconds, maxLength);
+  const field = (value) => el("input", { type: "number", step: "any", min: "0", value: String(value) });
+  const from = field(0), length = field(defaultLength);
   const cutError = el("span", { role: "alert" });
-  const button = el("button", { onclick: async () => {
+  const button = el("button", { type: "button", onclick: async () => {
     cutError.textContent = "";
+    const start = from.value === "" ? NaN : Number(from.value), seconds = Number(length.value);
+    // Allow for rounding when adding two decimal inputs ending exactly at the recording length.
+    if (!Number.isFinite(start) || !Number.isFinite(seconds) || start < 0 || start >= o.seconds ||
+        seconds <= 0 || start + seconds - o.seconds > Number.EPSILON * o.seconds) {
+      cutError.textContent = "Enter a start and a positive length within the recording.";
+      return;
+    }
+    if (bytesPerSecond * seconds > CUT_BYTES) {
+      cutError.textContent = "This cut would be over 100 MB. Choose a shorter length.";
+      return;
+    }
+    const query = new URLSearchParams({ recording: o.recording, low, high, start, seconds });
     button.disabled = true;
     button.textContent = "Cutting";
     try {
@@ -238,7 +259,9 @@ function cutLink(o, text) {
       button.disabled = false;
     }
   } }, text);
-  return [button, cutError];
+  return el("div", {},
+    defaultLength < o.seconds ? el("p", { class: "quiet" }, "The starting length was shortened to fit the 100 MB download limit.") : null,
+    el("div", { class: "controls" }, el("label", {}, "From (s)", from), el("label", {}, "Length (s)", length), button, cutError));
 }
 
 async function signal(mine, id) {
@@ -255,7 +278,7 @@ async function signal(mine, id) {
       e.detector, e.error ? `problem: ${e.error}` : e.type?.label || "", e.certainty ? level(e.certainty) : "", e.score === null ? "" : e.score.toFixed(2),
       Object.entries(e.facts).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", ")] }))) : el("p", { class: "quiet" }, "No detector recognised anything here."),
     o.content.length ? el("div", {}, el("h2", {}, "Content"), o.content.map((c) => el("p", {}, c))) : null,
-    o.samples_kept ? el("p", {}, cutLink(o, "Download these samples")) : el("p", { class: "quiet" }, "The samples were removed."));
+    o.samples_kept ? cutLink(o, "Download these samples") : el("p", { class: "quiet" }, "The samples were removed."));
   const users = s.possible_users || [];
   view.replaceChildren(...[
     el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/" }, "All signals")), el("h1", {}, `${mhz(s.centre_hz)} MHz: `, label(s)), el("p", { class: "quiet" }, s.description || "Nothing has recognised this signal. Signals that look alike are grouped, and its samples can be downloaded below."),
