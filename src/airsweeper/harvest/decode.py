@@ -377,7 +377,7 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
                 )
 
 
-SENSOR = "packet-sensor-rtl433"
+SENSOR = events.SENSOR
 
 
 def _active(channel: Channel) -> bool:
@@ -603,6 +603,7 @@ def _scan(
         disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
+        sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
         frames_before = {}
         future = {}
         long_future = {}
@@ -791,6 +792,7 @@ def _scan(
                         and request not in tracks
                     )
                 ):
+                    sensor_history.pop(request, None)
                     row.attempts.append((first, stop, None, "skipped"))
                     continue
                 if not row.visits:
@@ -935,6 +937,7 @@ def _scan(
                     # A stateful reader may require earlier input to verify a
                     # selected event. Never publish or checkpoint this prefix.
                     if saved and saved.get("warm_up"):
+                        sensor_history.pop(request, None)
                         timings[request.decoder] += time.monotonic() - before
                         continue
                     # Selective DMR replay replaces only the owned part of a cut.
@@ -955,6 +958,12 @@ def _scan(
                     present = bool(found) or (request in joins and joins[request].present)
                     if request not in tracks:
                         job.outcome(name, found or int(present or best is not None))
+                    # Keep raw presence for the attempt ledger and fallback observations.
+                    accepted = (
+                        sensor_history[request].reconcile(first, stop, out)
+                        if name == SENSOR
+                        else out
+                    )
                     if present and name in EXTRA and name not in signalling.MODULES:
                         row.state = "found"
                         row.protocol = (
@@ -962,7 +971,7 @@ def _scan(
                             if name.startswith("listen-")
                             else name.removeprefix("packet-")
                         )
-                        row.frames += found
+                        row.frames += len(accepted) if name == SENSOR else found
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
@@ -970,8 +979,10 @@ def _scan(
                             else Certainty.DECODED
                         )
                     if work.retain:
-                        events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
-                        row.output.extend(out)
+                        events.annotate(
+                            accepted, channel, name, build(name), first, stop, meta.rate_hz
+                        )
+                        row.output.extend(accepted)
                         if not restricted and (
                             active
                             or present
