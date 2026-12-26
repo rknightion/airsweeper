@@ -101,6 +101,8 @@ Keep the original as a seed. Give the shared feed its own output file and stop a
 other writer to that file. Set `conversation_database` to the copy and
 `conversation_audio` to the read-only result root. Put the carried audio under
 `LEGACY/audio` within that root. Use the same mount paths for the feed and server.
+Keep the browser snapshot outside the result root. If your snapshot is inside it,
+move it outside and update `conversation_database`; publication otherwise fails.
 
 For a harvest moved between releases, use the [reader index and private rebuild](operations.md#publish-or-go-back)
 instead of CSV. A single plan cannot name all the winning recordings and readers.
@@ -122,9 +124,14 @@ The feed checks the accepted manifest digest and trusts the sealed files on the
 private mount. It reads the call rows and matching checked text directly from
 each closed database. It skips previously accepted jobs. A withdrawn or replaced
 attempt requires a new copy of the seed. The previous page survives a failed run.
+Conversations shows the published count and the number waiting from the last
+accepted list, not the whole harvest plan. When changed results are available,
+choose **Refresh results** to load them with the applied filters. Listening and
+the selected conversation remain in place until you refresh.
 
 Keep optional listening copies in an existing private directory (mode `0700`)
-separate from the result root. Run the enhancement tool with the published snapshot,
+owned by the user running the enhancement tool and web server, separate from the
+result root. Run the enhancement tool with the published snapshot,
 not with the accepted bundle database:
 
 ```sh
@@ -135,7 +142,8 @@ Set `conversation_copies` under `[web]` to `COPIES` and use the same result moun
 path for the tool and server. Copies follow the accepted original's full path, so
 identical file names from different results stay separate. Neither creating a copy
 nor checking for one writes to the sealed results. Do not move older sibling copies
-into a seal or remove them from one. The shared player ignores them.
+into a seal or remove them from one. The shared player ignores them; to keep hearing
+cleaned audio after upgrading, generate copies in the private directory instead.
 
 Reload Conversations to see new copies without importing the recordings again.
 Choose **Play original** to bypass them. If a private copy is absent or unavailable,
