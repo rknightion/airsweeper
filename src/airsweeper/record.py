@@ -118,7 +118,7 @@ class Recorder:
                         gains[item.centre_hz] = self._gain(plan, item)
                     with (
                         diagnostics.operation(None, diagnostics.token()),
-                        diagnostics.phase("record"),
+                        diagnostics.phase("capture"),
                     ):
                         self._one(plan, pass_id, item, visit, part, seconds, gains[item.centre_hz])
         expected = len(everything) * plan.visits * len(lengths)

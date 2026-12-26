@@ -407,12 +407,11 @@ def test_signal_specific_endpoint(receiver, monkeypatch):
     assert {path for path, _ in receiver} == {"/custom/traces"}
 
 
-@pytest.mark.parametrize("phase", ["record", "process"])
-def test_processing_phase_and_speed(receiver, phase):
+def test_processing_phase_and_speed(receiver):
     ot.init("example")
     job = ot.start()
-    job.phase(phase)
-    job.stage(phase, 2)
+    job.phase("process")
+    job.stage("process", 2)
     job.finish(seconds=4)
     ot.shutdown()
     logs, spans, metrics = signals(receiver)

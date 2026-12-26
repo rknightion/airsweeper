@@ -29,6 +29,7 @@ from airsweeper.diagnostics import reader_job
 _PHASES = (
     "idle",
     "queue",
+    "capture",
     "process",
     "load",
     "stage",
@@ -198,11 +199,6 @@ def _decoder(value, allowed):
     return key if key in allowed else "other"
 
 
-def _phase(name):
-    # Keep the old spelling as input for one release.
-    return "process" if name == "record" else name
-
-
 class Job:
     """A recording or worker operation. Its token contains no recording metadata."""
 
@@ -252,7 +248,6 @@ class Job:
             self._owner.put(action, self.token["spanId"], *args)
 
     def phase(self, name):
-        name = _phase(name)
         if name in _PHASES:
             self._put("phase", name)
 
@@ -269,7 +264,6 @@ class Job:
         results=None,
     ):
         """Record aggregate seconds and check counts, never individual samples."""
-        name = _phase(name)
         if self._owner and name in _PHASES and all(_number(v) for v in (seconds, passed, failed)):
             self._put(
                 "stage",
@@ -977,7 +971,7 @@ def main():
     parser.add_argument("--service", default="radio-script")
     parser.add_argument("--instance", default="main")
     parser.add_argument("--recording", type=Path)
-    parser.add_argument("--phase", type=_phase, choices=_PHASES, default="verify")
+    parser.add_argument("--phase", choices=_PHASES, default="verify")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     cmd = args.command

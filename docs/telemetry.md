@@ -55,10 +55,12 @@ The collector should print counts for traces, logs and metrics. Stop it with Ctr
 Start with a command span. For analysis, each recording has a child span. Follow its worker spans to see preparation and examination. Each process owns its providers. Jobs carry the trace context to the child, so simultaneous jobs remain distinct. A stage span summarises the work at the end of the job. Read `radio.duration` for total seconds spent in the stage.
 
 - Compare `radio.job.files.done`, `radio.job.seconds.done` and `radio.job.speed`. A speed of 2 means two seconds of recording processed per second of elapsed time in that process.
-- Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap.
+- Group `radio.job.stage.duration` by `radio.phase` and `radio.decoder`. Timings can overlap. `capture` covers recording new samples, while `process` tracks work on a saved recording.
 - `radio.job.checks` counts passed and failed checks by decoder. A detector that finds nothing can give no checksum verdict.
 - Look for `radio.job.errors` and follow the trace to the failure log. The report keeps the exception class and stack locations. It withholds message text, arguments and child output.
 - `radio.job.lost` counts local queue losses. An unavailable collector or a process that runs out of time to flush at shutdown can also lose telemetry. Check the collector for receipt.
+
+If you use the telemetry wrapper with `--phase record`, replace it with `--phase process` for work on a saved recording or `--phase capture` for recording new samples. The wrapper rejects `record` before running the command. To follow new captures in a dashboard or alert, filter `radio.phase` on `capture` rather than `process`.
 
 Keep the collector private. Recording file names can contain a frequency, a time or a radio label. They may appear in spans and logs. Use plain names for imported recordings. File names and frequencies never become metric labels. Leave endpoint credentials out of command arguments, file names and service settings. The [privacy rules](law-and-privacy.md) also apply to exported diagnostics.
 
