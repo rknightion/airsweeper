@@ -3,11 +3,17 @@
 import io
 import json
 import struct
-from contextlib import nullcontext, redirect_stdout
+import time
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from opentelemetry.sdk import metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import Gauge, InMemoryMetricReader
+
+from airsweeper import telemetry
 from airsweeper.harvest import cluster, leases, progress
 
 
@@ -39,15 +45,61 @@ class Queue:
         raise AssertionError(sql)
 
 
+@contextmanager
+def worker_progress_gauge(monkeypatch, clock):
+    """Read the real SDK gauge with a synthetic dispatch clock and no network."""
+    reader = InMemoryMetricReader()
+
+    def collect_in_memory(*, metric_readers, **kwargs):
+        assert not metric_readers
+        return MeterProvider(metric_readers=[reader], **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(metrics, "MeterProvider", collect_in_memory)
+        mp.setattr(
+            telemetry,
+            "time",
+            SimpleNamespace(monotonic=time.monotonic, time_ns=lambda: int(clock.wall) * 10**9),
+        )
+        run = telemetry._Run("radio-harvest", "main", cluster.__file__, set())
+        providers = telemetry._Providers("radio-harvest", "main", run.tp, set())
+        mp.setattr(telemetry, "_run", run)
+
+        def read():
+            # Drain the real queue synchronously rather than launching the dispatcher.
+            while not run.q.empty():
+                providers.consume(*run.q.get_nowait())
+            data = reader.get_metrics_data()
+            assert data is not None
+            return {
+                point.attributes["radio.slot"]: point.value
+                for resource in data.resource_metrics
+                for scope in resource.scope_metrics
+                for metric in scope.metrics
+                if metric.name == "radio.job.worker.last_progress"
+                and isinstance(metric.data, Gauge)
+                for point in metric.data.data_points
+                if point.attributes is not None
+            }
+
+        try:
+            yield read
+        finally:
+            providers.close(run.lost)
+
+
 def test_cluster_local_progress(tmp_path, monkeypatch):
     clock = SimpleNamespace(tick=1000.0, wall=1_800_000_000.0)
+    with worker_progress_gauge(monkeypatch, clock) as gauge:
+        check_local_progress(tmp_path, monkeypatch, clock, gauge)
+
+
+def check_local_progress(tmp_path, monkeypatch, clock, gauge):
     monkeypatch.setattr(
         cluster, "time", SimpleNamespace(monotonic=lambda: clock.tick, time=lambda: clock.wall)
     )
     pg = Queue()
     monkeypatch.setattr(cluster, "connect", lambda cfg: nullcontext(pg))
-    metrics = Mock()
-    monkeypatch.setattr(cluster.telemetry, "update", metrics)
 
     path = tmp_path / "settings.json"
     plan_file = tmp_path / "plan.jsonl"
@@ -132,14 +184,14 @@ def test_cluster_local_progress(tmp_path, monkeypatch):
     advance(990)
     assert sample() == (False, False)
     local("fresh", 0, [slot(120, 990, True)])
-    assert metrics.call_args.kwargs["worker_idle"] == {1: clock.wall - 990}
+    assert gauge() == {1: clock.wall - 990}, "worker gauge did not export a Unix timestamp"
 
     pg.mode = "pause"
     sample()
     advance(20)
     sample()
     local("fresh", 0, [slot(120, 990, True)])
-    assert metrics.call_args.kwargs["worker_idle"] == {1: clock.wall - 990}
+    assert gauge() == {1: clock.wall - 990}
     pg.mode = "drain"
     sample()
     local("fresh", 0, [slot(120, 990, True)])
@@ -172,4 +224,4 @@ def test_cluster_local_progress(tmp_path, monkeypatch):
     assert sample() == (False, True)
     local("fresh", 0, [])
     assert status()["done"] == 1
-    assert metrics.call_args.kwargs["worker_idle"] == {}
+    assert gauge() == {1: 0}
