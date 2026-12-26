@@ -75,7 +75,7 @@ const centre_hz = 20_000_000, usable_hz = 1_000_000, radio = "test";
 const start = "2020-01-01T00:00:00Z";
 const slice = { centre_hz, usable_hz, radio };
 const observation = {
-  start, snr_db: 30, low_hz: centre_hz - 500, high_hz: centre_hz + 500, centre_hz,
+  start, seconds: 1, snr_db: 30, low_hz: centre_hz - 500, high_hz: centre_hz + 500, centre_hz,
   recording: 1, recording_name: "test", samples_kept: true, evidence: [], content: [],
 };
 const signal = {
