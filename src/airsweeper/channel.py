@@ -52,6 +52,7 @@ class Channel:
         self.noise_power = noise_power
         self.centre_hz = candidate.centre_hz if centre_hz is None else centre_hz
         self._lines: dict[str, tuple[NDArray[np.float64], float]] = {}
+        self._audio_cache: dict[str, tuple[float, NDArray[np.float32]]] = {}
 
     @property
     def seconds(self) -> float:
@@ -105,15 +106,24 @@ class Channel:
 
     def audio_fm(self, rate_hz: float) -> NDArray[np.float32]:
         """Discriminator output in Hz of deviation; zero when off air."""
-        step = np.where(self.active[1:] & self.active[:-1], self.phase_step_hz, np.float32(0))
-        return _to_rate(step, self.rate_hz, rate_hz)
+        return self._audio_at("fm", rate_hz)
 
     def audio_am(self, rate_hz: float) -> NDArray[np.float32]:
         """Envelope less its mean, divided by its mean; zero when off air."""
-        on = self.active
-        mean = float(self.envelope[on].mean()) if on.any() else 1.0
-        audio = np.where(on, self.envelope / max(mean, 1e-12) - 1.0, 0.0).astype(np.float32)
-        return _to_rate(audio, self.rate_hz, rate_hz)
+        return self._audio_at("am", rate_hz)
+
+    def _audio_at(self, kind: Literal["fm", "am"], rate_hz: float) -> NDArray[np.float32]:
+        # Voice and tone detectors request the same rate. Retain only the last rate per kind.
+        cached = self._audio_cache.get(kind)
+        if cached is None or cached[0] != rate_hz:
+            on = self.active
+            if kind == "fm":
+                audio = np.where(on[1:] & on[:-1], self.phase_step_hz, np.float32(0))
+            else:
+                mean = float(self.envelope[on].mean()) if on.any() else 1.0
+                audio = np.where(on, self.envelope / max(mean, 1e-12) - 1.0, 0.0).astype(np.float32)
+            cached = self._audio_cache[kind] = (rate_hz, _to_rate(audio, self.rate_hz, rate_hz))
+        return cached[1].copy()  # one detector must not be able to change another's input
 
     def resampled(self, rate_hz: float) -> NDArray[np.complex64]:
         return _to_rate(self.iq, self.rate_hz, rate_hz)
