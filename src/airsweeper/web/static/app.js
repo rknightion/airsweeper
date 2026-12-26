@@ -18,12 +18,23 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function isJson(answer) {
+  const type = (answer.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+  return type === "application/json" || type.endsWith("+json");
+}
+
+async function responseError(answer) {
+  const body = isJson(answer) ? await answer.json().catch(() => null) : null;
+  const message = typeof body?.error === "string" && body.error.trim() ? body.error : `The server returned HTTP ${answer.status}.`;
+  return Object.assign(new Error(message), { status: answer.status });
+}
+
 async function get(path, query = {}) {
   const kept = Object.entries(query).filter(([, v]) => v !== "" && v !== 0 && v !== undefined);
   const answer = await fetch(`api/${path}?${new URLSearchParams(kept)}`);
-  const body = await answer.json();
-  if (!answer.ok) throw Object.assign(new Error(body.error || "the server gave an error"), { status: answer.status });
-  return body;
+  if (!answer.ok) throw await responseError(answer);
+  if (!isJson(answer)) throw new Error("The server did not return JSON.");
+  return answer.json();
 }
 
 const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(0)} MB`);
@@ -89,6 +100,7 @@ async function overview(mine) {
     return;
   }
   const chart = el("div", { class: "chart" });
+  const refreshError = el("div", { role: "alert" });
   const list = el("div");
   const heading = el("h1");
   const spectrum = new Spectrum(chart, {
@@ -113,34 +125,39 @@ async function overview(mine) {
     el("button", { onclick: () => { Object.assign(shown, { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", limit: 200 }); route(); } }, "Show everything"));
   view.replaceChildren(
     tiles(status),
-    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, chart,
+    el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
       el("ul", { class: "legend" }, el("li", {}, el("span", { class: "dot named" }), "Named signal"), el("li", {}, el("span", { class: "dot unknown" }), "Unknown"), el("li", {}, el("span", { class: "dot" }), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, list));
 
   async function fill() {
     const call = (fill.count = (fill.count || 0) + 1);
-    low.value = shown.low ? mhz(shown.low, 3) : "";
-    high.value = shown.high ? mhz(shown.high, 3) : "";
-    const { radio, gaps, ...query } = shown;
-    const own = slices.slices.filter((s) => s.radio === radio);
-    const all = stretches(own, shown.low, shown.high, true);
-    const span = all.length ? all.at(-1).high - all[0].low : 0;
-    const parts = stretches(own, shown.low, shown.high, covered < 0.6 * span || gaps);
-    const total = parts.reduce((sum, p) => sum + p.high - p.low, 0);
-    const [found, ...spectra] = await Promise.all([
-      get("signals", query),
-      ...parts.map((p) => get("spectrum", { low: Math.floor(p.low), high: Math.ceil(p.high), points: Math.max(30, Math.round((1600 * (p.high - p.low)) / total)) })),
-    ]);
-    if (mine !== turn || call !== fill.count) return;
-    const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
-    heading.textContent = shown.low || shown.high ? `${mhz(parts[0]?.low || shown.low, 2)} to ${mhz(parts.at(-1)?.high || shown.high, 2)} MHz` : "Everything heard";
-    repaint = () => spectrum.draw(parts, levels, found.signals);
-    repaint();
-    const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
-    list.replaceChildren(
-      el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, found.signals.length < found.total ? `, the first ${found.signals.length} are shown` : ""),
-      table(HEAD, found.signals.map(row), sort),
-      found.signals.length < found.total ? el("p", {}, el("button", { onclick: () => { shown.limit = Math.min(5000, shown.limit * 4); fill(); } }, "Show more")) : "");
+    try {
+      low.value = shown.low ? mhz(shown.low, 3) : "";
+      high.value = shown.high ? mhz(shown.high, 3) : "";
+      const { radio, gaps, ...query } = shown;
+      const own = slices.slices.filter((s) => s.radio === radio);
+      const all = stretches(own, shown.low, shown.high, true);
+      const span = all.length ? all.at(-1).high - all[0].low : 0;
+      const parts = stretches(own, shown.low, shown.high, covered < 0.6 * span || gaps);
+      const total = parts.reduce((sum, p) => sum + p.high - p.low, 0);
+      const [found, ...spectra] = await Promise.all([
+        get("signals", query),
+        ...parts.map((p) => get("spectrum", { low: Math.floor(p.low), high: Math.ceil(p.high), points: Math.max(30, Math.round((1600 * (p.high - p.low)) / total)) })),
+      ]);
+      if (mine !== turn || call !== fill.count) return;
+      const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
+      heading.textContent = shown.low || shown.high ? `${mhz(parts[0]?.low || shown.low, 2)} to ${mhz(parts.at(-1)?.high || shown.high, 2)} MHz` : "Everything heard";
+      repaint = () => spectrum.draw(parts, levels, found.signals);
+      repaint();
+      const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
+      list.replaceChildren(
+        el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, found.signals.length < found.total ? `, the first ${found.signals.length} are shown` : ""),
+        table(HEAD, found.signals.map(row), sort),
+        found.signals.length < found.total ? el("p", {}, el("button", { onclick: () => { shown.limit = Math.min(5000, shown.limit * 4); fill(); } }, "Show more")) : "");
+      refreshError.textContent = "";
+    } catch (error) {
+      if (mine === turn && call === fill.count) refreshError.textContent = `Could not refresh the spectrum: ${error.message}`;
+    }
   }
   await fill();
 }
@@ -177,20 +194,25 @@ const measured = (m) => Object.entries(m || {}).filter(([, v]) => v !== null && 
 function cutLink(o, text) {
   const pad = Math.max(2000, 0.1 * (o.high_hz - o.low_hz));
   const query = new URLSearchParams({ recording: o.recording, low: Math.round(o.low_hz - pad), high: Math.round(o.high_hz + pad) });
-  return el("button", { onclick: async (e) => {
-    const button = e.target;
+  const cutError = el("span", { role: "alert" });
+  const button = el("button", { onclick: async () => {
+    cutError.textContent = "";
     button.disabled = true;
     button.textContent = "Cutting";
     try {
       const answer = await fetch(`api/cut?${query}`);
-      if (!answer.ok) throw new Error((await answer.json()).error);
+      if (!answer.ok) throw await responseError(answer);
       const link = el("a", { href: URL.createObjectURL(await answer.blob()), download: `${o.recording_name}_${Math.round(o.centre_hz / 1000)}.tar` });
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    } catch (error) {
+      cutError.textContent = ` ${error.message}`;
+    } finally {
       button.textContent = text;
-    } catch (error) { button.after(el("span", { class: "quiet" }, ` ${error.message}`)); button.textContent = text; }
-    button.disabled = false;
+      button.disabled = false;
+    }
   } }, text);
+  return [button, cutError];
 }
 
 async function signal(mine, id) {
@@ -257,7 +279,7 @@ async function recordings(mine, id) {
     if (!one) throw new Error("no such recording");
     const low = one.centre_hz - one.usable_hz / 2, high = one.centre_hz + one.usable_hz / 2;
     const found = await get("signals", { low, high, limit: 1000 });
-    const picture = el("div", { class: "chart" }), quiet = el("div");
+    const picture = el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall")), quiet = el("div");
     if (mine !== turn) return;
     view.replaceChildren(el("section", { class: "panel" }, el("p", {}, el("a", { href: "#/recordings" }, "All recordings")), el("h1", {}, `${mhz(low, 2)} to ${mhz(high, 2)} MHz`),
       facts([["Recorded", when(one.start)], ["Length", `${one.seconds.toFixed(1)} s`], ["Radio", one.radio], ["Gain", one.gain === null ? "" : String(one.gain)], ["Samples lost", one.dropped === null ? "not checked" : one.dropped ? `${one.dropped} (${lasting(one.dropped / one.rate_hz)})` : "none"], ["Clipped", one.clip === null ? "" : `${(100 * one.clip).toFixed(3)}%`],
@@ -270,9 +292,12 @@ async function recordings(mine, id) {
     }).catch(() => {});  // not analysed yet
     try {
       const data = await get(`waterfall/${id}`, { columns: 1400 });
+      if (mine !== turn) return;
       repaint = waterfall(picture, data);
       if (data.gaps.length) picture.after(el("p", { class: "quiet" }, `Lines across mark where samples are missing: ${data.gaps.slice(0, 50).map(([at, lost]) => `${lasting(lost)} at ${at.toFixed(2)} s`).join(", ")}${data.gaps.length > 50 ? `, and ${data.gaps.length - 50} more` : ""}. Times after a gap are too early by its length.`));
-    } catch (error) { picture.replaceChildren(el("p", { class: "quiet" }, error.message)); }
+    } catch (error) {
+      if (mine === turn) picture.replaceChildren(el("p", { class: "quiet" }, error.message));
+    }
     return;
   }
   view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Recordings"), el("p", { class: "quiet" }, "Every recording is listed, also when nothing was found in it."),
