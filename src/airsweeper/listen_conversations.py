@@ -13,11 +13,13 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from pathlib import Path
 
 from airsweeper import diagnostics, telemetry
 
 VERSION = 3
+_REPLICA_BATCH_ROWS = 500
 # Starting estimates, in seconds. No receiver setting is implied.
 GAPS = {
     "dmr": 3,
@@ -263,28 +265,48 @@ def _rebuild(db, replica, overrides):
     limits = GAPS | dict(db.execute("SELECT mode,seconds FROM conversation_limits"))
     counts = Counter()
     gaps = Counter()
+    parents, members = [], []
     with closing(db.cursor()) as cur:
+
+        def flush():
+            # Insert parents first for the foreign key. A long group can span batches.
+            for table, rows in (("conversations", parents), ("conversation_members", members)):
+                if rows:
+                    placeholders = ",".join([f"({values})"] * len(rows))
+                    cur.execute(
+                        f"INSERT INTO {table} VALUES {placeholders}",
+                        tuple(chain.from_iterable(rows)),
+                    )
+                    rows.clear()
+
         for group in _groups(db.execute(_POSTGRES if replica else _SQLITE), limits, gaps):
             first = group[0]
             end = max(p.end for p in group)
-            cur.execute(
-                f"INSERT INTO conversations VALUES ({values})",
-                (
-                    first.key,
-                    VERSION,
-                    first.reason,
-                    int(first.reason != "call identifier"),
-                    first.start.isoformat(),
-                    end.isoformat(),
-                ),
+            parent = (
+                first.key,
+                VERSION,
+                first.reason,
+                int(first.reason != "call identifier"),
+                first.start.isoformat(),
+                end.isoformat(),
             )
-            cur.executemany(
-                f"INSERT INTO conversation_members VALUES ({values})",
-                [(first.key, i, p.call, p.copy_of, p.speaker, p.gap) for i, p in enumerate(group)],
+            parts = (
+                (first.key, i, p.call, p.copy_of, p.speaker, p.gap) for i, p in enumerate(group)
             )
+            if replica:
+                parents.append(parent)
+                for part in parts:
+                    members.append(part)
+                    if len(members) == _REPLICA_BATCH_ROWS:
+                        flush()
+            else:
+                cur.execute(f"INSERT INTO conversations VALUES ({values})", parent)
+                cur.executemany(f"INSERT INTO conversation_members VALUES ({values})", list(parts))
             counts[first.reason] += 1
             counts["copies"] += sum(p.copy_of is not None for p in group)
             counts["calls"] += len(group)
+        if replica:
+            flush()
         cur.executemany(
             f"INSERT INTO conversation_gaps VALUES ({','.join([mark] * 4)})",
             [(*key, n) for key, n in gaps.items()],
