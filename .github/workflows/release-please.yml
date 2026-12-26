@@ -16,6 +16,7 @@ jobs:
       contents: write # makes the release and its branch
       pull-requests: write # opens the release pull request
       issues: write # labels it
+      actions: write # starts CI on its branch
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -26,6 +27,20 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Start CI on the release pull request
+        id: dispatch-ci
+        if: steps.release.outputs.prs_created == 'true'
+        continue-on-error: true # a failed dispatch must not stop image publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ steps.release.outputs.pr }}
+        run: |
+          # A dispatch runs as this repository, so only accept the release branch.
+          if ! branch=$(jq -er '.headBranchName | select(. == "release-please--branches--main")' <<< "$RELEASE_PR"); then
+            echo '::error::Release Please did not return the expected release branch'
+            exit 1
+          fi
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
   publish:
     needs: release-please
     uses: ./.github/workflows/publish.yml
