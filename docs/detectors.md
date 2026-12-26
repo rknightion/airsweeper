@@ -293,56 +293,56 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Type | Why not | What it is |
 | --- | --- | --- |
 | AIS search beacons | They look the same as AIS until the message is read. | AIS transmitters in life jackets. |
-| Amateur television | No detector has been written. | Analogue or DVB-S pictures sent by radio amateurs. |
+| Amateur television | The picture format alone does not tell you whether the transmitter is an amateur station. | Analogue or DVB-S pictures sent by radio amateurs. |
 | Analogue cordless phone | It looks the same as other narrow FM voice. | Older cordless phones near 31, 40 and 47 MHz. |
-| Analogue television | No detector has been written. | PAL, SECAM or NTSC pictures, now mostly from cameras and old senders. |
-| Argos | No detector has been written. | Trackers for animals and buoys at 401.6 MHz. |
-| ATSC | No detector has been written. | American digital television. |
+| Analogue television | The sweep checks slow-scan pictures, not the line and field timing of analogue television. | PAL, SECAM or NTSC pictures. |
+| Argos | Burst timing alone does not identify a tracker. The sweep does not check the Argos message format. | Trackers for animals and buoys at 401.6 MHz. |
+| ATSC | The digital television checks cover DVB-T and DVB-T2, not ATSC. | Terrestrial digital television. |
 | Bluetooth | It is above the tuning range of the supported radios. | Short links at 2.4 GHz. |
-| CDMA2000 | They have closed almost everywhere. | American third-generation networks. |
+| CDMA2000 | The mobile network checks do not cover the 3G CDMA2000 waveform. | Third-generation mobile networks using CDMA2000. |
 | DECT | It is above the tuning range of the supported radios. | Cordless phones and baby monitors at 1,880 to 1,900 MHz. |
-| DRM | It is below the tuning range of the supported radios. | Digital radio on short, medium and long wave. |
-| DVB-S and DVB-S2 | It is above the tuning range without a dish. | Satellite television. |
-| FreeDV | No detector has been written. | Digital voice for short wave. |
-| FRMCS | It is not on air yet. | The 5G system that will replace GSM-R. |
-| FT4 | No detector has been written. | A faster relative of FT8, used in contests. |
-| Globalstar | No detector has been written. | Satellite phones and trackers. |
-| GSM at 1,800 MHz | It is above the tuning range of the supported radios. | The same system as GSM, on a higher band. |
-| HD Radio | No detector has been written. | American digital radio beside FM stations. |
-| HFDL | It is below 24 MHz, where most of these radios need extra hardware. | Aircraft data link on short wave. |
-| Homematic, EnOcean and similar | Some are named by rtl_433. The rest show up as FSK devices. | Home automation at 868 MHz. |
-| HRIT | It needs a dish. | Pictures from weather satellites that stay in one place. |
-| HRPT | It needs a dish that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
-| iDEN | It is not used in Europe and has not been studied. | An older American trunked phone and radio system. |
-| ILS marker beacon | It is only heard straight above the beacon. | A beam at 75 MHz that aircraft pass over on approach. |
-| Inmarsat Aero | No detector has been written. | Aircraft messages by satellite. |
-| Inmarsat BGAN | No detector has been written. | Satellite internet at 1.5 GHz. |
-| ISDB-T | No detector has been written. | Japanese and South American digital television. |
-| JS8Call | No detector has been written. | Keyboard messages based on FT8. |
-| LTE-M | It is hidden inside LTE. | Mobile network service for devices, inside an LTE carrier. |
+| DRM | The radios cannot tune below 24 MHz. In range, the sweep does not check the DRM frame pattern. | Digital radio on long, medium and short wave and at VHF. |
+| DVB-S and DVB-S2 | Satellite TV reception usually needs a dish and a converter to bring the signal into range. | Satellite television. |
+| FreeDV | FreeDV has several modes. The sweep does not check their different frame patterns. | Digital voice for amateur radio. |
+| FRMCS | A 5G signal alone does not identify a railway network. | The 5G system that will replace GSM-R. |
+| FT4 | You can select FT4 when listening. The sweep checks FT8 timing and tones, not the faster four-tone FT4 pattern. | A faster relative of FT8, used in contests. |
+| Globalstar | The sweep does not check the spreading codes used by Globalstar transmitters. | Satellite phones and trackers. |
+| GSM at 1,800 MHz | The base station downlink is above the tuning range of the supported radios. | The same system as GSM, on a higher band. |
+| HD Radio | The FM broadcast check does not identify the digital sidebands. | Digital radio alongside an analogue broadcast. |
+| HFDL | The supported radios cannot tune to HFDL channels below 24 MHz. | Aircraft data link on short wave. |
+| Homematic, EnOcean and similar | You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol. | Home automation at 868 MHz. |
+| HRIT | Reception usually needs a dish aimed at the satellite. | Pictures from weather satellites that stay in one place. |
+| HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
+| iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
+| ILS marker beacon | The beam points upwards. The ILS check looks for guidance tones, not the marker’s keyed tone. | A beam at 75 MHz that aircraft pass over on approach. |
+| Inmarsat Aero | The Inmarsat-C check does not cover this aircraft data link. | Aircraft messages by satellite. |
+| Inmarsat BGAN | The Inmarsat-C check does not identify BGAN frames on the same band. | Satellite internet at 1.5 GHz. |
+| ISDB-T | The digital television checks cover DVB-T and DVB-T2, not ISDB-T. | Terrestrial digital television. |
+| JS8Call | You can select JS8 when listening. The sweep does not check the sync patterns for its different speeds. | Keyboard messages based on FT8. |
+| LTE-M | Recognising an LTE carrier does not show whether it carries LTE-M traffic. | Mobile network service for devices, inside an LTE carrier. |
 | Mobile phone transmissions | Phones use only parts of the channel for short times, so the proof used for base stations does not work. | Phones sending to an LTE or NR network. |
-| Mode A and C replies | They have no check, so they cannot be told from noise pulses with certainty. | Older radar transponder replies. |
-| Navigation satellites | They are weaker than the noise and need a special aerial. | GPS, Galileo, GLONASS and BeiDou. |
+| Mode A and C replies | The replies have no checksum. Pulse spacing alone cannot rule out unrelated pulses. | Older radar transponder replies. |
+| Navigation satellites | The sweep does not search for each satellite’s spreading code below the noise level. | GPS, Galileo, GLONASS and BeiDou. |
 | NAVTEX | It is below the tuning range of the supported radios. | Safety messages for ships at 518 kHz and 490 kHz. |
-| NB-IoT | No detector has been written. | Narrow mobile network channel for meters and sensors. |
+| NB-IoT | The LTE check does not look for the narrowband sync signals used by NB-IoT. | Narrow mobile network channel for meters and sensors. |
 | Non-directional beacon | It is below the tuning range of the supported radios. | Morse beacons on medium wave. |
-| Olivia and other MFSK | No detector has been written. | Keyboard modes with many tones. |
-| Orbcomm | No detector has been written. | Short messages from satellites at 137 MHz. |
-| ProVoice | No open description of it was found. | Digital voice on EDACS networks. |
-| RDS2 | No detector has been written. | More data carriers beside RDS on FM stations. |
-| Small satellite telemetry | Each satellite uses its own format. Most show up as packet radio or as unknown. | Many different formats, mostly at 145 and 435 MHz. |
-| Spread-spectrum links | Without the code they cannot be told from noise. | Signals spread so thin that they look like noise. |
-| TETRA direct mode | It is seen as a TETRA waveform but not told apart. | TETRA radios talking without a network. |
-| TETRAPOL | No detector has been written. | French trunked radio, used by some police and armies. |
-| Thuraya | No detector has been written. | Satellite phones over Europe, Africa and Asia. |
-| UHF RFID reader | No detector has been written. | Readers of goods tags at 865 to 868 MHz. |
-| UK smart meter long-range radio | No detector has been written. | Meters in the north of Great Britain at 412 to 424 MHz. |
-| UMTS (3G) | UK networks have closed. No detector has been written. | Third-generation mobile networks. |
-| VDES | No detector has been written. | The newer, faster relative of AIS. |
-| VDL mode 4 | No detector has been written. | Aircraft position link used in parts of Scandinavia. |
-| Weather satellite picture (NOAA APT) | NOAA switched off the last satellites that sent it in 2025 | Analogue pictures of the Earth from the older NOAA weather satellites. |
+| Olivia and other MFSK | You can select an Olivia tone count and bandwidth when listening. Those settings alone do not identify the mode. | Keyboard modes with many tones. |
+| Orbcomm | Other satellite signals share this band. The sweep does not check Orbcomm frame timing. | Short messages from satellites at 137 MHz. |
+| ProVoice | The EDACS check identifies the control channel, not the voice format on a traffic channel. | Digital voice on EDACS networks. |
+| RDS2 | The FM broadcast check reads the original RDS carrier, not the extra RDS2 carriers. | More data carriers beside RDS on FM stations. |
+| Small satellite telemetry | Satellites use several formats. A packet radio frame alone does not identify a satellite. | Many different formats, mostly at 145 and 435 MHz. |
+| Spread-spectrum links | The sweep does not search for arbitrary spreading codes in the noise. | Signals spread so thin that they look like noise. |
+| TETRA direct mode | The sweep checks for bursts to and from a base station, not the sync pattern for direct calls. | TETRA radios talking without a network. |
+| TETRAPOL | TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it. | Trunked radio for public safety and military use. |
+| Thuraya | Other satellite services share the band. The sweep does not check Thuraya signalling. | Satellite phone service. |
+| UHF RFID reader | The sweep does not check the pulse timing and checksum of a reader’s Gen2 Query command. | Readers of goods tags at 865 to 868 MHz. |
+| UK smart meter long-range radio | The smart meter Zigbee check covers the home network, not the long-range link. | Long-range links for meters at 412 to 424 MHz. |
+| UMTS (3G) | The mobile network checks do not cover the 3G UMTS waveform. | Third-generation mobile networks. |
+| VDES | An AIS signal alone does not identify the additional VDES data channels. | Maritime data links that include AIS. |
+| VDL mode 4 | The VDL mode 2 check does not cover this aircraft data link. | Aircraft position data link. |
+| Weather satellite picture (NOAA APT) | NOAA switched off the last satellites that sent it in 2025. | Analogue pictures of the Earth from the older NOAA weather satellites. |
 | Wi-Fi | It is above the tuning range of the supported radios. | Wireless networks at 2.4, 5 and 6 GHz. |
-| Wi-SUN | No detector has been written. | Mesh networks for meters and street lights. |
-| Wind profiler and meteor radar | No detector has been written. | Wind profilers and meteor radars between 30 and 65 MHz. |
-| WSPR | Each transmission lasts almost two minutes, longer than a recording. | Very weak and slow amateur beacons. |
-| Zigbee and Thread | No detector has been written. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |
+| Wi-SUN | Other networks also use SUN-FSK. Identifying that waveform does not establish that the network is Wi-SUN. | Mesh networks for meters and street lights. |
+| Wind profiler and meteor radar | A repeating radar pulse pattern alone does not tell you what the radar measures. | Wind profilers and meteor radars between 30 and 65 MHz. |
+| WSPR | A transmission lasts nearly two minutes, longer than a typical sweep recording. You can select WSPR when listening. | Very weak and slow amateur beacons. |
+| Zigbee and Thread | The 2.4 GHz channels are above the tuning range of the supported radios. | Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own. |
