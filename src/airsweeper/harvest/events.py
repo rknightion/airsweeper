@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import tempfile
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from compression import zstd
 from datetime import UTC, datetime, timedelta
@@ -24,6 +25,7 @@ from . import checkpoint
 from .calls import Calls
 
 type Event = tuple[str, dict]
+SENSOR = "packet-sensor-rtl433"
 METADATA = frozenset({"wfm", "rds", "dab", "gsm", "umts", "wcdma", "lte", "nr"})
 ANALOGUE = {
     "am",
@@ -427,6 +429,37 @@ def _packets(
     return packet_events(meta, channel, decoder, retain, raw), counts
 
 
+def _sensor_fingerprint(fields: dict) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+class SensorOverlap:
+    """Match checked reports one for one against the previous cut of this reader."""
+
+    def __init__(self) -> None:
+        self.first = self.stop = 0
+        self.previous: Counter[tuple[int, str]] = Counter()
+
+    def reconcile(self, first: int, stop: int, rows: list[Event]) -> list[Event]:
+        overlap_stop = min(stop, self.stop) if self.first < first else first
+        current: Counter[tuple[int, str]] = Counter()
+        kept = []
+        for kind, row in rows:
+            at = row["sample_offset"]
+            if kind == "messages" and row.get("passed") and row.get("check"):
+                fingerprint = row.pop("_sensor_fingerprint", None)
+                if first <= at < stop:
+                    key = at, fingerprint or _sensor_fingerprint(row["decoded"])
+                    # Record the full read, not just the extra copies it contributed.
+                    current[key] += 1
+                    if at < overlap_stop and self.previous[key]:
+                        self.previous[key] -= 1
+                        continue
+            kept.append((kind, row))
+        self.first, self.stop, self.previous = first, stop, current
+        return kept
+
+
 def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
     from airsweeper import listen_store
 
@@ -483,6 +516,9 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
+        if decoder == SENSOR and not retain:
+            # Only the opaque comparison key reaches the private summary checkpoint.
+            item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
             if isinstance(decoded.get(field), (int, float)):
                 item[field] = decoded[field]
