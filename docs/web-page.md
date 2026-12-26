@@ -81,7 +81,9 @@ a copy of the listen database with the same call IDs and event keys. Pass that c
 feed with `--transcripts PATH`.
 
 Calls shorter than 0.7 seconds or with a peak below −50 dBFS are hidden until you tick
-the box above the filters. The player uses listening copies from `listen enhance` where
+the box above the filters. If several receivers heard the same transmission, the page
+prefers a visible reception for its transcript and audio. It plays only one reception,
+even with the box ticked. The player uses listening copies from `listen enhance` where
 available. Choose **Play original** to hear the input files.
 
 ## Browse a shared harvest
