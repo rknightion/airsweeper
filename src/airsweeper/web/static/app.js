@@ -247,6 +247,7 @@ async function signal(mine, id) {
   const best = s.observations.reduce((a, b) => (b.snr_db > a.snr_db ? b : a), s.observations[0]);
   const picture = el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall"));
   const reading = (o) => el("details", { open: o === best }, el("summary", {}, `${when(o.start)}: `, o.type ? o.type.label : "unknown", ", ", o.certainty, `, ${o.snr_db} dB`, o.disputed ? ", disputed" : ""),
+    el("p", {}, "Recording: ", el("a", { href: `#/recordings/${o.recording}` }, o.recording_name)),
     o.capped ? el("p", { class: "warning" }, "The detector was surer than this. It is experimental, so its names are shown as likely at most.") : null,
     o.examined ? null : el("p", { class: "warning" }, "There was not enough time to examine this one."),
     facts([["Edges", `${mhz(o.low_hz)} to ${mhz(o.high_hz)} MHz`], ["On air", `${Math.round(o.duty * 100)}% of the time, ${o.bursts} ${o.bursts === 1 ? "burst" : "bursts"}`], [o.type?.id === "hopping" ? "Channels" : "Teeth", o.teeth && o.teeth.length], ["Found by", o.found_by && capital(o.found_by)], ["Named by", o.named_by && capital(o.named_by)], ...measured(o.measurements)]),
@@ -298,11 +299,9 @@ async function unknown(mine, only) {
 const lasting = (s) => s < 1 ? `${(1000 * s).toFixed(1)} ms` : `${s.toFixed(2)} s`;
 
 async function recordings(mine, id) {
-  const r = await get("recordings", { limit: 5000 });
-  if (mine !== turn) return;
   if (id) {
-    const one = r.recordings.find((x) => x.id === Number(id));
-    if (!one) throw new Error("no such recording");
+    const one = await get(`recordings/${id}`);
+    if (mine !== turn) return;
     const low = one.centre_hz - one.usable_hz / 2, high = one.centre_hz + one.usable_hz / 2;
     const found = await get("signals", { low, high, limit: 1000 });
     const picture = el("div", { class: "chart" }, el("p", { class: "quiet" }, "Loading the waterfall")), quiet = el("div");
@@ -326,7 +325,10 @@ async function recordings(mine, id) {
     }
     return;
   }
-  view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Recordings"), el("p", { class: "quiet" }, "Every recording is listed, also when nothing was found in it."),
+  const r = await get("recordings", { limit: 5000 });
+  if (mine !== turn) return;
+  view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Recordings"), el("p", { class: "quiet" }, r.recordings.length < r.total
+    ? `Showing the first ${r.recordings.length} of ${r.total} recordings.` : "Every recording is listed, also when nothing was found in it."),
     table([["Range (MHz)", { num: true }], ["Recorded"], ["Radio"], ["Length", { num: true }], ["Gain", { num: true }], ["Lost samples", { num: true }], ["State"], ["Found", { num: true }], ["Named", { num: true }], ["Size", { num: true }]], r.recordings.map((x) => ({
       href: `#/recordings/${x.id}`, cells: [el("a", { href: `#/recordings/${x.id}` }, `${mhz(x.centre_hz - x.usable_hz / 2, 2)} to ${mhz(x.centre_hz + x.usable_hz / 2, 2)}`), when(x.start), x.radio, `${x.seconds.toFixed(0)} s`, x.gain === null ? "" : String(x.gain), x.dropped === null ? "?" : String(x.dropped), x.error ? `${x.state}: ${x.error}` : x.state, String(x.observations), String(x.named), x.samples_kept ? bytes(x.bytes) : "removed"] })))));
 }

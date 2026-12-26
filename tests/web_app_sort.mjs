@@ -54,8 +54,8 @@ const replies = {
   "api/status": { methods: { found: {}, named: {} }, recordings: {}, signals: {}, version: "test", parts: [], synthetic: true },
   "api/slices": { slices: [slice] }, "api/detectors": { types: [] }, "api/groups": { groups: [] },
   "api/spectrum": { points: 2, radios: [{ radio, max_db: [25, 30], mean_db: [20, 25] }] },
-  "api/recordings": { recordings: [{ ...slice, id: 1, start: "2000-01-01T00:00:00Z", seconds: 1, gain: null,
-    dropped: null, clip: null, state: "done", turned_off: [], errors: [], format: "test", bytes: 0 }] },
+  "api/recordings/1": { ...slice, id: 1, start: "2000-01-01T00:00:00Z", seconds: 1, gain: null,
+    dropped: null, clip: null, state: "done", turned_off: [], errors: [], format: "test", bytes: 0 },
   "api/quiet/1": { recordings: 1, verdict: "quiet", faint: [] },
 };
 let lastSort;

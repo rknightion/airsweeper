@@ -92,7 +92,7 @@ const replies = {
   "api/slices": { slices: [slice] }, "api/detectors": { types: [] },
   "api/spectrum": { points: 2, radios: [{ radio, max_db: [25, 30], mean_db: [20, 25] }] },
   "api/signals/1": signal, "api/waterfall/1": picture, "api/quiet/1": { recordings: 1, faint: [] },
-  "api/recordings": { recordings: [{ id: 1, ...slice, start, seconds: 1, clip: null, turned_off: [], errors: [] }] },
+  "api/recordings/1": { id: 1, ...slice, start, seconds: 1, clip: null, turned_off: [], errors: [] },
 };
 let nextSignals, nextCut, nextWaterfall;
 const html = (status, body = "<h1>Proxy error</h1>") => new Response(body, { status, headers: { "Content-Type": "text/html" } });

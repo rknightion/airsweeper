@@ -237,6 +237,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             ),
         ),
         Route("/api/recordings", answer(recordings)),
+        Route("/api/recordings/{id:int}", answer(lambda q, r: q.recording(r.path_params["id"]))),
         Route(
             "/api/bands",
             answer(lambda q, r: q.bands(int(_number(r, "low")), int(_number(r, "high")))),
