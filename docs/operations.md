@@ -286,6 +286,10 @@ from setting the threshold for an entire cut. Their overlap is 100 ms for
 E9CA and 200 ms for the others. Repeated checks on the same bytes within
 a millisecond count once in retained output.
 
+For `packet-sensor-rtl433`, matching checked reports at the same sample with the
+same decoded fields are counted once across neighbouring overlapping cuts of
+the same request. Reports without decoded fields cannot be matched this way.
+
 The analogue modes use the listen reader at 48 kS/s. A recording of
 analogue audio is a measurement. It does not prove a digital protocol.
 Use the `broadcast-fm` detector for broadcast metadata. When the selected
