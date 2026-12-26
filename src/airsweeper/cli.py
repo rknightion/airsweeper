@@ -10,15 +10,69 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from textwrap import fill
 
 from airsweeper import __version__, diagnostics
 from airsweeper.config import ConfigError, PassPlan, load
-from airsweeper.listen_devices import DEVICES
+from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES
 from airsweeper.storage import GB, Folder
 
 OK, FAILED, USAGE = 0, 1, 2
 UNRECORDED = "no recording matches"
+
+# Keep discovery independent of the DSP imports. A parity test checks the reader registries.
+_LISTEN_MODE_GROUPS = {
+    "automatic": ("auto",),
+    "analogue voice": (
+        "am",
+        "airband-am",
+        "military-am",
+        "nfm",
+        "marine-fm",
+        "amateur-fm",
+        "repeater-fm",
+        "business-fm",
+        "short-fm",
+        "broadcast-fm",
+        "usb",
+        "lsb",
+    ),
+    "digital voice": (
+        "dmr",
+        "dpmr",
+        "nxdn48",
+        "nxdn96",
+        "p25-1",
+        "p25-2",
+        "ysf",
+        "dstar",
+        "m17",
+        "x2-tdma",
+        "fusion",
+        "p25",
+        "p25p2",
+        "x2",
+    ),
+    "packet and signalling": (
+        "aprs",
+        "dmr-data",
+        "dcs",
+        *(mode for mode in NARROW_MODES if mode not in DEVICES),
+        "mpt",
+        "telemetry-4fsk",
+        "p25-data",
+        "smartnet",
+        "edacs",
+        "dpmr-data",
+        "fusion-data",
+        "tetra-bsch",
+        "dstar-data",
+        "m17-data",
+        "nxdn-data",
+    ),
+    **FAMILIES,
+}
 
 
 class Failure(Exception):
@@ -61,6 +115,16 @@ def _parser() -> argparse.ArgumentParser:
         "listen",
         "export authorised digital voice, identifiers and checked positions from recordings",
     )
+    command.formatter_class = argparse.RawDescriptionHelpFormatter
+    command.epilog = """Listen subcommands:
+  conversations  browse or regroup recorded calls
+  enhance        make a cleaner copy of analogue audio
+  transcribe     transcribe saved calls
+  sync           sync a private database to a search copy
+  embed          index transcripts for semantic search
+  import         import listen reports into a private database
+  query          export results from a private database
+  modes          list accepted modes by family"""
     command.add_argument("frequencies", nargs="+", type=_mhz, metavar="MHZ")
     command.add_argument(
         "--in", dest="inputs", action="append", type=Path, default=[], metavar="FILE_OR_FOLDER"
@@ -80,51 +144,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--mode",
         default="auto",
-        choices=(
-            "auto",
-            "am",
-            "airband-am",
-            "military-am",
-            "nfm",
-            "marine-fm",
-            "amateur-fm",
-            "repeater-fm",
-            "business-fm",
-            "short-fm",
-            "broadcast-fm",
-            "usb",
-            "lsb",
-            "dmr",
-            "dmr-data",
-            "dpmr",
-            "nxdn48",
-            "nxdn96",
-            "p25-1",
-            "p25-2",
-            "ysf",
-            "dstar",
-            "m17",
-            "x2-tdma",
-            "fusion",
-            "p25",
-            "p25p2",
-            "x2",
-            "aprs",
-            "dcs",
-            *(m for m in NARROW_MODES if m not in DEVICES),
-            "mpt",
-            "telemetry-4fsk",
-            *DEVICES,
-            "p25-data",
-            "smartnet",
-            "edacs",
-            "dpmr-data",
-            "fusion-data",
-            "tetra-bsch",
-            "dstar-data",
-            "m17-data",
-            "nxdn-data",
-        ),
+        choices=tuple(mode for modes in _LISTEN_MODE_GROUPS.values() for mode in modes),
+        metavar="MODE",
+        help="decoder mode (default: auto); list modes with airsweeper listen modes",
     )
     command.add_argument("--format", choices=("mp3", "aac"), default="mp3")
     command.add_argument("--from", dest="after", metavar="ISO_TIME")
@@ -784,8 +806,27 @@ def _free_near(path: Path) -> int:
     return shutil.disk_usage(path).free
 
 
+def _listen_modes(argv: Sequence[str]) -> int:
+    argparse.ArgumentParser(
+        prog="airsweeper listen modes", description="List decoder modes by family."
+    ).parse_args(argv)
+    for family, modes in _LISTEN_MODE_GROUPS.items():
+        print(f"{family}:")
+        print(
+            fill(
+                " ".join(sorted(modes)),
+                initial_indent="  ",
+                subsequent_indent="  ",
+                break_on_hyphens=False,
+            )
+        )
+    return OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:2] == ["listen", "modes"]:
+        return _listen_modes(values[2:])
     if values[:2] == ["listen", "conversations"]:
         from airsweeper.listen_conversations import command as conversations
 
