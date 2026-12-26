@@ -1,5 +1,91 @@
 # Changelog
 
+## [0.5.0](https://github.com/rknightion/airsweeper/compare/v0.4.0...v0.5.0) (2026-12-26)
+
+
+### Features
+
+* browse calls from a shared harvest ([#178](https://github.com/rknightion/airsweeper/issues/178)) ([950c8d5](https://github.com/rknightion/airsweeper/commit/950c8d5bebc00e9772069319525020e8f9c583ba))
+* browse conversations while a harvest is running ([#169](https://github.com/rknightion/airsweeper/issues/169)) ([0e2ee34](https://github.com/rknightion/airsweeper/commit/0e2ee34bff3ccc290399f6f90d3f7fc14ea0cb1c))
+* carry sealed harvest results to a new release by reader ([#244](https://github.com/rknightion/airsweeper/issues/244)) ([469b0f7](https://github.com/rknightion/airsweeper/commit/469b0f780f745a9a96fb1839eb47d821c50af74e))
+* list listen modes by family and show the subcommands ([#234](https://github.com/rknightion/airsweeper/issues/234)) ([43848bd](https://github.com/rknightion/airsweeper/commit/43848bd845e9b85720cd782c4ead27cfad622f85))
+* load and validate local band plans ([#242](https://github.com/rknightion/airsweeper/issues/242)) ([6628415](https://github.com/rknightion/airsweeper/commit/6628415dfcd2d1173d3ce5352ee580f22379b9a8))
+* offer a private messages snapshot and satellite picture gallery ([#291](https://github.com/rknightion/airsweeper/issues/291)) ([d11d38d](https://github.com/rknightion/airsweeper/commit/d11d38d8284b3339b3c0b5ddb2e981bb989c4410))
+* recognise repeated UHF Gen2 reader queries in sweeps ([#281](https://github.com/rknightion/airsweeper/issues/281)) ([95328d1](https://github.com/rknightion/airsweeper/commit/95328d1a3725d500f8db96c334d9b70fcba587ee))
+* report each recording and analysis during the demo ([#273](https://github.com/rknightion/airsweeper/issues/273)) ([a21438a](https://github.com/rknightion/airsweeper/commit/a21438aba15c390527cade20ccd30902132547c2))
+* share one harvest between several machines ([#171](https://github.com/rknightion/airsweeper/issues/171)) ([d98253a](https://github.com/rknightion/airsweeper/commit/d98253a01b78fd721ea147a3cb8fada4a7bf589f))
+* show local worker progress and publication waits ([#247](https://github.com/rknightion/airsweeper/issues/247)) ([ec17d4e](https://github.com/rknightion/airsweeper/commit/ec17d4e8bb82ee83787971357fe7d91981e153f0))
+* show shared publication backlog and offer a refresh ([#287](https://github.com/rknightion/airsweeper/issues/287)) ([ae742c7](https://github.com/rknightion/airsweeper/commit/ae742c7946cf02936a0e2ae8b91fdc55230fa34d))
+
+
+### Bug Fixes
+
+* bound signal sample downloads and let the listener pick the interval ([#283](https://github.com/rknightion/airsweeper/issues/283)) ([642f890](https://github.com/rknightion/airsweeper/commit/642f890cfbe2ca834f1fb03660380862b7ee3a03))
+* classify empty audio consistently during transcription ([#231](https://github.com/rknightion/airsweeper/issues/231)) ([ed94d52](https://github.com/rknightion/airsweeper/commit/ed94d52f1885714c7ad18e53c522cb2cfd3cc46f))
+* count checked sensor reports once across overlapping cuts ([#274](https://github.com/rknightion/airsweeper/issues/274)) ([da0e79a](https://github.com/rknightion/airsweeper/commit/da0e79aa7a9f1faf56189f3d1f3faee3b74bacb4))
+* defer Spectrum refresh during keyboard and pointer use ([#268](https://github.com/rknightion/airsweeper/issues/268)) ([4736782](https://github.com/rknightion/airsweeper/commit/4736782d73242f632ccfa5b631ccc60bba0d99db))
+* give weak utility meters a second pass after an empty reading ([#266](https://github.com/rknightion/airsweeper/issues/266)) ([56744f2](https://github.com/rknightion/airsweeper/commit/56744f227d4630d4c48b548a9796070ddba8d533))
+* **harvest:** retry a hung SatDump once and name a failed reference check ([#172](https://github.com/rknightion/airsweeper/issues/172)) ([ad5f1d9](https://github.com/rknightion/airsweeper/commit/ad5f1d994ed6b23c2ccc0867a6ad09da2813f0d0))
+* identify receiver mirrors even when the copy decodes ([#252](https://github.com/rknightion/airsweeper/issues/252)) ([e36c785](https://github.com/rknightion/airsweeper/commit/e36c7859ece71fcf58c21262e16157fa42890aa9))
+* ignore missing slice data before ranking replay sources ([#275](https://github.com/rknightion/airsweeper/issues/275)) ([62671fa](https://github.com/rknightion/airsweeper/commit/62671faa443277eb092cf43489e192ef775f0405))
+* keep a visible reception when the preferred copy is hidden ([#261](https://github.com/rknightion/airsweeper/issues/261)) ([df3353c](https://github.com/rknightion/airsweeper/commit/df3353c0ac37106b88a05a6d5ebffae1acf1433e))
+* keep DMR packet bodies across adjacent harvest cuts ([#245](https://github.com/rknightion/airsweeper/issues/245)) ([d7f1fe0](https://github.com/rknightion/airsweeper/commit/d7f1fe0d1695bd6e377e89b6acdf82acefed5e24))
+* keep recordings with at most a thousandth of samples lost ([#227](https://github.com/rknightion/airsweeper/issues/227)) ([852a2e7](https://github.com/rknightion/airsweeper/commit/852a2e796d6a9ecfd3c07424aa495cd815407ea0))
+* keep shared listening copies outside accepted results ([#282](https://github.com/rknightion/airsweeper/issues/282)) ([baed8dc](https://github.com/rknightion/airsweeper/commit/baed8dcffc9d0f2d60b2ad0cd3fbe9b3002e5e29))
+* keep the tuning grid stable across faster FFT block lengths ([#285](https://github.com/rknightion/airsweeper/issues/285)) ([7496b0f](https://github.com/rknightion/airsweeper/commit/7496b0f6e8538a808221e0ad38c61507fd27024d))
+* keep untimed encryption metadata separate from calls ([#218](https://github.com/rknightion/airsweeper/issues/218)) ([1f49d5d](https://github.com/rknightion/airsweeper/commit/1f49d5dc9abdcb6a62b8fe586eca89a2f4a6342d))
+* label gallery measurements, playback and theme state ([#235](https://github.com/rknightion/airsweeper/issues/235)) ([6100edc](https://github.com/rknightion/airsweeper/commit/6100edc00e2610eda3bfee9144002aa4b7cea54f))
+* load all stored text for visible signal observations ([#233](https://github.com/rknightion/airsweeper/issues/233)) ([fb2d85e](https://github.com/rknightion/airsweeper/commit/fb2d85eb1d44f78d6ee898d9b4878b80ade07d61))
+* name page views and move focus only on navigation ([#260](https://github.com/rknightion/airsweeper/issues/260)) ([19d436a](https://github.com/rknightion/airsweeper/commit/19d436a16da0198e7fa07798298923d6cd7c1375))
+* open recordings outside the list and link observations ([#278](https://github.com/rknightion/airsweeper/issues/278)) ([6ae0dc2](https://github.com/rknightion/airsweeper/commit/6ae0dc2999c2e70b1f286f64831948f3a89a4417))
+* page past the signal limit and handle empty spectrum ranges ([#288](https://github.com/rknightion/airsweeper/issues/288)) ([6b7d243](https://github.com/rknightion/airsweeper/commit/6b7d243bda9954a7b0169bef9b51bac2d57734e0))
+* preserve checked P25 call boundaries across probes ([#236](https://github.com/rknightion/airsweeper/issues/236)) ([50b24f6](https://github.com/rknightion/airsweeper/commit/50b24f68611144efab311568eff938b9ffebf7af))
+* preserve the required channel rate during replay ([#221](https://github.com/rknightion/airsweeper/issues/221)) ([f6b109c](https://github.com/rknightion/airsweeper/commit/f6b109c8d0e95861934e2a280e3e2ce75a4d4c16))
+* recognise fast hopping cycles without naming short repeaters ([#263](https://github.com/rknightion/airsweeper/issues/263)) ([c977081](https://github.com/rknightion/airsweeper/commit/c97708196c26cc799612a8bb1a4a08445b531cec))
+* refresh shared transcripts by the winning call event key ([#277](https://github.com/rknightion/airsweeper/issues/277)) ([5d4affd](https://github.com/rknightion/airsweeper/commit/5d4affd1649264df37f03b9013ea3211c5959365))
+* release file descriptors for spilled harvest windows ([#179](https://github.com/rknightion/airsweeper/issues/179)) ([660eeb6](https://github.com/rknightion/airsweeper/commit/660eeb69b9e2ec8568292286f05e1e90d4e9d55d))
+* report failed page requests and ignore stale waterfalls ([#237](https://github.com/rknightion/airsweeper/issues/237)) ([8cc31bb](https://github.com/rknightion/airsweeper/commit/8cc31bbc36291b36b05a792d509d58f356ec16a7))
+* report radio capture separately from processing ([#254](https://github.com/rknightion/airsweeper/issues/254)) ([cfeb46f](https://github.com/rknightion/airsweeper/commit/cfeb46f635920ac0b705396b0faef92a5eddf3ac))
+* retain bounded packet context for LoRa and Sigfox harvests ([#269](https://github.com/rknightion/airsweeper/issues/269)) ([6497e18](https://github.com/rknightion/airsweeper/commit/6497e1860419ee4930ddc9d265bac7b2d6ec6a21))
+* retry a pooled DMR timeout once in a fresh folder ([#240](https://github.com/rknightion/airsweeper/issues/240)) ([47ade46](https://github.com/rknightion/airsweeper/commit/47ade462be9039fd391c07651918e3187ffcebd4))
+* retry a timed-out DMR decoder once ([#184](https://github.com/rknightion/airsweeper/issues/184)) ([e5dea0d](https://github.com/rknightion/airsweeper/commit/e5dea0da3a4674b9087a09df9e087d7d3d04daa9))
+* share the standard PSK31 alphabet across reader and generator ([#222](https://github.com/rknightion/airsweeper/issues/222)) ([52e3a1b](https://github.com/rknightion/airsweeper/commit/52e3a1b79cb9585640b12a4bf5677d3529c487e8))
+* show actionable cluster errors and command help ([#224](https://github.com/rknightion/airsweeper/issues/224)) ([198b810](https://github.com/rknightion/airsweeper/commit/198b810a1ade05e47cb3c3976cfffe1fe5083acf))
+* show saved speaker labels for the selected reception ([#271](https://github.com/rknightion/airsweeper/issues/271)) ([7967439](https://github.com/rknightion/airsweeper/commit/79674393fbb539917a7c26b72dfcffb26de5dff4))
+* show the active signal sort direction and remove inert buttons ([#272](https://github.com/rknightion/airsweeper/issues/272)) ([d563d5b](https://github.com/rknightion/airsweeper/commit/d563d5beb43c61f7fea9615d435697990e580440))
+* show why a conversation matched beyond the message limit ([#289](https://github.com/rknightion/airsweeper/issues/289)) ([9b54a7d](https://github.com/rknightion/airsweeper/commit/9b54a7db0908fc49d59ea012fe9684105b85a3e8))
+* test naming floors against the chance of an unlucky run ([#220](https://github.com/rknightion/airsweeper/issues/220)) ([9738338](https://github.com/rknightion/airsweeper/commit/97383382c80eecd13ffed94b7d102d75c13ea8ef))
+* track shared pulse and amateur reader dependencies ([#255](https://github.com/rknightion/airsweeper/issues/255)) ([1a18251](https://github.com/rknightion/airsweeper/commit/1a1825125ed3c70debfe2f72c8ae52dd2873435b))
+
+
+### Performance Improvements
+
+* batch shared conversation writes in the existing transaction ([#241](https://github.com/rknightion/airsweeper/issues/241)) ([01a2514](https://github.com/rknightion/airsweeper/commit/01a2514e15aebab01849d11b403661b15476fb00))
+* choose FFT-friendly channel block lengths ([#250](https://github.com/rknightion/airsweeper/issues/250)) ([4af720e](https://github.com/rknightion/airsweeper/commit/4af720e2e125ed0878ded07cd4e0ee7d31d0b4cf))
+* gather OFDM prefix rows without a full index matrix ([#251](https://github.com/rknightion/airsweeper/issues/251)) ([932e5ef](https://github.com/rknightion/airsweeper/commit/932e5ef88c13ba7535e1a9d5df850eebafd38096))
+* hash shared packet samples once per checkpoint ([#230](https://github.com/rknightion/airsweeper/issues/230)) ([230f1a0](https://github.com/rknightion/airsweeper/commit/230f1a092cb1a18a6e0ed1feeab669a2b0cdc538))
+* index position resets, message links and call copies ([#219](https://github.com/rknightion/airsweeper/issues/219)) ([9628dcf](https://github.com/rknightion/airsweeper/commit/9628dcf9a6c3ce974f7804c80d8640a2f077f774))
+* measure busy slices and share repeated channel work ([#276](https://github.com/rknightion/airsweeper/issues/276)) ([f3e08b1](https://github.com/rknightion/airsweeper/commit/f3e08b1dd537aa595384aeb76969d60589e65f75))
+* read SQLite transcripts only for the requested calls ([#249](https://github.com/rknightion/airsweeper/issues/249)) ([6eb1f63](https://github.com/rknightion/airsweeper/commit/6eb1f63c5762fc01060cf910c99fb4afba0210d0))
+* rebuild catalogue signals on the analyser schedule ([#256](https://github.com/rknightion/airsweeper/issues/256)) ([87c78d9](https://github.com/rknightion/airsweeper/commit/87c78d9944bb8454dad220de9b6d5d967c0d8438))
+* resample both sensor channels with one real filter ([#228](https://github.com/rknightion/airsweeper/issues/228)) ([048d466](https://github.com/rknightion/airsweeper/commit/048d46623f5960c8b92929f52f2c7cad703bd9c0))
+* share unindexed decompression across ordered replay cuts ([#253](https://github.com/rknightion/airsweeper/issues/253)) ([bda757e](https://github.com/rknightion/airsweeper/commit/bda757ed6f256a61b51e26642114f8dfd427d3b4))
+* skip measurements for fully covered harvest bursts ([#286](https://github.com/rknightion/airsweeper/issues/286)) ([9624c0c](https://github.com/rknightion/airsweeper/commit/9624c0cc450235325780f0cf3d6d58c080afef64))
+* skip the waterfall when reading quiet slices ([#223](https://github.com/rknightion/airsweeper/issues/223)) ([98dec77](https://github.com/rknightion/airsweeper/commit/98dec771ec8eafe92a02530f2f396567babf2d49))
+
+
+### Documentation
+
+* define the checks and review rules for maintainer runs ([#215](https://github.com/rknightion/airsweeper/issues/215)) ([2d78f5d](https://github.com/rknightion/airsweeper/commit/2d78f5d54f9c0d2fa15631b587a70567c6efe7d8))
+* explain the measured limit on generic on-off keying ([#270](https://github.com/rknightion/airsweeper/issues/270)) ([f2e1652](https://github.com/rknightion/airsweeper/commit/f2e16523313e24c71e4c31559a9013853646d795))
+* explain why a sweep leaves each remaining type unnamed ([#246](https://github.com/rknightion/airsweeper/issues/246)) ([e034bae](https://github.com/rknightion/airsweeper/commit/e034baeb40cdcebf2ec29309a478794e648c7c27))
+* refresh documentation for changes since 282ad75bab4f ([#258](https://github.com/rknightion/airsweeper/issues/258)) ([55bdfcd](https://github.com/rknightion/airsweeper/commit/55bdfcdb595635dc53462a6b185a210fdb66ce34))
+* refresh documentation for changes since 55bdfcdb5956 ([#279](https://github.com/rknightion/airsweeper/issues/279)) ([fe8dc5d](https://github.com/rknightion/airsweeper/commit/fe8dc5da1423d855ac25c2932a1c87dad242e0a1))
+* refresh documentation for changes since be0117ce89a6 ([#186](https://github.com/rknightion/airsweeper/issues/186)) ([282ad75](https://github.com/rknightion/airsweeper/commit/282ad75bab4f5bc8525a99d6557278c560b923b5))
+* refresh documentation for changes since fe8dc5da1423 ([#290](https://github.com/rknightion/airsweeper/issues/290)) ([e075c8f](https://github.com/rknightion/airsweeper/commit/e075c8fd7b3919e092899632eba00deae332c7e7))
+* refresh documentation for changes since v0.3.1 ([#130](https://github.com/rknightion/airsweeper/issues/130)) ([be0117c](https://github.com/rknightion/airsweeper/commit/be0117ce89a6ffe52e6ff83b64d1181f1a4dc914))
+* save the country pack before starting the container ([#229](https://github.com/rknightion/airsweeper/issues/229)) ([920e396](https://github.com/rknightion/airsweeper/commit/920e39672e877e6ca4efbe89b67618fb1880b01e))
+
 ## [0.4.0](https://github.com/rknightion/airsweeper/compare/v0.3.1...v0.4.0) (2026-12-24)
 
 
