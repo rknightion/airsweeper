@@ -579,6 +579,21 @@ def _span(kind, item, rate):
     return first - margin, first + max(1, length) + margin
 
 
+def _merge_spans(spans):
+    merged = []
+    for first, stop in sorted(spans):
+        if merged and first <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(stop, merged[-1][1])
+        else:
+            merged.append((first, stop))
+    return merged
+
+
+def _overlaps(spans, first, stop):
+    i = bisect_left(spans, (stop,))
+    return i > 0 and spans[i - 1][1] > first
+
+
 def remove_covered(rows, rate):
     """Resolve fallback bursts after late packets and joined calls are complete."""
     by_channel = defaultdict(list)
@@ -590,13 +605,7 @@ def remove_covered(rows, rate):
     # Merge once per channel so long calls and repeated headers do not
     # turn a busy input into a scan of every message for every burst.
     for hz, spans in by_channel.items():
-        merged = []
-        for first, stop in sorted(spans):
-            if merged and first <= merged[-1][1]:
-                merged[-1] = merged[-1][0], max(stop, merged[-1][1])
-            else:
-                merged.append((first, stop))
-        by_channel[hz] = merged
+        by_channel[hz] = _merge_spans(spans)
 
     def covered(kind, item):
         if kind != "observations" or item.get("mode") != "unknown" or item["timing"] != "energy":
@@ -605,19 +614,24 @@ def remove_covered(rows, rate):
         if not spans:
             return False
         first = item["sample_offset"]
-        i = bisect_left(spans, (first + item["length_samples"],))
-        return i > 0 and spans[i - 1][1] > first
+        return _overlaps(spans, first, first + item["length_samples"])
 
     for result in rows:
         result.output = [event for event in result.output if not covered(*event)]
 
 
 def observations(
-    meta: Meta, channel: Channel, decoder: str, evidence: Evidence | None
+    meta: Meta,
+    channel: Channel,
+    decoder: str,
+    evidence: Evidence | None,
+    *,
+    present: bool,
+    owned_first: int | None,
+    checked: list[Event],
 ) -> Iterator[Event]:
-    """Separate bursts by a 20 ms quiet interval. Keep the whole cut for replay."""
+    """Measure energy groups separated by 20 ms only if they keep a row."""
     c = channel.candidate
-    m = channel.measurements
     facts = evidence.facts if evidence else {}
     mode = evidence.type if evidence else "unknown"
     power = channel.envelope**2
@@ -626,16 +640,47 @@ def observations(
     level = np.add.reduceat(power, starts) / np.minimum(step, power.size - starts)
     active = np.flatnonzero(level > channel.noise_power * 2.5)
     groups = np.split(active, np.flatnonzero(np.diff(active) > 4) + 1)
+    coverage = _merge_spans(
+        span
+        for kind, row in checked
+        if kind in {"messages", "positions"}
+        and row["frequency_hz"] == c.centre_hz
+        and (span := _span(kind, row, meta.rate_hz))
+    )
+    pending = []
     for group in groups:
         first = int(group[0] * step) if group.size else 0
         stop = min(int((group[-1] + 1) * step), power.size) if group.size else power.size
+        duration = (stop - first) / channel.rate_hz
+        # A whole-cut fallback cannot describe energy separate from a reader hit.
+        if present and (not group.size or duration >= channel.seconds):
+            continue
         item = stamp(meta, channel, mode, decoder, first / channel.rate_hz)
+        at = item["sample_offset"]
+        if owned_first is not None and at < owned_first:
+            continue
+        if (
+            coverage
+            and group.size
+            and mode == "unknown"
+            and _overlaps(coverage, at, at + round(duration * meta.rate_hz))
+        ):
+            continue
         item.update(
             timing="energy" if group.size else "window",
             width_hz=c.width_hz,
-            duration_s=(stop - first) / channel.rate_hz,
+            duration_s=duration,
             level_db=10 * math.log10(max(float(np.mean(power[first:stop])), 1e-20)),
-            modulation=",".join(sorted(m.waveform)) or None,
+        )
+        pending.append(item)
+    if not pending:
+        return
+    del power  # Do not keep another sample array alive during measurement.
+    m = channel.measurements
+    modulation = ",".join(sorted(m.waveform)) or None
+    for item in pending:
+        item.update(
+            modulation=modulation,
             symbol_rate=facts.get("symbol_rate") or facts.get("baud"),
             deviation_hz=m.deviation_hz,
             occupied_hz=m.occupied_hz,
