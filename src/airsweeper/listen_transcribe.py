@@ -289,13 +289,20 @@ def _gpu(lock, *, wait=False):
         yield
 
 
-def _read_one(row, config):
+def _read_mp3(path: str) -> bytes | str:
+    """Read the MP3 or return a reason for a file failure."""
     try:
-        mp3 = Path(row["mp3"]).read_bytes()
+        return Path(path).read_bytes()
     except FileNotFoundError:
         return "missing_audio"
     except OSError, ValueError:
         return "unreadable_audio"
+
+
+def _read_one(row, config):
+    mp3 = _read_mp3(row["mp3"])
+    if isinstance(mp3, str):
+        return mp3
     try:
         return _read(mp3, config)
     except TimeoutError, subprocess.TimeoutExpired:
