@@ -81,7 +81,9 @@ a copy of the listen database with the same call IDs and event keys. Pass that c
 feed with `--transcripts PATH`.
 
 Calls shorter than 0.7 seconds or with a peak below −50 dBFS are hidden until you tick
-the box above the filters. The player uses listening copies from `listen enhance` where
+the box above the filters. If several receivers heard the same transmission, the page
+prefers a visible reception for its transcript and audio. It plays only one reception,
+even with the box ticked. The player uses listening copies from `listen enhance` where
 available. Choose **Play original** to hear the input files.
 
 ## Browse a shared harvest
@@ -91,6 +93,9 @@ Keep the original as a seed. Give the shared feed its own output file and stop a
 other writer to that file. Set `conversation_database` to the copy and
 `conversation_audio` to the read-only result root. Put the carried audio under
 `LEGACY/audio` within that root. Use the same mount paths for the feed and server.
+
+For a harvest moved between releases, use the [reader index and private rebuild](operations.md#publish-or-go-back)
+instead of CSV. A single plan cannot name all the winning recordings and readers.
 
 Export the complete accepted list for **one** plan as headerless CSV in this order.
 Use a read-only account with access to these job columns only.

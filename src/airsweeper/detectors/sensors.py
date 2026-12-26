@@ -51,6 +51,7 @@ NARROW_HZ = 5_000  # width of the main lobe of a slow keyed carrier
 ROOM_HZ = 6_000  # kept on each side of a candidate
 LEAD_S = 0.6  # rtl_433 sets its level on blocks of 65,536 samples that hold only noise
 NOISE = 0.01  # of full scale, about 30 dB below the lowest level that rtl_433 insists on
+METER_GAIN = 4.0
 HEIGHT = 0.8  # the least height of a pulse, as a share of what the strongest candidate should have
 CONTENT = 50  # messages kept
 RECEPTION = {
@@ -144,9 +145,32 @@ def confirmed(events: Sequence[Event]) -> list[Event]:
     return [event for event, key in keep if key is None or key in repeated]
 
 
+def _read_events(
+    context: Context, iq: NDArray[np.int16], height: float, centre_hz: int, rate_hz: int
+) -> list[Event]:
+    output = context.run_tool(
+        [
+            *("rtl_433", "-r", "{input}", "-s", str(rate_hz), "-F", "json"),
+            # Not its "autolevel": version 25.02 measures amplitude but sets this level as power, so it ends far
+            # below the noise, and noise then breaks up short pulses. Hence also 10 and not 20 times the logarithm.
+            *("-Y", f"minlevel={10 * np.log10(height):.1f}", "-Y", "minsnr=5"),
+            *("-M", "level", "-M", "time:rel:usec"),
+        ],
+        iq.tobytes(),
+        # rtl_433 takes the frequency, the rate and the format from the name
+        f"_{centre_hz / 1e6:.3f}M_{rate_hz // 1000}k.cs16",
+        120.0,
+    )
+    return [
+        event
+        for line in output.splitlines()
+        if line.startswith(b"{") and isinstance((event := json.loads(line)).get("model"), str)
+    ]
+
+
 class Sensors:
     name = "sensors"
-    version = 4
+    version = 5
     scope: Literal["slice"] = "slice"
     types = tuple(f"sensor-{group}" for group in GROUPS)
     needs = ("rtl_433",)
@@ -188,28 +212,23 @@ class Sensors:
         iq, stretches, height = _cut(subject, centre_hz, rate_hz, inside)
         if not iq.size:
             return
-        output = context.run_tool(
-            [
-                *("rtl_433", "-r", "{input}", "-s", str(rate_hz), "-F", "json"),
-                # Not its "autolevel": version 25.02 measures amplitude but sets this level as power, so it ends far
-                # below the noise, and noise then breaks up short pulses. Hence also 10 and not 20 times the logarithm.
-                *("-Y", f"minlevel={10 * np.log10(height):.1f}", "-Y", "minsnr=5"),
-                *("-M", "level", "-M", "time:rel:usec"),
-            ],
-            iq.tobytes(),
-            # rtl_433 takes the frequency, the rate and the format from the name
-            f"_{centre_hz / 1e6:.3f}M_{rate_hz // 1000}k.cs16",
-            120.0,
-        )
+        rows = _read_events(context, iq, height, centre_hz, rate_hz)
+        if not rows and 902_000_000 <= centre_hz <= 928_000_000:
+            # The ERT-SCM slicer can miss weak pulses at the normal level.
+            # Raise the whole stream without clipping or changing minlevel relative to it.
+            gain = min(METER_GAIN, 32_767 / max(1, int(np.abs(iq).max())))
+            louder = np.rint(iq * np.float32(gain)).astype(np.int16)
+            rows = [
+                event
+                for event in _read_events(context, louder, height * gain, centre_hz, rate_hz)
+                if event["model"] == "ERT-SCM"
+            ]
         heard: dict[tuple[int, str], dict[int, list[Event]]] = defaultdict(
             lambda: defaultdict(list)
         )
-        for line in output.splitlines():
-            if not line.startswith(b"{"):
-                continue
-            event = json.loads(line)
-            model = event.get("model")
-            if isinstance(model, str) and model not in OWN:
+        for event in rows:
+            model = event["model"]
+            if model not in OWN:
                 at = _start(event)
                 stretch = next((s for s in reversed(stretches) if s.at <= at), stretches[0])
                 owner = _owner(event, stretch.on_air.start + at - stretch.at, inside)

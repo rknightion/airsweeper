@@ -42,7 +42,8 @@ test:
 test-search:
     TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 \
         tests/test_listen_search.py tests/test_leases.py \
-        tests/test_harvest_cluster.py tests/test_listen_automatic.py
+        tests/test_harvest_cluster.py tests/test_listen_automatic.py \
+        tests/test_harvest_move_pg.py tests/test_harvest_move_repair.py
 
 # Everything that must pass before a commit
 [group('check')]

@@ -169,6 +169,7 @@ def sync(
     owner: str | None = None,
     part: str = "all",
     digest: str | None = None,
+    layers=None,
 ):
     """For a sealed recording, scope the source and every input table together."""
     if (recording is not None or part != "all") and not owner:
@@ -193,7 +194,13 @@ def sync(
             ).fetchone()
         ):
             return counts
-        if recording is not None:
+        if layers:
+            from .harvest.overlay import project
+
+            if not owner or recording is not None:
+                raise ValueError("reader sources require a dedicated recording owner")
+            project(db, layers)
+        elif recording is not None:
             # Filtering views keep message positions and call transcripts on the ordinary import path.
             for table in ("recordings", "calls", "messages", "observations"):
                 field = "id" if table == "recordings" else "recording"
@@ -294,6 +301,11 @@ def sync(
             if len(recs) != 1:
                 raise ValueError("recording lacks a start time")
             _replace_recording(pg, owner, next(iter(recs.values())), digest)
+            if layers:
+                # A move imports several recordings before its outer transaction commits.
+                # Release this import's scratch space before the next one uses the names.
+                pg.execute("""DROP TABLE IF EXISTS pg_temp.seen, pg_temp.changed, pg_temp.incoming,
+                    pg_temp.removed, pg_temp.affected_party, pg_temp.ready, pg_temp.people, pg_temp.owners""")
             return counts
         pg.execute(
             """INSERT INTO import_source SELECT %s,uid,digest FROM incoming

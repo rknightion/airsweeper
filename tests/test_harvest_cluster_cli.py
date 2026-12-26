@@ -130,7 +130,9 @@ class Queue:
         self.result = result
         self.controls = {"": ("resume", False)} if result else {}
 
-    def execute(self, sql, params):
+    def execute(self, sql, params: tuple = ()):
+        if sql == "SELECT to_regclass('radio.harvest_move')":
+            return SimpleNamespace(fetchone=lambda: (None,))
         if "SELECT state,count(*)" in sql:
             return []
         if "SELECT node,mode" in sql:

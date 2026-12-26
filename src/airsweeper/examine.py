@@ -46,9 +46,11 @@ class Examiner:
         taxonomy: Taxonomy | None = None,
         step: Step = lambda name: None,
         deadline: float = float("inf"),
+        *,
+        plan: packs.BandPlan | None = None,
     ) -> None:
         self.reader = reader
-        self.plan = packs.bandplan(country)
+        self.plan = plan if plan is not None else packs.bandplan(country)
         self.store_for = tuple(store_content_for)
         self.taxonomy = taxonomy or load()
         self.off = set(off)

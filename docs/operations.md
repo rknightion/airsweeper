@@ -354,10 +354,19 @@ or mark earlier intervals complete. Missing required files leave the
 affected selection unavailable.
 
 The default tries an optional cached pair, then a covering version 3 SigMF slice
-under `--slices DIRECTORY` if given, then the source. Use `--read-from cache`,
-`--read-from slice` or `--read-from original` to require one. A slice must
-match the parent, sample clock, time origin and complete passband. Filtering
-a wider slice can move individual detections by a few samples. Unindexed
+under `--slices DIRECTORY` if given, then the source if no matching slice is found.
+Use `--read-from cache`, `--read-from slice` or `--read-from original` to require
+one. The source must have at least the indexed cut's sample rate and any higher
+minimum required by the selected reader. `packet-dme` and `gen2-query` require
+2 MS/s; `dvbt-tps` requires the original recording's rate. For satellite
+readers, the minimum is 64000 samples/s for `packet-sat-telemetry`, 96000 for
+`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium` and
+240000 for `packet-lrpt`. An insufficient cache is skipped in automatic mode.
+If the required source is unavailable or too slow, the interval remains
+unavailable and can be retried with a suitable source.
+
+A slice must match the parent, sample clock, time origin and complete passband.
+Filtering a wider slice can move individual detections by a few samples. Unindexed
 zstd needs the preceding stream, so its byte estimate allows the whole file.
 Keep the local `intervals` index even when copying the IQ elsewhere.
 For new index entries the slice must carry the same parent SHA-256, source
@@ -391,6 +400,132 @@ peak over short steps. It marks a quiet minute as skipped, distinct from a detec
 that ran and found nothing. The audit percentage selects a repeatable sample of
 quiet channel minutes for a full check. The `sampled` column identifies these.
 Silence in a gated run cannot justify discarding a recording.
+
+## Move a shared harvest to another release
+
+Use the new installation for all the commands below. Keep the exact same plan
+file, dedicated PostgreSQL replica and results mount. Only the release changes.
+Keep both releases, the old queue, immutable results, frozen legacy database
+and browser seed until you no longer need a way back. This procedure moves
+one original queue to one successor. It does not chain moves or transfer clip
+stores. Do not use the ordinary loader or the single-plan browser export for a
+moved queue.
+
+### Check the two releases
+
+Run on a machine that can see the original files under their plan paths.
+A missing original counts as unavailable, even if a worker could fetch it.
+Make a private inventory for each release. Use the `airsweeper` package
+directory from the pinned old image or checkout and the installed new package.
+The command reads the old files without importing or executing them.
+Supply the exact release strings from the node settings. Supply verified
+versions for the runtime, numerical libraries, native tools, external data,
+hooks and settings from provisioning. The inventory cannot infer a deployed
+binary from a source checkout. This example shows the shape of a tools file:
+
+```json
+{"runtime":{"python":"example","libraries":"example","settings":"example"},"readers":{"observe":{},"listen-am":{"ffmpeg":"example"},"packet-sensor-rtl433":{"rtl_433":"example"}}}
+```
+
+An empty reader object asserts that it needs no external tools. It cannot
+waive a known dependency. For example, the tyre, Toyota, Eurochron, X3D and
+sensor readers all need an `rtl_433` version. For digital voice give the
+actual DSD binary name and version alongside `ffmpeg`. Omit a reader if you
+cannot establish its dependencies. Unknown evidence means rerun, not
+compatibility. The planner checks module and data hashes as well as the
+stored reader build, work, intervals and arithmetic. Unclassified changes
+can therefore invalidate more than one reader. A frozen legacy recording
+has no individual seal and is never reported as proved compatible.
+
+```sh
+umask 077
+python -m airsweeper.harvest.move inventory OLD_RELEASE OLD_PACKAGE OLD_TOOLS.json > old.json
+python -m airsweeper.harvest.move inventory NEW_RELEASE NEW_PACKAGE NEW_TOOLS.json > new.json
+python -m airsweeper.harvest.move dry-run NEW_NODE.json old.json new.json --rerun observe --ordinal 1
+```
+
+Repeat `--rerun READER` and `--ordinal N` to force selected work. Ordinals
+restrict explicit choices, not the checks on other recordings. To retain
+an uncertain reader, including a known policy or tool change, name it with
+`--keep READER 'reason for retaining this result between the two releases'`.
+It is recorded as `kept, not proved`. A forced rerun wins. Supply
+`--legacy PATH` to the frozen database for a queue with legacy rows.
+
+Check each reason and the dependency list. Overlapping passbands can share
+protection decisions. The preview includes those extra readers and counts
+estimated fetch bytes and processing seconds once per recording needing work.
+Unknown estimates are counted separately. No queue is created by the preview.
+
+### Stage and accept
+
+Stop scheduled loads and feed exports. Drain all old workers and wait for
+them to exit. Resolve held reservations first. Keep old binaries stopped:
+they do not know about the new loader guard. Run `stage` with the same
+arguments as `dry-run`. Add `--expand` only after checking the extra readers.
+The command rechecks the sources. If a finished recording has disappeared,
+all its previous results remain in use. An unfinished recording with no
+original and no result needs its input restored before staging.
+
+Rejecting a loaded result leaves that attempt visible until its replacement
+loads. If stage reports a replica mismatch, finish and load the replacement
+on the old queue, drain again and repeat the preview. Do not clear the
+replica source or the old loaded mark by hand.
+
+```sh
+python -m airsweeper.harvest.cluster OLD_NODE.json drain --all
+python -m airsweeper.harvest.move stage NEW_NODE.json old.json new.json --rerun observe --ordinal 1 --expand
+python -m airsweeper.harvest.cluster NEW_NODE.json resume --all
+python -m airsweeper.harvest.cluster NEW_NODE.json run
+python -m airsweeper.harvest.cluster NEW_NODE.json status
+python -m airsweeper.harvest.move accept NEW_NODE.json
+```
+
+Stage needs permission to create tables and an index in `radio`. It adds
+`harvest_move` for the release evidence and phase, `harvest_selection` for
+frozen source references and decisions, and `harvest_winner` for the reader
+index. It installs a separate paused queue in the existing job and control
+tables. Give supervisors read access to the move and selection tables.
+The operator needs read and write access to the new tables and the usual
+loader rights. No old job or seal is rewritten.
+
+Run a supervisor on each new worker. Check for errors before accepting.
+Pass the same `--legacy PATH` to `accept` and `revert` when needed.
+Acceptance and reversion commit bounded batches of whole recordings.
+Calls, messages, the reader index, loaded marks and conversation membership
+switch together. A new reader with no rows still replaces the old reader.
+A failed batch keeps its old view. Earlier batches can already have committed.
+Fix the cause and repeat `accept`, or revert directly. Do not export until
+the switch completes.
+
+### Publish or go back
+
+Use the [shared browser prerequisites](web-page.md#browse-a-shared-harvest).
+For the index command give the export account read access to `harvest_move`
+(columns `plan`, `previous`, `phase`), `harvest_selection` (`plan`, `ordinal`,
+`prior_legacy`, `prior_digest`, `prior_artifact`, `decision`) and all columns
+of `harvest_winner`. Keep the index private. Use a frozen seed, never the
+current output. Keep `PAGE.db` outside `ROOT`. Put the frozen database at
+`LEGACY/harvest.db` beside its
+`audio` directory under `ROOT`. With no legacy recordings use an empty
+browser seed and an empty legacy directory.
+
+```sh
+python -m airsweeper.harvest.move index NEW_NODE.json > index.json
+python -m airsweeper.listen_shared index.json PAGE.db ROOT LEGACY --seed SEED.db
+```
+
+The feed rebuilds privately and renames the complete snapshot. It keeps the
+previous page on failure. PostgreSQL and the browser switch separately.
+To abandon a staged, failed or accepted move, drain the new workers, wait for
+them to exit and run the following command. It needs no original samples.
+
+```sh
+python -m airsweeper.harvest.move revert NEW_NODE.json
+```
+
+Repeat the index and feed commands with the same new settings to publish the
+old view. Resume the old release and its schedules only after reverting.
+Before staging, a dry run needs no rollback.
 
 ## Free the disk
 

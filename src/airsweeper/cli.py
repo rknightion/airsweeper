@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from textwrap import fill
 
-from airsweeper import __version__, diagnostics
+from airsweeper import __version__, diagnostics, packs
 from airsweeper.config import ConfigError, PassPlan, load
 from airsweeper.listen_devices import DEVICES, FAMILIES
 from airsweeper.listen_readers import NARROW_MODES
@@ -93,6 +93,7 @@ def _parser() -> argparse.ArgumentParser:
         "--config", type=Path, help="settings file (default: config.toml in the data folder)"
     )
     shared.add_argument("--country", help="country pack, such as uk")
+    shared.add_argument("--bandplan", type=Path, metavar="FILE", help="use a local band plan")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name: str, does: str) -> argparse.ArgumentParser:
@@ -257,6 +258,7 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--trials", type=int, default=0, help="for each type and strength")
     command.add_argument("--shard", default="1/1", help="which part of the types, as in 2/4")
     command.add_argument("--out", type=Path)
+    add("check-bandplan", "check the selected band plan and list its frequency ranges")
     add("fetch-register", "get the current UK licence register from Ofcom")
     add("doctor", "check radios, programs and the disk")
     command = commands.add_parser("_job", parents=[shared])
@@ -278,18 +280,19 @@ class App:
             raise ConfigError(f"{args.config} does not exist")
         config = load(self.config_path)
         self.config = replace(config, country=args.country) if args.country else config
-        from airsweeper import packs
-
-        try:
-            packs.bandplan(self.config.country)
-        except ValueError as error:
-            raise ConfigError(str(error)) from error
+        if args.bandplan is not None:
+            self.config = replace(self.config, bandplan=str(args.bandplan.absolute()))
+        self.bandplan = packs.bandplan(
+            self.config.country, self.config.bandplan_file(self.folder.root)
+        )
 
     def shared(self) -> list[str]:
         """The options that a child process needs to see the same settings."""
         out = ["--data", str(self.folder.root), "--country", self.config.country]
         if self.args.config:
             out += ["--config", str(self.args.config)]
+        if path := self.config.bandplan_file(self.folder.root):
+            out += ["--bandplan", str(path)]
         return out
 
     def catalogue(self):
@@ -341,9 +344,17 @@ class App:
             raise ConfigError(str(error)) from error
         if not total.slices:
             raise ConfigError("no radio reaches any part of the planned ranges")
+        swept = []
         for plan in passes:
-            count = len(slices(plan, everyone))
-            print(f"pass {plan.name}: {count} slices of {plan.seconds:g} s, {plan.visits} visit(s)")
+            planned = slices(plan, everyone)
+            print(
+                f"pass {plan.name}: {len(planned)} slices of {plan.seconds:g} s, {plan.visits} visit(s)"
+            )
+            if self.config.bandplan:
+                swept.extend(
+                    (s.centre_hz - s.usable_hz // 2, s.centre_hz + s.usable_hz // 2)
+                    for s in planned
+                )
         free = self.folder.free() if self.folder.root.exists() else _free_near(self.folder.root)
         print(f"recordings:  {total.recordings}")
         print(f"time:        {_hours(total.hours)}")
@@ -363,11 +374,29 @@ class App:
                 "warning:     the whole plan does not fit; recording will pause when the disk is full"
             )
         self._say_country()
+        if self.config.bandplan:
+            covered = [
+                band
+                for band in self.bandplan.bands
+                if any(low < band.high_hz and band.low_hz < high for low, high in swept)
+            ]
+            print(f"bands in sweep: {len(covered)}")
+            self._say_bands(covered)
+
+    def check_bandplan(self) -> int:
+        path = self.config.bandplan_file(self.folder.root)
+        count = len(self.bandplan.bands)
+        print(f"{path or self.bandplan.country}: {count} {'band' if count == 1 else 'bands'}")
+        self._say_bands(self.bandplan.bands)
+        return OK
+
+    @staticmethod
+    def _say_bands(bands: Sequence[packs.Band]) -> None:
+        for band in bands:
+            print(f"  {band.low_hz} to {band.high_hz} Hz: {band.name}")
 
     def _say_country(self) -> None:
-        if self.config.country == "generic":
-            from airsweeper import packs
-
+        if self.config.country == "generic" and not self.config.bandplan:
             others = ", ".join(name for name in packs.available() if name != "generic")
             if others:
                 print(
@@ -514,8 +543,9 @@ class App:
             self.folder.root / "demo",
             self.args.seconds,
             not self.args.no_web,
-            self.args.country,
+            self.config.country if self.config.bandplan else self.args.country,
             self.args.check,
+            bandplan=self.config.bandplan_file(self.folder.root),
         )
 
     def fetch_register(self) -> int:
@@ -557,7 +587,8 @@ class App:
         catalogue = self.catalogue()
         try:
             if self.args.names:
-                print(f"named {rename(catalogue, self.config.country)} observations again")
+                count = rename(catalogue, self.config.country, plan=self.bandplan)
+                print(f"named {count} observations again")
                 return OK
             args = self.args
             rows = select(
@@ -773,7 +804,7 @@ class App:
             args.kind,
             args.name,
             args.recording,
-            self.config.country,
+            self.bandplan,
             args.limit,
             args.off,
             self.config,
