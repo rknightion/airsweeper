@@ -296,7 +296,7 @@ Synthetic tests cover sync for all listed voice modes, output handling and the M
 
 ## Keep results in a private database
 
-For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. The recorder and the web page have no connection to this database.
+For SQLite, choose a private output folder on a local disk and use MP3. The store keeps call rows and restart checkpoints. Add `--save-data` to keep checked positions and messages. The existing `--data` flag chooses the input data folder. The web page can search this database when you configure conversation search below.
 
 ```sh
 airsweeper listen 440 --out calls --database calls/listen.db
@@ -336,6 +336,82 @@ batch = decode_channel(cut, hz, iq, mode="auto", work=stage)
 This call opts in to private results. Give each job its own private directory with mode `0700`. Use a packet mode explicitly to collect its messages. The batch holds calls, checked positions and messages. Calls have audio files unless encrypted or decoding failed. Their names are relative to `stage`. Move the MP3 files into the private output folder before passing `vars(batch)` to `airsweeper.listen_store.save_batch`. The caller owns publication and cleanup. Audio names are stable by default for database retries. Set `database=False` for the descriptive names used by loose reports. Neither choice writes to SQLite by itself.
 
 For a failed stretch, `batch.retry` holds sample offsets from the start of the channel at its input rate. Pass the same samples with `previous=batch` to retry. Keep earlier successes and replace the failed rows with the new results. Use `upgrade=True` with a previous batch to collect checked data for completed calls without publishing more audio. Tests use generated channels, a simulated voice reader and the SQLite writer.
+
+## Search and play conversations
+
+The private store groups calls after a successful listen, import, harvest or backfill. It uses call identifiers where available, then addressing, channel access and timing. A group without a network reference is an estimate. Grouping does not run the decoders again. An earlier call added later can change a conversation's identifier.
+
+To inspect the groups, write JSON lines to a new private file. To rebuild them or examine and change the pause limits, use:
+
+```sh
+airsweeper listen conversations --database calls/listen.db --list --output conversations.jsonl
+airsweeper listen conversations --database calls/listen.db --gaps
+airsweeper listen conversations --database calls/listen.db --gap dmr=5
+```
+
+Pause counts use half-second bins for consecutive calls on the same route, recording and channel. Overlaps and recording boundaries cannot establish silence. Repeat `--gap MODE=SECONDS` to save more limits and regroup. Use `--words PHRASE --output FILE` to find conversations by transcript, or `--play ID --output FILE.mp3` to join the clear clips with FFmpeg. Playback omits duplicate receptions and keeps at most one second of each gap. For a PostgreSQL search copy, use `--dsn-file` to regroup or inspect its separate pause limits.
+
+To enable the browser view, add one store to `[web]` in `config.toml`:
+
+```toml
+[web]
+conversation_database = "calls/listen.db"
+conversation_audio = "calls"
+```
+
+Paths are absolute or relative to the data folder. For the search copy, use `conversation_dsn_file` instead of `conversation_database` and install the `search` extra. The connection file must be private. SQLite defaults the audio root to the database directory; PostgreSQL playback requires `conversation_audio`. Only MP3 files inside that root are playable. FFmpeg joins them on request.
+
+Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page shows up to 100 related messages per conversation. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
+
+## Transcribe calls locally
+
+Transcription reads MP3s from an existing private SQLite store. It excludes calls marked encrypted, but can transcribe calls whose encryption state was not stated. Transcripts can contain sensitive speech and can be wrong. Keep the database private and check the words against the audio.
+
+For a CPU-only English profile, install `airsweeper[speech]` and FFmpeg. Obtain a local Parakeet TDT integer export with `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt` in one directory. The command does not download the model. Save a private `speech.toml`:
+
+```toml
+[speech]
+directory = "/opt/speech/parakeet"
+version = "v3-int8"
+```
+
+```sh
+airsweeper listen transcribe --database calls/listen.db --config speech.toml
+airsweeper listen transcribe --database calls/listen.db --config speech.toml --watch
+```
+
+The first command processes pending calls and exits. The watcher checks every 15 seconds. `--call ID` retries one call and cannot be combined with `--watch`. The CPU profile compares two readings at different speeds and withholds uncertain text and calls over 30 seconds. It records the result, model version and timed segments in `call_transcripts`. After three failed attempts for the same settings, repair the problem and use `--call` to retry. A changed model version permits fresh attempts.
+
+An alternative uses a local OpenAI-compatible transcription server. Set `endpoint`, `model`, `version`, `verifier` and `verifier_version` under `[speech]`. The two model names must differ. The endpoint must be numeric loopback HTTP with a port and path. Both readings must agree before text is accepted. Watching this profile also requires `[gpu]` with a shared `lock` path and `nvidia-smi`; the worker defers when the card has less than 6144 MiB free.
+
+For automatic search readings, use `python`, `directory`, `version` and optional `batch_size` under `[speech]`, plus `[speech.airband]` with `endpoint`, `model` and `version`, and `[gpu]` with `lock`. The default batch size is 24, with a maximum of 32. The separate Python 3.12 GPU environment and pinned dependencies are listed in [the batch worker](https://github.com/rknightion/airsweeper/blob/main/src/airsweeper/cohere_batch.py). Cohere reads every eligible call and the local airband server also reads `airband-am` and `military-am` by default. These readings are not verified. Each model and version has its own row in `automatic_transcripts`; change the version when weights change. Search shows their model names and warns that the text may contain mistakes. Search sync copies these automatic readings; embeddings use messages, not transcripts.
+
+For a verified GPU profile, use `python`, `directory`, `version`, `parakeet` and `verifier_version` under `[speech]`, plus the GPU `lock`. Install the `speech` extra for the CPU verifier. This profile compares two Cohere readings with Parakeet and withholds text unless `minimum` is set above zero and at most one. Measure that threshold on labelled local calls before relying on it. The default batch size is 16, with a maximum of 32, and calls over 30 seconds remain unclear.
+
+After grouping, the worker can label speakers from radio sources. To compare anonymous voices, install a local Sherpa ONNX speaker model and set `model`, `version` and `threshold` in `[speakers]`. The default threshold is `0.55`; allowed values are `0.35` to `1`. A short or ambiguous voice can remain unlabelled. Acoustic vectors are discarded after each conversation. Synthetic tests cover the transcription queue and grouping; model accuracy on your recordings is not guaranteed.
+
+The transcription settings file is separate from the sweep configuration. Choose one profile; settings without a default are required by that profile.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `speech.directory` | required | Local model directory for Parakeet or Cohere. |
+| `speech.version` | required | Operator-supplied model version. |
+| `speech.python` | required for Cohere | Python executable for the GPU worker. |
+| `speech.parakeet` | required for verified Cohere | Local Parakeet verifier directory. |
+| `speech.verifier_version` | required for verified Cohere or HTTP | Verifier model version. |
+| `speech.minimum` | unset | Verified Cohere confidence threshold; unset withholds text. |
+| `speech.batch_size` | `16` verified, `24` automatic | Cohere batch size, from 1 to 32. |
+| `speech.endpoint` | required for HTTP | Local transcription endpoint. |
+| `speech.model` | required for HTTP | First model name. |
+| `speech.verifier` | required for HTTP | Independent verifier model name. |
+| `speech.airband.endpoint` | required for automatic | Local airband transcription endpoint. |
+| `speech.airband.model` | required for automatic | Airband model name. |
+| `speech.airband.version` | required for automatic | Airband model version. |
+| `speech.airband.protocols` | `["airband-am", "military-am"]` | Protocols sent to the airband model. |
+| `gpu.lock` | unset | Shared lock path; required for Cohere and the HTTP watcher. |
+| `speakers.model` | `""` | Optional local speaker model path. |
+| `speakers.version` | `"1"` | Speaker model version. |
+| `speakers.threshold` | `0.55` | Minimum anonymous speaker match score. |
 
 ## Search a private copy
 

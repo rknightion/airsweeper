@@ -6,7 +6,7 @@ reader: operator
 
 # Settings
 
-Settings are read from `config.toml` in the data folder. Everything has a default. A name that airsweeper does not know is an error, so a spelling mistake does not go unnoticed.
+Settings are read from `config.toml` in the data folder. Optional tables can be omitted. A name that airsweeper does not know is an error, so a spelling mistake does not go unnoticed.
 
 ```toml
 country = "generic"        # or a country pack, such as "uk"
@@ -16,6 +16,7 @@ reserve_gb = 20            # always left free on the disk
 limit_gb = 0               # most that recordings may take; 0 is no limit
 lossless = false           # true keeps 16-bit samples where 8 bits would do
 delete_oldest = false      # true deletes the oldest analysed samples when room runs out
+collection = ""            # optional private collection folder
 
 [analysis]
 memory_mb = 2048           # most that the analysis of one recording may use
@@ -53,6 +54,41 @@ seconds = 30               # on each slice
 visits = 1                 # how often to go round
 gain = "auto"              # leave out to use the setting of the radio
 ```
+
+The following settings use the table names shown above. There is no default location or radio table. Without a `pass` table the two default passes run. `latitude` and `longitude`, `label` and `driver`, and `name` are required when their respective tables are present.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `country` | `generic` | Country pack. |
+| `storage.reserve_gb` | `20` | Disk space kept free. |
+| `storage.limit_gb` | `0` | Recording limit in GB; zero means no limit. |
+| `storage.lossless` | `false` | Keep 16-bit samples. |
+| `storage.delete_oldest` | `false` | Delete oldest analysed samples to make room. |
+| `storage.collection` | `""` | Private collection folder, relative to the configuration file. See [the collection guide](operations.md#keep-a-personal-signal-collection). |
+| `analysis.memory_mb` | `2048` | Memory limit for one recording's analysis. |
+| `analysis.time_factor` | `10.0` | Time limit as a multiple of recording length. |
+| `web.listen` | `127.0.0.1` | Page listen address. |
+| `web.port` | `8080` | Page port. |
+| `web.hosts` | `[]` | Additional host names accepted by the page. |
+| `web.share_samples` | `false` | Allow browsers to download samples. |
+| `web.conversation_database` | `""` | SQLite store for conversation search. |
+| `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
+| `web.conversation_audio` | `""` | Directory containing conversation MP3s. See [conversation search](listen.md#search-and-play-conversations). |
+| `content.store_for` | `[]` | Types whose messages may be stored. |
+| `location.latitude` | required | Latitude used to sort the licence register. |
+| `location.longitude` | required | Longitude used to sort the licence register. |
+| `radio.label` | required | Radio label. |
+| `radio.driver` | required | Radio driver. |
+| `radio.serial` | `""` | Radio serial. |
+| `radio.rate_hz` | `0` | Sample rate; zero selects the radio's best rate. |
+| `radio.gain` | `"auto"` | Automatic or numeric gain. |
+| `radio.low_hz` | `0` | Lower frequency limit; zero uses the radio limit. |
+| `radio.high_hz` | `0` | Upper frequency limit; zero uses the radio limit. |
+| `pass.name` | required | Pass name. |
+| `pass.ranges_mhz` | `[]` | Frequency ranges. |
+| `pass.seconds` | `10.0` | Seconds per slice. |
+| `pass.visits` | `1` | Number of visits. |
+| `pass.gain` | `""` | Empty uses the radio gain; otherwise automatic or numeric gain. |
 
 When the disk reaches its limit, recording pauses. Nothing is deleted unless `delete_oldest` is on.
 

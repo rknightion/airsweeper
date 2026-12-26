@@ -16,6 +16,7 @@ Recording and analysis are separate. A recorder steps the radio across the spect
 - [Which radios work](radios.md), and [every setting](configuration.md).
 - [The web page](web-page.md), in pictures.
 - [Running it day to day](operations.md): disk space, analysing again, taking samples out.
+- [Export and search calls](listen.md) from recordings you are authorised to use.
 - [Watch a command](telemetry.md) with optional traces, metrics and logs.
 - [What it can recognise](detectors.md), and [how well](benchmark.md).
 - [Law and privacy](law-and-privacy.md). Read this before you listen to anything.
