@@ -719,7 +719,7 @@ def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> 
 
 
 def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
-    parser = argparse.ArgumentParser(prog="listen " + argv[0])
+    parser = argparse.ArgumentParser(prog="airsweeper listen " + argv[0])
     parser.add_argument("--database", type=Path, default=default)
     if argv[0] == "import":
         parser.add_argument("folders", type=Path, nargs="+")
