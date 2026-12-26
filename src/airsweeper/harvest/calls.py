@@ -103,7 +103,9 @@ class Calls:
                 for k in ("frequency_hz", "mode", "slot", "source", "destination", "code", "colour")
             )
             onset = self._tick(item["sample_offset"])
-            if item.get("encrypted") and not item["seconds"]:
+            # The start of an untimed event's window owns its metadata.
+            # It is not a call onset and cannot confirm an open call.
+            if item.get("encrypted") and (item.get("time_basis") == "range" or not item["seconds"]):
                 if self.owned is not False and first <= item["sample_offset"] < stop:
                     self.present = True
                     result.append(("calls", {**item, "file": ""}))

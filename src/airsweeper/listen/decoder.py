@@ -349,7 +349,7 @@ class Dsd:
                     *pair,
                     label or codes.get(pair, ""),
                     True,
-                    basis="range" if tx.mode == "dmr" else "onset",
+                    basis="range",
                 )
             )
         if tx.mode == "ysf" and not encrypted and not tx.encrypted:
