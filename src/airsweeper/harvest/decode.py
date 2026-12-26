@@ -180,6 +180,10 @@ def build(name: str) -> str:
             )
             if module.is_file():
                 files.append(module)
+        if name in {"packet-repeated-ppm", "packet-fsk-30000"}:
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "burst_formats.py")
+        elif name == "packet-fsk-2504":
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "srd.py")
     elif name.startswith("listen-"):
         files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
         if name[7:] in amateur.AMATEUR:
@@ -190,12 +194,16 @@ def build(name: str) -> str:
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
+        if name in {"listen-cw", "listen-cw-fm", "listen-rtty", "listen-psk31"}:
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "amateur.py")
         if name[7:] in amateur.CALLS:
             files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
+    if name in {"psk31", "listen-psk31"}:
+        files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.read_bytes())
