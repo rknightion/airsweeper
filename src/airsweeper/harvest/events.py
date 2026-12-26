@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from airsweeper.channel import Channel
+from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
 from airsweeper.model import Certainty, Evidence
 from airsweeper.sigmf import Meta
 
@@ -260,10 +261,107 @@ class DmrJoin:
         return checkpoint.capture(channel, key, run, extra=extra)
 
 
+LONG_PACKET_LOOKAHEAD = {
+    "packet-" + mode: PACKET_LOOKAHEAD[DEVICES[mode][0]] for mode in ("lora", "sigfox")
+}
+
+
+class LongPacketJoin:
+    """Assign a long packet to its onset, not the cut that finishes reading it."""
+
+    def __init__(self):
+        self.rate = self.first = self.stop = self.owned = 0
+        self.owned_since = 0.0
+        self.tail = self.prefix = np.empty(0, np.complex64)
+        self.recent: list[tuple[int, int, tuple[str, int, str]]] = []
+
+    def feed(self, channel: Channel) -> None:
+        rate = channel.rate_hz
+        start = channel.times[0].start
+        first = round(start * rate)
+        size = channel.iq.size
+        overlap = self.stop - first
+        self.owned = 0
+        self.prefix = self.tail[:0]
+        if rate == self.rate and self.first < first and 0 <= overlap < size:
+            self.owned = overlap
+            self.prefix = self.tail[: max(0, self.tail.size - overlap)]
+        else:
+            self.recent.clear()
+        self.rate, self.first, self.stop = rate, first, first + size
+        self.owned_since = start + self.owned / rate
+        # Normally the bank supplies enough lead. At a minute boundary it
+        # drops its history, so keep a short lead from the adjoining cut.
+        self.tail = channel.iq[max(0, size - rate // PACKET_LEAD_DIVISOR) :].copy()
+
+    def packets(self, meta: Meta, channel: Channel, decoder: str, retain: bool, extra):
+        from airsweeper import listen_fields
+
+        sigfox = decoder == "packet-sigfox"
+        rate = channel.rate_hz
+        size = channel.iq.size
+        end = size + rate * LONG_PACKET_LOOKAHEAD[decoder]
+        right = channel.iq[:0] if extra is None else extra.iq[size:end]
+
+        def run():
+            iq = channel.iq
+            if not retain and not self.prefix.size and extra is not None:
+                iq = extra.iq[:end]
+            elif self.prefix.size or right.size:
+                iq = np.concatenate((self.prefix, iq, right))
+            raw = []
+            for delay, check, fields in listen_fields.packets(iq, rate, decoder[7:]):
+                at = round(delay * rate) - self.prefix.size
+                if self.owned <= at < size:
+                    raw.append((at / rate, check, fields))
+            return packet_events(meta, channel, decoder, retain or sigfox, raw), None
+
+        guard = (
+            hashlib.sha256(memoryview(self.prefix).cast("B")).hexdigest()
+            if self.prefix.size
+            else None
+        )
+        key = ("packet", decoder, retain, self.owned, guard)
+        if sigfox and not retain:
+            # Rebuild seam state without writing private frame fields to the journal.
+            out, counts = run()
+        else:
+            out, counts = checkpoint.capture(channel, key, run, extra=extra)
+        if sigfox:
+            stop = round(channel.times[-1].stop * meta.rate_hz)
+            out = self.sigfox_seam(out, stop, meta.rate_hz, retain)
+        return out, counts
+
+    def sigfox_seam(self, out: list[Event], stop: int, rate: int, retain: bool) -> list[Event]:
+        from airsweeper.listen_sigfox import SAME_CARRIER_HZ, SAME_PACKET_SECONDS
+
+        # Two valid DBPSK phases can date one frame on opposite sides of the
+        # seam. Keep the first estimate, without merging simultaneous carriers.
+        margin = round(rate * SAME_PACKET_SECONDS)
+        recent = []
+        owned = []
+        for kind, item in out:
+            fields = item["decoded"]
+            key = fields["header_hex"], fields["copy"], fields["frame_class"]
+            at, hz = item["sample_offset"], fields["offset_hz"]
+            if any(
+                abs(at - t) < margin and abs(hz - f) < SAME_CARRIER_HZ and key == k
+                for t, f, k in self.recent
+            ):
+                continue
+            if at >= stop - margin:
+                recent.append((at, hz, key))
+            if not retain:
+                item["decoded"] = {}
+            owned.append((kind, item))
+        self.recent = recent
+        return owned
+
+
 def packets(
     meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
 ) -> tuple[list[Event], tuple[int, int] | None]:
-    if isinstance(history, DmrJoin):
+    if isinstance(history, (DmrJoin, LongPacketJoin)):
         return history.packets(meta, channel, decoder, retain, extra)
 
     def run():
