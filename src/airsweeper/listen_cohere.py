@@ -81,17 +81,13 @@ class Cohere:
         return "transcribed", text, "en", json.dumps([segment]), trust
 
     def read(self, rows, lock):
-        from airsweeper.listen_transcribe import _heard, _pcm
+        from airsweeper.listen_transcribe import _heard, _pcm, _read_mp3
 
         pending = []
         for row in rows:
-            try:
-                mp3 = Path(row["mp3"]).read_bytes()
-            except FileNotFoundError:
-                yield row, "missing_audio"
-                continue
-            except OSError, ValueError:
-                yield row, "unreadable_audio"
+            mp3 = _read_mp3(row["mp3"])
+            if isinstance(mp3, str):
+                yield row, mp3
                 continue
             try:
                 audio = _pcm(mp3)
