@@ -46,7 +46,7 @@ def _score(chance: float) -> float:
 
 class Timing:
     name = "timing"
-    version = 1
+    version = 2
     scope = "slice"
     types = ("hopping", "repeating")
     needs: tuple[str, ...] = ()
@@ -57,7 +57,7 @@ class Timing:
         "channels": Fact("", 2, 10_000),
         "spacing": Fact("Hz", 1000, 5e6),
         "order": Fact(numbers=True),
-        "interval": Fact("s", folding.SHORTEST_S, 1000),
+        "interval": Fact("s", folding.REPEATING_S, 1000),
         "heard": Fact("", folding.LEAST, 1e6),
         "expected": Fact("", folding.LEAST, 1e6),
     }
@@ -83,6 +83,8 @@ class Timing:
             if (whole := evidence.candidate) and whole.teeth:
                 trains = [t for t in trains if not self._visits(survey, t, whole, evidence.facts)]
         for train in trains:
+            if train.interval_s < folding.REPEATING_S:
+                continue
             if target := self._target(survey, train, subject.candidates):
                 facts: dict[str, FactValue] = {
                     "interval": round(train.interval_s, 4),
@@ -101,14 +103,10 @@ class Timing:
             return None
         cycle, group = found
         length = float(np.median([t.burst_s for t in group]))
-        channels, length = self._channels(survey, cycle, length)
-        if len(channels) < self.CHANNELS:
-            return None
-        facts: dict[str, FactValue] = {"cycle": round(cycle, 5)}
-        plan, channels = self._plan(survey, channels, cycle, length)
-        facts |= plan
+        cycle, length, facts, channels = self._schedule(survey, cycle, length)
         if "slots" not in facts:
             return None  # several devices of one model share an interval too, but not the slots
+        facts["cycle"] = round(cycle, 5)
         centres = [round(self._hz(survey, c.column)) for c in channels]
         facts["channels"] = len(centres)
         quiet = [c for c in candidates if c.width_hz < NARROW_HZ and c.duty < QUIET]
@@ -127,13 +125,28 @@ class Timing:
         targets = (whole, *members)
         return whole, [Evidence("hopping", Certainty.MEASURED, score, facts, c) for c in targets]
 
-    def _channels(
+    def _schedule(
         self, survey: Survey, cycle: float, length: float
+    ) -> tuple[float, float, dict[str, FactValue], list[folding.Channel]]:
+        """Measure the plan, folding again if the proposed cycle repeats its slots."""
+        while (folded := folding.fold(survey, cycle, *_columns(survey))) is not None:
+            channels, length = self._channels(folded, length)
+            if len(channels) < self.CHANNELS:
+                break
+            facts, channels = self._plan(survey, channels, cycle, length)
+            if "slots" not in facts or len(channels) < self.CHANNELS:
+                break
+            slots = int(facts["slots"])
+            shortest = folding.repeated_slots(folded, channels, length, slots, self.CHANNELS)
+            if shortest == slots:
+                return cycle, length, facts, channels
+            cycle *= shortest / slots
+        return cycle, length, {}, []
+
+    def _channels(
+        self, folded: folding.Folded, length: float
     ) -> tuple[list[folding.Channel], float]:
-        """The channels that are visited once in every cycle, and how long a visit lasts."""
-        folded = folding.fold(survey, cycle, *_columns(survey))
-        if folded is None:
-            return [], length
+        """The channels that are visited in every cycle, and how long a visit lasts."""
 
         def clearest(folded: folding.Folded, length: float) -> list[folding.Channel]:
             # weak or two-tone bursts are found in pieces, so the width is what shows them best together
@@ -245,12 +258,9 @@ class Timing:
         chance = 0.0
         if found:
             cycle, chance = found
+            cycle, length, facts, channels = self._schedule(survey, cycle, length)
             facts["cycle"] = round(cycle, 5)
-            channels, length = self._channels(survey, cycle, length)
             wide = max([wide, *(c.width * cell_hz for c in channels)])
-            if len(channels) >= self.CHANNELS:
-                plan, channels = self._plan(survey, channels, cycle, length)
-                facts |= plan
         if "slots" in facts:
             centres = [round(self._hz(survey, c.column)) for c in channels]
             members = self._members(survey, candidates, channels, facts, length)
@@ -284,8 +294,12 @@ class Timing:
     ) -> list[Candidate]:
         """The candidates that are on air only in the slots of the channel they are on."""
         cycle, hop = float(facts["cycle"]), float(facts["hop"])
-        aside = max(self.APART_HZ, 0.3 * float(facts.get("spacing", 0.0)))
         hz = np.array([self._hz(survey, c.column) for c in channels])
+        aside = 0.3 * float(facts.get("spacing", 0.0))
+        if not aside and hz.size > 1:
+            # Small plans may not prove a frequency grid, but their nearest channel gap still bounds a piece.
+            aside = min(float(np.diff(np.sort(hz)).min()) / 3, 2 * self.APART_HZ)
+        aside = max(self.APART_HZ, aside)
         wide = np.array([0.7 * c.width * GROUP * survey.bin_hz for c in channels])
         slots = np.array([c.phase_s + length / 2 for c in channels])
         out = []
@@ -311,7 +325,9 @@ class Timing:
         facts: dict[str, FactValue] = {}
         phases = np.array([c.phase_s for c in channels])
         hz = np.array([self._hz(survey, c.column) for c in channels])
-        most = int(cycle / max(0.6 * length, 0.002))
+        # A short cycle has fewer phases to prove a grid. Do not try slot sizes much shorter than a visit.
+        share = 0.8 if cycle < folding.REPEATING_S else 0.6
+        most = int(cycle / max(share * length, 0.002))
         numbers = np.arange(max(2, int(0.9 * len(channels))), most + 1)  # one or two may be false
         slot = folding.grid(phases.tolist(), cycle / numbers) if numbers.size else None
         steps = np.geomspace(10_000, 2_000_000, 6000)
