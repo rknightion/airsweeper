@@ -363,7 +363,7 @@ conversation_audio = "calls"
 
 Paths are absolute or relative to the data folder. For the search copy, use `conversation_dsn_file` instead of `conversation_database` and install the `search` extra. The connection file must be private. SQLite defaults the audio root to the database directory; PostgreSQL playback requires `conversation_audio`. Only MP3 files inside that root are playable. FFmpeg joins them on request.
 
-Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page shows up to 100 related messages per conversation. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
+Open **Conversations** on the web page. Search by words, UTC time, frequency, type, talk group or radio ID. A matching transcript or checked message returns the whole conversation. The page lists up to 100 related messages per conversation. When a word search matches a message beyond that list but none in it, the page shows a matching excerpt separately. The web server has no login: anyone who can reach it can read this private data and play its audio. Keep it on a private interface. If the store is unavailable, check the paths and regroup it. If audio is unavailable, check the audio root and original files.
 
 ## Transcribe calls locally
 

@@ -17,6 +17,7 @@ from starlette.routing import Route
 from airsweeper import listen_conversations, listen_enhance, listen_search, listen_store
 
 PAGE = 12
+MESSAGE_LIMIT = 100
 
 # Both backends expose the same columns. Keep the optional transcript reader
 # independent of the call schema so a store without speech recognition works.
@@ -126,7 +127,7 @@ def _stamp(value):
     return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _filters(query, pg, related):
+def _filters(query):
     tests = []
     params = []
     for name, condition in (
@@ -147,15 +148,14 @@ def _filters(query, pg, related):
                     raise ValueError
             tests.append(condition)
             params.extend([value] * condition.count("?"))
-    if words := query.get("words", "").strip():
-        contains = "strpos" if pg else "instr"
-        tests.append(f"""({contains}(lower(p.transcript),lower(?))>0 OR EXISTS
-            (SELECT 1 FROM notes n WHERE {related} AND {contains}(lower(n.text),lower(?))>0))""")
-        params.extend((words, words))
-    offset = int(query.get("offset", 0))
-    if not 0 <= offset <= 10000000:
-        raise ValueError
-    return " AND ".join(tests) or "TRUE", [*params, PAGE + 1, offset]
+    return " AND ".join(tests) or "TRUE", params
+
+
+def _excerpt(text, position, length):
+    # Leave context on both sides, keeping the original text and case.
+    start = max(0, position - 1 - 40)
+    stop = position - 1 + length + 40
+    return ("…" if start else "") + text[start:stop] + ("…" if stop < len(text) else "")
 
 
 def _feed(db, pg):
@@ -212,7 +212,19 @@ def _search(db, pg, query, root, *, shared=False, copies=None):
     sent = "n.sent" if pg else "julianday(n.sent)"
     related = f"""n.rec=p.rec AND n.hz=p.hz AND n.sent>=p.at_utc AND {sent}<={end}
         AND (n.slot IS NULL OR p.slot IS NULL OR cast(n.slot AS text)=cast(p.slot AS text))"""
-    tests, params = _filters(query, pg, related)
+    filters, params = _filters(query)
+    offset = int(query.get("offset", 0))
+    if not 0 <= offset <= 10000000:
+        raise ValueError
+    words = query.get("words", "").strip()
+    contains = "strpos" if pg else "instr"
+    position = f"{contains}(lower(n.text),lower(?))"
+    tests = filters
+    search_params = params
+    if words:
+        tests += f""" AND ({contains}(lower(p.transcript),lower(?))>0 OR EXISTS
+            (SELECT 1 FROM notes n WHERE {related} AND {position}>0))"""
+        search_params = [*params, words, words]
     source = f"""WITH parts AS ({_parts(db, pg, feed=feed, hide=hide)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
     sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
         WHERE g.id IN (SELECT p.conversation FROM parts p WHERE {tests})
@@ -221,7 +233,7 @@ def _search(db, pg, query, root, *, shared=False, copies=None):
         sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
             WHERE EXISTS (SELECT 1 FROM parts p WHERE p.conversation=g.id AND {tests})
             ORDER BY g.start_utc DESC,g.id LIMIT ? OFFSET ?"""
-    hits = db.execute(sql.replace("?", mark), params).fetchall()
+    hits = db.execute(sql.replace("?", mark), [*search_params, PAGE + 1, offset]).fetchall()
     items = []
     for key, start, stop, reason, uncertain in hits[:PAGE]:
         parts = []
@@ -270,26 +282,41 @@ def _search(db, pg, query, root, *, shared=False, copies=None):
                     "playable": bool(root and audio and copy is None),
                 }
             )
-        messages = [
-            {"utc": _stamp(t), "mode": mode, "text": text}
-            for _, t, mode, text in db.execute(
-                f"""{source} SELECT DISTINCT n.mid,n.sent,n.mode,n.text FROM notes n
-            JOIN parts p ON {related} WHERE p.conversation={mark} ORDER BY n.sent,n.mid LIMIT 101""",
-                (key,),
-            )
-        ]
-        items.append(
-            {
-                "id": key,
-                "start": _stamp(start),
-                "end": _stamp(stop),
-                "reason": reason,
-                "uncertain": bool(uncertain),
-                "parts": parts,
-                "messages": messages[:100],
-                "more_messages": len(messages) > 100,
-            }
-        )
+        messages = db.execute(
+            f"""{source} SELECT DISTINCT n.mid,n.sent,n.mode,n.text FROM notes n
+            JOIN parts p ON {related} WHERE p.conversation={mark}
+            ORDER BY n.sent,n.mid LIMIT {MESSAGE_LIMIT + 1}""",
+            (key,),
+        ).fetchall()
+        shown = messages[:MESSAGE_LIMIT]
+        item = {
+            "id": key,
+            "start": _stamp(start),
+            "end": _stamp(stop),
+            "reason": reason,
+            "uncertain": bool(uncertain),
+            "parts": parts,
+            "messages": [
+                {"utc": _stamp(t), "mode": mode, "text": text} for _, t, mode, text in shown
+            ],
+            "more_messages": len(messages) > MESSAGE_LIMIT,
+        }
+        if words and item["more_messages"]:
+            # Use the same call filters as the search. In display order, a first
+            # match outside the window means no qualifying match is on screen.
+            sql = f"""{source} SELECT DISTINCT n.mid,n.sent,n.mode,n.text,{position} FROM notes n
+                JOIN parts p ON {related} WHERE p.conversation=? AND {filters} AND {position}>0
+                ORDER BY n.sent,n.mid LIMIT 1"""
+            match = db.execute(sql.replace("?", mark), (words, key, *params, words)).fetchone()
+            if match is not None:
+                mid, sent_at, mode, text, found = match
+                if all(row[0] != mid for row in shown):
+                    item["message_match"] = {
+                        "utc": _stamp(sent_at),
+                        "mode": mode,
+                        "text": _excerpt(text, found, len(words)),
+                    }
+        items.append(item)
     result = {"items": items, "more": len(hits) > PAGE}
     if shared:
         result["shared"] = True
