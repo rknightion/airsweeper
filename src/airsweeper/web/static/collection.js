@@ -1,11 +1,21 @@
 const root = document.documentElement;
+const theme = document.querySelector("#theme");
+const prefersDark = matchMedia("(prefers-color-scheme: dark)");
 try { root.style.colorScheme = localStorage.collectionTheme || "light dark"; } catch {}
-document.querySelector("#theme").onclick = () => {
-  const dark = root.style.colorScheme === "dark" ||
-    (root.style.colorScheme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
-  root.style.colorScheme = dark ? "light" : "dark";
+function darkTheme() {
+  return root.style.colorScheme === "dark" ||
+    (root.style.colorScheme !== "light" && prefersDark.matches);
+}
+function showTheme() {
+  theme.textContent = darkTheme() ? "Theme: dark" : "Theme: light";
+}
+theme.onclick = () => {
+  root.style.colorScheme = darkTheme() ? "light" : "dark";
   try { localStorage.collectionTheme = root.style.colorScheme; } catch {}
+  showTheme();
 };
+showTheme();
+prefersDark.addEventListener("change", showTheme);
 const filters = document.querySelector("section");
 if (filters) {
   const [query, level, band, audio] = filters.querySelectorAll("input,select");

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import weakref
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.lib.npyio import NpzFile
 
 from airsweeper import quiet
 from airsweeper.analyse import Analyser
@@ -15,7 +17,7 @@ from airsweeper.catalogue import Catalogue
 from airsweeper.cli import main
 from airsweeper.config import Config, Storage
 from airsweeper.receiver import Seen, Suspect, Tuned, harmonics, mark, offsets
-from airsweeper.storage import Folder
+from airsweeper.storage import Folder, survey_path
 from airsweeper.survey import Survey, make_survey
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
@@ -83,6 +85,41 @@ def test_a_steady_signal_at_the_limit_is_found(tmp_path: Path, kind: str) -> Non
     assert found == [True, False]
 
 
+def test_quiet_slices_skip_waterfall_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = Folder(tmp_path)
+    folder.make()
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        for n in range(2):
+            meta, reader = record(folder.recordings, [], 0.5, n, name=f"visit{n}")
+            with reader:
+                make_survey(reader, burst_map=False).save(survey_path(folder.root, meta.name))
+            catalogue.store(catalogue.add_recording(meta, 0), analysed())
+
+        load = Survey.load
+
+        def full(path: Path, **_: bool) -> Survey:
+            survey = load(path)
+            assert survey.waterfall_db.size > 0
+            return survey
+
+        with monkeypatch.context() as control:
+            control.setattr(Survey, "load", full)
+            (expected,) = quiet.slices(folder, catalogue)
+        assert expected.recordings == 2
+
+        read = NpzFile.__getitem__
+
+        def watched(archive: NpzFile, member: str) -> np.ndarray:
+            assert member.removesuffix(".npy") != "waterfall", (
+                "quiet slices read the waterfall archive entry"
+            )
+            return read(archive, member)
+
+        monkeypatch.setattr(NpzFile, "__getitem__", watched)
+        (actual,) = quiet.slices(folder, catalogue)
+        assert actual == expected
+
+
 def test_only_one_recording_at_a_time_is_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -95,9 +132,10 @@ def test_only_one_recording_at_a_time_is_held(
     most = 0
     load = Survey.load
 
-    def watched(path: Path) -> Survey:
+    def watched(path: Path, *, include_waterfall: bool = True) -> Survey:
         nonlocal most
-        made = load(path)
+        made = load(path, include_waterfall=include_waterfall)
+        assert made.waterfall_db.shape == (0, 0)
         waterfalls.append(weakref.ref(made.waterfall_db))
         most = max(most, sum(w() is not None for w in waterfalls))
         return made

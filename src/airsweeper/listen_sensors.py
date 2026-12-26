@@ -105,10 +105,17 @@ def _external(iq, rate, model, *, native=False):
             return
     original_rate = rate
     short = model is None and rate < 1_000_000 and len(iq) * 10 < rate
-    if not native and model is None and rate < 1000000:
+    if not native and model is None and rate < 1_000_000:
         # The external SCM decoder needs finer timing for the Manchester edges.
-        iq = signal.resample_poly(iq, 1000000, rate)
-        rate = 1000000
+        iq = np.asarray(iq)
+        if iq.dtype == np.complex64:
+            # The same filter on two real columns avoids complex arithmetic.
+            columns = np.ascontiguousarray(iq).view(np.float32).reshape(-1, 2)
+            iq = signal.resample_poly(columns, 1_000_000, rate, axis=0).view(np.complex64).ravel()
+        else:
+            # Preserve the input precision of other callers until PCM conversion.
+            iq = signal.resample_poly(iq, 1_000_000, rate)
+        rate = 1_000_000
         peak = float(np.max(abs(iq)))
     samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
     pad = 0 if native else int((0.05 if model in ("Toyota", "DeltaDore-X3D") else 0.6) * rate)

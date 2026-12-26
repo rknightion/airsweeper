@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS harvest_load ON radio.harvest_job(plan,ordinal)
 
 
 class PlanError(ValueError):
-    """A safe ordinal-only validation failure."""
+    """An operator-facing refusal. Never include private values or raw exception text."""
 
 
 def adopt(pg, plan, completed):
@@ -61,8 +61,8 @@ def adopt(pg, plan, completed):
 
 def node_name(name):
     """Accept short operator labels only, reserving the empty string for plan control."""
-    if not re.fullmatch("[a-z][a-z0-9_-]{0,23}", name):
-        raise ValueError("invalid node label")
+    if not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,23}", name):
+        raise PlanError("invalid node label")
     return name
 
 
@@ -70,14 +70,14 @@ def read_plan(path: Path, release: str):
     """Bind ordinal, policy and decoder release to a single queue identity."""
     raw = path.read_bytes()
     if not release:
-        raise ValueError("missing release")
+        raise PlanError("missing release")
     plan = hashlib.sha256(release.encode() + b"\0" + raw).hexdigest()
     entries = [json.loads(line) for line in raw.splitlines()]
     seen = set()
     for row in entries:
         path = Path(row["metadata"])
         if not path.is_absolute() or path in seen or not row["channels"]:
-            raise ValueError("expected unique absolute recordings with channels")
+            raise PlanError("expected unique absolute recordings with channels")
         seen.add(path)
         if row.get("only_node") is not None:
             node_name(row["only_node"])
@@ -86,16 +86,16 @@ def read_plan(path: Path, release: str):
             or row["memory_mib"] < 1
             or not 1 <= row.get("sensor_workers", 1) <= 8
         ):
-            raise ValueError("invalid admission settings")
+            raise PlanError("invalid admission settings")
     if not entries:
-        raise ValueError("empty plan")
+        raise PlanError("empty plan")
     return plan, entries
 
 
 def seed(pg, plan, entries, completed, *, nodes=None, kept=()):
     """Install a whole plan paused. Never reset an earlier attempt or a loaded mark."""
     if any(type(i) is not int or not 1 <= i <= len(entries) or i in completed for i in kept):
-        raise ValueError("invalid kept list")
+        raise PlanError("invalid kept list")
     with pg.transaction():
         pg.execute(SCHEMA, prepare=False)
         pg.execute("INSERT INTO radio.harvest_control VALUES(%s,'','pause')", (plan,))
@@ -139,7 +139,7 @@ def control(pg, plan, node, mode):
         if not pg.execute(
             "SELECT 1 FROM radio.harvest_control WHERE plan=%s AND node='' FOR UPDATE", (plan,)
         ).fetchone():
-            raise ValueError("plan has not been seeded")
+            raise PlanError("plan has not been seeded")
         pg.execute(
             """INSERT INTO radio.harvest_control VALUES(%s,%s,%s)
         ON CONFLICT(plan,node) DO UPDATE SET mode=excluded.mode""",
@@ -156,7 +156,7 @@ def mode_of(pg, plan, node):
         )
     )
     if "" not in rows:
-        raise ValueError("plan has not been seeded")
+        raise PlanError("plan has not been seeded")
     return max(rows.values(), key=("resume", "drain", "pause", "stop").index)
 
 
@@ -309,7 +309,7 @@ def release(pg, plan, node):
 def reject(pg, plan, node, ordinal):
     """A replacement gets the same source identity. Its predecessor stays sealed."""
     if bool(ordinal) == bool(node):
-        raise ValueError("choose an ordinal or node")
+        raise PlanError("choose either --ordinal or --node")
     return pg.execute(
         """UPDATE radio.harvest_job SET state='ready',node=NULL,digest=NULL,artifact=NULL,
             loaded=NULL,load_error=NULL,crashes=0 WHERE plan=%s AND state='done'
@@ -323,7 +323,7 @@ def hold(pg, plan, node, enabled):
         if not pg.execute(
             "SELECT 1 FROM radio.harvest_control WHERE plan=%s AND node='' FOR UPDATE", (plan,)
         ).fetchone():
-            raise ValueError("unknown plan")
+            raise PlanError("unknown plan")
         pg.execute(
             """INSERT INTO radio.harvest_control(plan,node,mode,hold_load)
             VALUES(%s,%s,'resume',%s) ON CONFLICT(plan,node) DO UPDATE SET hold_load=excluded.hold_load""",
@@ -348,16 +348,16 @@ def retry(pg, plan, ordinal, nodes, *, node=None, memory=None):
             (plan, ordinal),
         ).fetchone()
         if not row or (row[2] and node and row[2] != node):
-            raise ValueError("recording unavailable")
+            raise PlanError("recording unavailable")
         if row[3] == "MemoryKill" and not node and (memory is None or memory <= row[0]):
-            raise ValueError("raise the memory estimate or select a node")
+            raise PlanError("raise the memory estimate or select a node")
         target = {
             "memory_mib": memory if memory is not None else row[0],
             "sensor_workers": row[1],
             "only_node": node or row[2],
         }
         if target["memory_mib"] <= 0 or not capacity(target, nodes):
-            raise ValueError("no eligible node")
+            raise PlanError("no eligible node")
         pg.execute(
             """UPDATE radio.harvest_job SET state='ready',error=NULL,crashes=0,memory_mib=%s,only_node=%s
                     WHERE plan=%s AND ordinal=%s""",

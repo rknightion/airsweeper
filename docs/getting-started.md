@@ -62,7 +62,7 @@ The container runs as an ordinary user, so the computer has to allow ordinary us
 docker compose run --rm airsweeper plan --country uk
 ```
 
-This records nothing. It prints the number of slices, the time, the disk space and the memory. `--country uk` picks the [country pack](country-packs.md), which holds the band plan. Leave it out if yours does not exist yet.
+This records nothing. It prints the number of slices, the time, the disk space and the memory. The `--country uk` flag selects the UK [country pack](country-packs.md) for this command only. It does not save your choice. To use the same pack when you start the sweep, set `country` in `config.toml` as shown below.
 
 With nothing set, a sweep covers everything the radio reaches in two passes: 10 seconds on each slice, then a minute on each.
 
@@ -86,7 +86,7 @@ ranges_mhz = [[118, 137]]
 seconds = 30
 ```
 
-Then copy it in:
+Copy it into the data volume. This replaces any existing `/data/config.toml`, so include any settings you want to keep. `plan` without `--country` and `docker compose up -d` both read the saved file.
 
 ```sh
 docker compose run --rm --no-deps -T --entrypoint sh airsweeper -c 'cat > /data/config.toml' < config.toml

@@ -110,6 +110,89 @@ def test_static_import_and_edit(tmp_path: Path):
     assert not (site / richer["audio"]).exists()
 
 
+def _gallery_inputs(root: Path) -> Path:
+    import numpy as np
+
+    from airsweeper.sigmf import Meta, write_iq
+    from airsweeper.synth.pulses import fsk
+    from airsweeper.web.finds import Find, add
+
+    config = root / "config.toml"
+    config.write_text('[storage]\ncollection="private"')
+    start = "2025-01-01T01:02:03.123456+00:00"
+    hz = 123_456_789
+    iq, rate = fsk(np.random.default_rng(7), 12)
+    write_iq(root, Meta("synthetic", "ci16_le", rate, hz, 0, start, ""), iq * 0.3)
+    with closing(connect(root / "private")) as db, db:
+        add(
+            db,
+            Find(
+                "generated-example",
+                "unknown",
+                hz,
+                start,
+                1200,
+                0,
+                12,
+                "Survey",
+                "Shape",
+                {"snr_db": 12.3456789, "burst_s": 0.0123456789, "other_metric": 0.123456789},
+                root / "synthetic.sigmf-meta",
+            ),
+        )
+        slug = db.execute("SELECT slug FROM sightings").fetchone()[0]
+        sound = db.execute("SELECT data FROM media WHERE role='audio'").fetchone()[0]
+        example(db, slug, "kept-example", 10, {}, {"audio": (".wav", sound)}, pinned=True)
+        add(db, Find("other", "Test signal", hz, start, 1200, 2, 12, "Survey", "Shape", {}, None))
+    return config
+
+
+def test_published_gallery_presentation(tmp_path: Path):
+    import json
+    import re
+
+    from airsweeper.web.collection import main
+
+    config = _gallery_inputs(tmp_path)
+    library = tmp_path / "private"
+    stored = (library / DB).read_bytes()
+    main(["--config", str(config), "build"])
+    site = library / "site"
+    index = (site / "index.html").read_text()
+    entries = json.loads((site / "index.json").read_text())["entries"]
+    entry = next(e for e in entries if e["certainty"] == "unidentified")
+    slug = entry["slug"]
+    page = (site / "e" / f"{slug}.html").read_text()
+
+    assert '<option value="unidentified">unknown</option>' in index, (
+        "gallery should show unknown while keeping the stored filter value"
+    )
+    assert f'href="e/{slug}.html" data-level="unidentified"' in index
+    assert "<code>" + slug + "</code>" in page
+    assert "2025-01-01 01:02:03 UTC" in page and ".123456+00:00" not in page
+    assert "Survey · unknown · Shape" in page
+    assert "<dt>Signal strength</dt><dd>12.346 dB</dd>" in page
+    assert "<dt>Burst length</dt><dd>12.346 ms</dd>" in page
+    assert "<dt>other metric</dt><dd>0.123</dd>" in page
+    assert "12.3456789" not in page
+
+    audio = re.findall(r"<audio\b[^>]*>", page)
+    assert len(audio) == 2
+    for key in ("generated-example", "kept-example"):
+        assert f"<code>{key}</code>" in page
+        (tag,) = (tag for tag in audio if key in tag)
+        name = re.search(r'\baria-label="([^"]+)"', tag)
+        assert name and key in name[1]
+        assert ("generated" in name[1].lower().replace(key, "")) == (key == "generated-example")
+
+    assert entry["first"] == "2025-01-01T01:02:03.123456+00:00"
+    assert entry["methods"] == ["Survey · unidentified · Shape"]
+    assert entry["measurements"]["burst_s"] == 0.0123456789
+    generated = next(ex for ex in entry["examples"] if ex["id"] == "generated-example")
+    assert generated["snr"] == 12.3456789 and generated["preview"] is True
+    assert (library / DB).read_bytes() == stored
+
+
 @pytest.mark.parametrize("name", ["ACARS", "VDL2", "VDL Mode 2", "ADS-B", "adsb", "Mode S", "AIS"])
 def test_exclusions(name: str):
     from airsweeper.web.collection import policy

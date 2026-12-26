@@ -177,7 +177,7 @@ def test_only_a_recording_with_a_loss_is_tried_again(tmp_path: Path) -> None:
             got = super().capture(centre_hz, rate_hz, seconds, gain, path)
             self.tries += 1
             # the last samples always come a second late, which is no loss
-            return replace(got, elapsed=seconds + 1.0, dropped=500 if self.tries == 1 else 0)
+            return replace(got, elapsed=seconds + 1.0, dropped=5_000 if self.tries == 1 else 0)
 
     source = Late()
     plan = replace(PLAN, ranges_mhz=((433.0, 434.0),), visits=1, gain=10.0)

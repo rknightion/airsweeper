@@ -9,6 +9,7 @@ from airsweeper import listen_search
 from airsweeper.listen_conversations import rebuild
 
 from . import bundles
+from .leases import PlanError
 
 TRUST = """NOT EXISTS(SELECT FROM radio.harvest_control c WHERE c.plan=j.plan AND c.node=j.node AND c.hold_load)"""
 
@@ -23,7 +24,7 @@ def initialise(pg):
         if pg.execute(
             "SELECT EXISTS(SELECT FROM event) OR EXISTS(SELECT FROM import_source)"
         ).fetchone()[0]:
-            raise ValueError("need a dedicated empty replica")
+            raise PlanError("need a dedicated empty replica")
         if pg.execute("SELECT to_regclass('radio.event_uid')").fetchone()[0]:
             pg.execute("DROP INDEX event_uid")
             pg.execute("CREATE UNIQUE INDEX event_uid ON event(recording_id,uid)")
@@ -47,7 +48,7 @@ def refresh(pg, plan, *, final=False):
             if not pg.execute(
                 "SELECT bool_and(loaded IS NOT NULL) FROM radio.harvest_job WHERE plan=%s", (plan,)
             ).fetchone()[0]:
-                raise ValueError("finish loading this plan first")
+                raise PlanError("finish loading this plan first")
             pg.execute("""DELETE FROM activity_hour;
                  INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,
                  (freq_hz/1000000)::smallint,kind,count(*),coalesce(sum(seconds),0)
@@ -63,7 +64,7 @@ def clips(pg, plan, path):
         if db.execute("SELECT 1 FROM work WHERE state!='done'").fetchone() or db.execute(
             "pragma quick_check"
         ).fetchall() != [("ok",)]:
-            raise ValueError("unfinished clip store")
+            raise PlanError("unfinished clip store")
         for (rid,) in db.execute("SELECT id FROM recordings ORDER BY id"):
             source = hashlib.sha256(f"clips:{plan}:{rid}".encode()).hexdigest()
             listen_search.sync(pg, path, recording=rid, owner=source, part="events", digest=digest)
@@ -84,17 +85,17 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
         (plan, ordinal, ordinal),
     ).fetchall()
     if ordinal and not results and not load:
-        raise ValueError("no completed result")
+        raise PlanError("no completed result")
     for i, digest, artifact, rid in results:
         try:
             if rid is not None:
                 if not legacy:
-                    raise ValueError("provide the frozen legacy store")
+                    raise PlanError("provide the frozen legacy store with --legacy")
                 source = legacy.absolute()
                 if snapshot is None:
                     snapshot = bundles.sha(source)
                 if digest != snapshot:
-                    raise ValueError("legacy store changed")
+                    raise PlanError("legacy store changed")
             else:
                 folder = Path(cfg["results"]) / plan / str(i) / str(artifact)
                 if not load:
@@ -128,10 +129,12 @@ def consume(pg, cfg, plan, legacy, load, ordinal=None):
         except Exception as exc:
             if not load:
                 raise
+            # Public CLI refusals retain their previous class token in status.
+            error = "ValueError" if type(exc) is PlanError else type(exc).__name__
             pg.execute(
                 """UPDATE radio.harvest_job SET load_error=%s WHERE plan=%s AND ordinal=%s
                          AND digest=%s AND loaded IS NULL""",
-                (type(exc).__name__, plan, i, digest),
+                (error, plan, i, digest),
             )
             failed += 1
         if load and time.monotonic() - grouped >= 3600:
@@ -156,7 +159,7 @@ def compare(pg, cfg, plan, legacy, clips_path):
             (hashlib.sha256(key.encode()).hexdigest(),),
         ).fetchone()
         if actual != expected:
-            raise ValueError("recording totals differ")
+            raise PlanError("recording totals differ")
         return expected
 
     totals = [0, 0]
@@ -169,7 +172,7 @@ def compare(pg, cfg, plan, legacy, clips_path):
             if prior is None:
                 prior = bundles.sha(legacy)
             if digest != prior:
-                raise ValueError("wrong snapshot")
+                raise PlanError("wrong snapshot")
             context = nullcontext(legacy)
         else:
             folder = Path(cfg["results"]) / plan / str(i) / str(artifact)

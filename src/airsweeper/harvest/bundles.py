@@ -21,13 +21,13 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def immutable(path):
+def immutable(path, *, journal_error=PlanError):
     """Read only a closed, checkpointed file, without creating shared memory on a mount."""
     if (
         path.with_name(path.name + "-wal").exists()
         and path.with_name(path.name + "-wal").stat().st_size
     ) or path.with_name(path.name + "-journal").exists():
-        raise ValueError("database has a journal")
+        raise journal_error("database has a journal")
     return closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True))
 
 
@@ -37,9 +37,9 @@ def carry_over(path: Path, entries):
     digest = sha(path)
     with immutable(path) as db:
         if db.execute("pragma quick_check").fetchall() != [("ok",)]:
-            raise ValueError("damaged prior store")
+            raise PlanError("damaged prior store")
         if db.execute("pragma foreign_key_check").fetchone():
-            raise ValueError("inconsistent prior store")
+            raise PlanError("inconsistent prior store")
         by_path = {}
         unfinished = set()
         for source, hz, width, name, state in db.execute(
@@ -107,7 +107,8 @@ def arithmetic():
 
 def seal(folder):
     """Validate SQLite, referenced media and hashes before exposing a completion marker."""
-    with immutable(folder / "harvest.db") as db:
+    # Sealing is part of the worker; keep its existing error class tokens.
+    with immutable(folder / "harvest.db", journal_error=ValueError) as db:
         if (
             db.execute("pragma quick_check").fetchall() != [("ok",)]
             or db.execute("pragma foreign_key_check").fetchone()
@@ -131,11 +132,11 @@ def seal(folder):
     sync_folder(folder.parent)
 
 
-def verify(folder, digest):
+def verify(folder, digest, *, digest_error=PlanError):
     """A good manifest alone cannot prove the bytes it references."""
     path = folder / "manifest.json"
     if sha(path) != digest or manifest(folder) != json.loads(path.read_bytes())["files"]:
-        raise ValueError("result digest mismatch")
+        raise digest_error("result digest mismatch")
 
 
 @contextmanager
@@ -143,7 +144,7 @@ def private_copy(folder, digest, spool, floor=0):
     """The shared mount may map UID numbers. Authenticate the exact local bytes opened."""
     data = (folder / "manifest.json").read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("manifest changed")
+        raise PlanError("manifest changed")
     files = json.loads(data)["files"]
     with tempfile.TemporaryDirectory(dir=spool) as tmp:
         if shutil.disk_usage(tmp).free < floor + (folder / "harvest.db").stat().st_size:
@@ -153,10 +154,10 @@ def private_copy(folder, digest, spool, floor=0):
             os.fchmod(dst.fileno(), 0o600)
             shutil.copyfileobj(src, dst, 4 << 20)
         if sha(target) != files["harvest.db"]:
-            raise ValueError("database changed")
+            raise PlanError("database changed")
         for name, expected in files.items():
             if name != "harvest.db" and sha(folder / name) != expected:
-                raise ValueError("attachment changed")
+                raise PlanError("attachment changed")
         yield target
 
 
@@ -187,11 +188,11 @@ def publish(folder, target, floor):
                     out.flush()
                     os.fsync(out.fileno())
                 sync_folder(dest.parent)
-            verify(incoming, digest)
+            verify(incoming, digest, digest_error=ValueError)
             sync_folder(incoming)
             incoming.rename(target)
     else:
-        verify(target, digest)
+        verify(target, digest, digest_error=ValueError)
     sync_folder(root)
     return digest
 
