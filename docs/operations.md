@@ -38,6 +38,7 @@ airsweeper reanalyse --names                  # only decide on names again; take
 The page says how each signal was found and what its name rests on. For results from an older version, `--names` fills in the second; the first needs the whole analysis again.
 
 A running airsweeper does the work. If none runs, start `airsweeper analyse --once`.
+Signals and unknown groups are rebuilt at startup, when analysis becomes idle and at intervals while it is busy. New results can take a short time to appear on the page after a recording is analysed.
 
 ## Take a signal out
 
@@ -200,6 +201,11 @@ reader can inspect the previous 70 seconds, other packet rates and
 ARDOP the previous 20 seconds. Each gets one more second for decoder
 output. Only the interval containing the end owns the result. Replay
 stops at gaps and leaves adjacent results in place.
+
+For LoRa and Sigfox packets, the interval containing the onset owns the result.
+The reader can use samples from later cuts to finish a packet. A saved-cut
+replay uses adjacent cuts as context without replacing their results. A gap
+can leave a packet incomplete.
 
 Explicit and automatic voice readers decode once per minute with one second
 of context on either side when available. Busy banks share this read across
