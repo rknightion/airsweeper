@@ -120,7 +120,7 @@ def find_prefix(
         if rows < 3:
             break
         starts = first + np.rint(np.arange(rows) * period).astype(np.int64)
-        folded = products[starts[:, None] + np.arange(wide)].mean(axis=0)
+        folded = np.lib.stride_tricks.sliding_window_view(products, wide)[starts].mean(axis=0)
         inside = fft.ifft(fft.fft(folded) * against) / weight
         size = np.abs(inside)
         top = int(np.argmax(size))
