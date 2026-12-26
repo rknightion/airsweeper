@@ -337,3 +337,57 @@ def test_reference_failure_keeps_private_result(tmp_path):
         db.execute("DELETE FROM work")
         db.commit()
     assert bundles.difference(answers / "1", kept) == "work count"
+
+
+def test_worker_error_keeps_location_and_only_safe_message(tmp_path):
+    from airsweeper.harvest import progress
+
+    job = tmp_path / "private"
+    job.mkdir()
+    progress.write(
+        job / "attempt.json",
+        {
+            "settings": {"copy_slots": 1, "node": "test"},
+            "slot": 1,
+            "lease": {"ordinal": 1},
+            "target": "unused",
+        },
+    )
+    progress.write(job / "input.jsonl", {"metadata": "unused", "channels": ["private-payload"]})
+    result = subprocess.run(
+        [sys.executable, "-m", "airsweeper.harvest.recording", str(job)],
+        env={**os.environ, "OTEL_SDK_DISABLED": "true"},
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 1
+    report = progress.read(job / "error.json")
+    assert report["error"] == "ValueError"
+    assert report["message"] == "expected HZ:WIDTH:DETECTOR"
+    assert "__init__.py:" in report["traceback"]
+    assert " in parse" in report["traceback"]
+    assert "private" not in json.dumps(recording.failure_report(ValueError("private-payload")))
+    assert "private" not in json.dumps(report)
+
+
+def test_recording_preserves_scan_failure(tmp_path, monkeypatch):
+    import errno
+
+    from airsweeper.harvest import decode
+
+    def exhausted(*args, **kwargs):
+        raise OSError(errno.EMFILE, "private-payload", "private-file")
+
+    monkeypatch.setattr(decode, "source", exhausted)
+    with pytest.raises(OSError) as caught:
+        recording.record(
+            {"release": "synthetic"},
+            example(tmp_path, 9),
+            tmp_path / "result",
+            tmp_path / "target",
+            journal=tmp_path / "journal",
+        )
+    report = recording.failure_report(caught.value)
+    assert report["message"] == os.strerror(errno.EMFILE)
+    assert " in exhausted" in report["traceback"]
+    assert "private" not in json.dumps(report)
