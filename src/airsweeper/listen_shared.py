@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 from airsweeper import listen_conversations, listen_feed
@@ -136,6 +137,26 @@ def _refresh_documents(db, transcripts):
     db.execute("DELETE FROM documents WHERE text IS NULL")
 
 
+def _mark_publication(db, sources, waiting):
+    # Name the published results, not the time or the part of the accepted list
+    # still waiting. Include documents because they can change without new audio.
+    revision = sha256()
+    recordings = 0
+    for source in sources:
+        revision.update(json.dumps(source, sort_keys=True).encode() + b"\n")
+        recordings += 1
+    revision.update(b"\n")
+    for document in db.execute("SELECT call,text FROM documents ORDER BY call"):
+        revision.update(json.dumps(document).encode() + b"\n")
+    db.execute("""CREATE TABLE IF NOT EXISTS shared_publication(
+        recordings INTEGER NOT NULL, waiting INTEGER NOT NULL, revision TEXT NOT NULL)""")
+    db.execute("DELETE FROM shared_publication")
+    db.execute(
+        "INSERT INTO shared_publication VALUES(?,?,?)", (recordings, waiting, revision.hexdigest())
+    )
+    db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
+
+
 def _rebuild(index, seed, output, root, legacy, transcripts):
     jobs = json.loads(index.read_bytes())["recordings"]
     if seed.resolve() == output.resolve() or len({job["ordinal"] for job in jobs}) != len(jobs):
@@ -171,7 +192,14 @@ def _rebuild(index, seed, output, root, legacy, transcripts):
             )
             _refresh_documents(db, transcripts)
             listen_conversations.rebuild(db)
-            db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
+            sources = (
+                (
+                    job["ordinal"],
+                    [dict(layer, readers=sorted(layer["readers"])) for layer in job["layers"]],
+                )
+                for job in jobs
+            )
+            _mark_publication(db, sources, waiting=0)
             db.commit()
         os.replace(stage, output)
 
@@ -208,10 +236,11 @@ def publish(index, output, root, legacy, limit=20, seed=None, transcripts=None):
             for ordinal, *job in db.execute("SELECT * FROM accepted"):
                 if tuple(job) != jobs.pop(ordinal, None):
                     raise ValueError("accepted recording changed, rebuild from seed")
-            added = 0
+            added = waiting = 0
             for ordinal, (plan, attempt, rid, digest) in jobs.items():
                 if not rid:
                     if added == limit:
+                        waiting += 1
                         continue
                     folder = root / plan / str(ordinal) / str(attempt)
                     if folder.resolve(strict=True) != folder:
@@ -227,7 +256,7 @@ def publish(index, output, root, legacy, limit=20, seed=None, transcripts=None):
             _refresh_documents(db, transcripts)
             if added or cleared:
                 listen_conversations.rebuild(db)
-            db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
+            _mark_publication(db, db.execute("SELECT * FROM accepted ORDER BY ordinal"), waiting)
             db.commit()
         os.replace(stage, output)
     print(f"Added {added} recordings")

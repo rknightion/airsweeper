@@ -11,6 +11,7 @@ const speakerName = (part) => {
 
 export function conversations(view, el, get, current) {
   let request = 0;
+  let pollTimer, appliedFilters;
   const words = el("input", { name: "words", type: "search", placeholder: "Search transcripts and messages" });
   const controls = el("form", { class: "panel controls call-filters", role: "search", autocomplete: "off" },
     el("label", { class: "phrase" }, "Words", words),
@@ -32,6 +33,9 @@ export function conversations(view, el, get, current) {
   const summary = el("span", {});
   const info = el("div", { class: "feed-info" }, summary,
     el("label", {}, include, " Show calls under 0.7 s or near silence"));
+  const announcement = el("span", { role: "status" });
+  const refresh = el("button", { type: "button", hidden: true, onclick: () => load(0, appliedFilters) }, "Refresh results");
+  const update = el("div", {}, announcement, refresh);
   const saved = history.state?.calls;
   if (saved) {
     for (const [name, value] of Object.entries(saved.fields)) controls.elements.namedItem(name).value = value;
@@ -98,22 +102,62 @@ export function conversations(view, el, get, current) {
     if (clicked && matchMedia("(max-width: 760px)").matches) detail.scrollIntoView({ block: "start" });
   }
 
-  async function load(offset = 0) {
+  function showFeed(feed) {
+    const recordings = feed.waiting == null ? `${feed.recordings} recordings` :
+      `${feed.recordings} recordings published · ${feed.waiting} waiting from the last accepted list`;
+    const text = `${recordings} · ${(feed.hours || 0).toFixed(2)} hours of radio · Published ${date(feed.refreshed)} at ${time(feed.refreshed)} UTC${feed.transcripts ? "" : " · No transcripts yet"}`;
+    if (summary.textContent !== text) summary.textContent = text;
+  }
+
+  function showUpdate(changed) {
+    if (refresh.hidden === !changed) return;
+    announcement.textContent = changed ? "New conversation results are available. " : "";
+    refresh.hidden = !changed;
+  }
+
+  function watchFeed(token, shown) {
+    const active = () => current() && token === request;
+    async function poll() {
+      if (!active()) return;
+      try {
+        if (document.hidden) return;
+        const { feed } = await get("conversations/status");
+        if (!active() || !feed) return;
+        const changed = shown.revision && feed.revision ? shown.revision !== feed.revision :
+          shown.recordings !== feed.recordings;
+        showUpdate(changed);
+        if (!changed) {
+          shown = { ...shown, ...feed };
+          showFeed(shown);
+        }
+      } catch {
+        // An older server or a temporary read failure need not disturb listening.
+      } finally {
+        if (active()) pollTimer = setTimeout(poll, 5000);
+      }
+    }
+    pollTimer = setTimeout(poll, 5000);
+  }
+
+  async function load(offset = 0, filters = { fields: Object.fromEntries(new FormData(controls)), all: include.checked }) {
     const token = ++request;
-    const fields = Object.fromEntries(new FormData(controls));
-    const all = include.checked;
+    clearTimeout(pollTimer);
+    const { fields, all } = filters;
     const query = { ...fields, all: all ? "1" : "" };
     for (const k of ["low", "high"]) if (query[k]) query[k] = String(Math.round(Number(query[k]) * 1e6));
     count.textContent = "Searching…";
     try {
       const { items, more, feed, shared } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
+      appliedFilters = filters;
       history.replaceState({ ...history.state, calls: { fields, all, offset } }, "");
       if (feed) {
-        summary.textContent = `${feed.recordings} recordings · ${(feed.hours || 0).toFixed(2)} hours of radio · Updated ${date(feed.refreshed)} at ${time(feed.refreshed)} UTC${feed.transcripts ? "" : " · No transcripts yet"}`;
+        showFeed(feed);
+        showUpdate(false);
         words.placeholder = feed.transcripts ? "Search transcripts and messages" : "Search messages";
+        watchFeed(token, feed);
       }
-      view.replaceChildren(heading, ...(feed ? [info] : []), controls, layout);
+      view.replaceChildren(heading, ...(feed ? [info, update] : []), controls, layout);
       count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
       detail.hidden = !items.length;
       detail.querySelector("audio")?.pause();
