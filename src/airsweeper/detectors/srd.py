@@ -721,10 +721,6 @@ def _cc_packet(bits: Bits) -> bytes | None:
     return data if _crc(data, 0x8005, 0xFFFF) == 0 else None
 
 
-def _cc_length(bits: Bits) -> int | None:
-    return data[0] if (data := _cc_packet(bits)) else None
-
-
 def _training(bits: NDArray, sync: int) -> int:
     """Include the alternating training symbols ahead of a sync word."""
     while sync > 1 and bits[sync - 1] != bits[sync - 2]:
