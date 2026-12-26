@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def server(tmp_path):
     return _tool(
         tmp_path / "pool",
         r"""
-import os, socket, wave
+import hashlib, os, signal, socket, wave
 from pathlib import Path
 base = Path(__file__).parent
 with (base / "starts").open("a") as fp:
@@ -48,6 +49,16 @@ while True:
     os.close(fds[0])
     with wave.open("input.wav") as wav:
         assert wav.getframerate() == 48000
+    if (timeouts := base / "timeouts").exists():
+        inputs = base / "inputs"
+        with inputs.open("a+") as fp:
+            fp.seek(0)
+            attempt = len(fp.readlines()) + 1
+            print(hashlib.sha256(Path("input.wav").read_bytes()).hexdigest(), file=fp)
+        if attempt <= int(timeouts.read_text()):
+            Path("calls").mkdir()
+            Path("calls/partial.wav").write_bytes(b"unfinished")
+            signal.pause()  # Do not reply; the pool must time out and kill this process.
     if (base / "disconnect").exists():
         break
     Path("diagnostics").write_text("SLOT 1 TGT=1 SRC=1")
@@ -70,6 +81,40 @@ def test_cli_pool_keeps_encryption_skip_and_reaps_parent(server, tmp_path, monke
     assert row["status"] == "encrypted-skip" and not row["file"]
     with pytest.raises(ProcessLookupError):
         os.kill(int((tmp_path / "starts").read_text()), 0)
+
+
+@pytest.mark.parametrize(
+    ("timeouts", "status", "attempts"),
+    [(1, "encrypted-skip", 2), (2, "failed", 2), (0, "failed", 1)],
+    ids=["recovers", "times-out-again", "nonzero-exit"],
+)
+def test_cli_pool_dmr_timeout(server, tmp_path, monkeypatch, timeouts, status, attempts):
+    # Shorten the deadline, but let a real socket time out waiting for a reply.
+    settimeout = socket.socket.settimeout
+    monkeypatch.setattr(socket.socket, "settimeout", lambda sock, _: settimeout(sock, 2))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _tool(tmp_path / "ffmpeg", "raise SystemExit(1)")
+    (tmp_path / "timeouts").write_text(str(timeouts))
+    if not timeouts:
+        (tmp_path / "fail").touch()
+    iq = fourfsk.make_dmr_base(np.random.default_rng(1), 2)
+    write_scene(Folder(tmp_path).recordings, "sample", iq, 440_000_000, 48000)
+    out = tmp_path / "result"
+    exit_code = cli.main(
+        ["listen", "440", "--data", str(tmp_path), "--out", str(out), "--decoder-pool", str(server)]
+    )
+    [row] = [json.loads(line) for line in (out / "calls.jsonl").read_text().splitlines()]
+    assert row["status"] == status
+    assert (exit_code != 0) == (status == "failed")
+    assert not row["file"]
+    inputs = (tmp_path / "inputs").read_text().splitlines()
+    assert len(inputs) == attempts
+    assert len(set(inputs)) == 1
+    pids = (tmp_path / "starts").read_text().splitlines()
+    assert len(pids) == attempts
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
 
 
 def test_reuse_exit_and_disconnect(server, tmp_path):
