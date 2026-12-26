@@ -1185,7 +1185,15 @@ def _pulses(subject: Channel, smooth_s: float) -> tuple[Floats, Floats] | None:
     rate = subject.rate_hz
     iq = subject.iq[: round(10 * rate)]
     size = max(1, round(smooth_s * rate))
-    power = np.abs(np.convolve(iq, np.full(size, 1 / size, np.float32), "same")) ** 2
+    if size > iq.size:
+        # Convolution's "same" mode keeps the longer input's length.
+        smooth = np.convolve(iq, np.full(size, 1 / size, np.float32), "same")
+    elif size == 1:
+        smooth = iq
+    else:
+        # The default origin centres even and odd windows as convolution does.
+        smooth = ndimage.uniform_filter1d(iq, size, mode="constant")
+    power = np.abs(smooth) ** 2
     # the quietest quarter of noise lies below 0.288 of its mean
     noise = min(subject.noise_power, float(np.percentile(power, 25)) / 0.288)
     strong = power[power > max(4 * noise, 0.25 * float(power.max()))]

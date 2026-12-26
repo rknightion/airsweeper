@@ -206,14 +206,21 @@ def measure(channel: Channel) -> Measurements:
     iq = channel.active_iq
     if iq.size < 64:
         iq = channel.iq
+    full = iq.size == channel.iq.size
     noise = channel.noise_power
-    envelope = np.abs(iq)
+    envelope = channel.envelope if full else np.abs(iq)
     mean = max(float(envelope.mean()), 1e-12)
     # noise alone makes the envelope wobble; take that part out
     wobble = max(0.0, float(envelope.var()) - noise / 2) / mean**2
     occupied, carrier = _occupied(channel, channel.rate_hz, noise)
     smooth = max(1, round(channel.rate_hz / max(8 * occupied, 8000)))
-    step = np.angle(iq[smooth:] * np.conj(iq[:-smooth])) * (channel.rate_hz / (2 * np.pi * smooth))
+    if full and smooth == 1:
+        step = channel.phase_step_hz
+    else:
+        # Removing inactive samples joins IQ across gaps, so its phase steps differ.
+        step = np.angle(iq[smooth:] * np.conj(iq[:-smooth])) * (
+            channel.rate_hz / (2 * np.pi * smooth)
+        )
     weight = envelope[smooth:] > 0.5 * mean
     step = step[weight] if weight.any() else step
     middle = float(np.median(step))
