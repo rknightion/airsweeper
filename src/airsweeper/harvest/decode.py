@@ -32,36 +32,18 @@ from .stream import IQ, Tuning, windows
 
 
 def packet_modules() -> dict[str, str]:
-    mapping = dict(getattr(listen_fields, "PACKET_READERS", {}))
-    # A standalone packet module can land before the combined reader registry.
-    for module in (
-        "listen_pulses",
-        "listen_srd",
-        "listen_sensors",
-        "listen_meters",
-        "listen_home",
-        "listen_mesh",
-    ):
-        if module in mapping.values():
-            continue
-        target = "airsweeper." + module
-        try:
-            installed = import_module(target)
-        except ModuleNotFoundError as exc:
-            if exc.name != target:
-                raise
-            continue
-        for mode in vars(installed)["MODES"]:
-            mapping.setdefault(mode, module)
-    mapping.update(
-        dmr="listen_dmr", pocsag="listen_paging", flex="listen_paging", dcs="listen_squelch"
-    )
-    return mapping
+    return {
+        **listen_fields.PACKET_READERS,
+        "dmr": "listen_dmr",
+        "pocsag": "listen_paging",
+        "flex": "listen_paging",
+        "dcs": "listen_squelch",
+    }
 
 
 MODULES = packet_modules()
 PACKETS = {"mpt", "telemetry-4fsk", "packet-pocsag", "packet-flex", "packet-dmr"} | {
-    f"packet-{name}" for name in set(MODULES) | set(getattr(listen_fields, "PACKET_MODES", ()))
+    f"packet-{name}" for name in MODULES.keys() | set(listen_fields.PACKET_MODES)
 }
 AUDIO = amateur.CALLS | {"aprs"}
 DECLARED = {f"metadata-{name}" for name in events.METADATA}
@@ -91,19 +73,15 @@ def registry() -> dict[str, ChannelDetector]:
 
 
 def reader_version(name: str) -> int:
-    """Older installations can have only the narrow reader in listen_fields."""
     if name not in EXTRA:
         return registry()[name].version
     if name.startswith("listen-") and name[7:] in amateur.AMATEUR:
-        return import_module("airsweeper.listen_amateur").VERSION
+        from airsweeper.listen_amateur import VERSION
+
+        return VERSION
     module = "listen_mpt" if name == "mpt" else MODULES.get(name.removeprefix("packet-"))
     if module and name in PACKETS:
-        target = "airsweeper." + module
-        try:
-            return int(getattr(import_module(target), "VERSION", 1))
-        except ModuleNotFoundError as exc:
-            if exc.name != target:
-                raise
+        return int(getattr(import_module("airsweeper." + module), "VERSION", 1))
     return 1
 
 
@@ -1124,15 +1102,15 @@ def _scan(
         job.stage("transform", max(0.0, transform - float(job.input_seconds)))
         versions = {r.decoder: r.version for r in work.requests}
         for name, seconds in timings.items():
-            detail = {}
-            # Older installations accept only the timing and check counters.
-            if any(
-                p.name == "build" or p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in inspect.signature(job.stage).parameters.values()
-            ):
-                detail.update(build=build(name), results=returned[name], version=versions[name])
             job.stage(
-                "decode", seconds, decoder=name, passed=good[name], failed=bad[name], **detail
+                "decode",
+                seconds,
+                decoder=name,
+                passed=good[name],
+                failed=bad[name],
+                build=build(name),
+                results=returned[name],
+                version=versions[name],
             )
         job.rows(sum(len(row.output) for row in rows.values()) if work.retain else len(rows))
         job.finish(seconds=elapsed, error=next(iter(errors.values()), None))

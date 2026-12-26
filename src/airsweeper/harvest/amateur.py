@@ -7,12 +7,12 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import datetime
-from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryFile
 
 import numpy as np
 
+from airsweeper import listen_amateur
 from airsweeper.channel import Channel
 from airsweeper.listen_devices import DEVICES
 from airsweeper.model import Span
@@ -38,11 +38,7 @@ PERIOD = {
     "fst4": 60,
     "fst4w": 120,
 }
-LOOKAHEAD = (
-    getattr(import_module("airsweeper.listen_amateur"), "SSTV_LOOKAHEAD_S", 296)
-    if "sstv" in AMATEUR
-    else 296
-)
+LOOKAHEAD = listen_amateur.SSTV_LOOKAHEAD_S
 FUTURE = {**PERIOD, "sstv": LOOKAHEAD}
 
 CALLS = ANALOGUE | {
