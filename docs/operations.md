@@ -84,6 +84,7 @@ only that worker and fails the run after the others finish.
 Workers also have 15 seconds to exit after
 the last result. Repeat the command with the same output folder to retry
 unfinished recordings. The writer keeps already committed results.
+For DMR voice decoder timeouts, see [what listen saves](listen.md#what-it-saves).
 
 Add `--checkpoint` to keep completed voice batches, including PCM for calls
 in progress, and independent packet batches under `.unfinished` in the
