@@ -82,18 +82,39 @@ class Child:
     oom: int = 0
     last: float = field(default_factory=time.monotonic)
     tick: float = 0
+    windows: int = 0
 
-    def stalled(self, cfg):
+    def read_clock(self):
         with suppress(FileNotFoundError):
             data = (self.root / "clock").read_bytes()
             if len(data) == 16:
-                tick = struct.unpack("dd", data)[0]
-                if tick != self.tick:
-                    self.last = time.monotonic()
-                    self.tick = tick
+                tick, windows = struct.unpack("dd", data)
+                if 0 <= windows < 2**53 and windows.is_integer():
+                    self.windows = int(windows)
+                return tick
+        return None
+
+    def stalled(self, cfg):
+        tick = self.read_clock()
+        if tick is not None and tick != self.tick:
+            self.last = time.monotonic()
+            self.tick = tick
         return time.monotonic() - self.last > cfg.get(
             "idle_seconds", 1500
         ) or time.monotonic() - self.began > cfg.get("timeout_seconds", 3600)
+
+    def snapshot(self, now):
+        idle = max(0.0, (self.frozen if self.paused else now) - self.last)
+        if self.paused and (tick := self.read_clock()) is not None and tick != self.tick:
+            # Count progress since the preceding poll without moving the stall clock.
+            idle = 0.0
+        return {
+            "slot": self.slot,
+            "windows": self.windows,
+            "idle_seconds": idle,
+            "waiting_for_publication": (self.root / "result/manifest.json").exists()
+            and not (self.root / "receipt.json").exists(),
+        }
 
     def signal(self, sig):
         with suppress(ProcessLookupError):
@@ -222,6 +243,53 @@ def clean_marks(pg, plan, spool, active, cfg):
                         shutil.rmtree(path)
 
 
+def _public_slot(worker):
+    if not isinstance(worker, dict) or worker.keys() != {
+        "slot",
+        "windows",
+        "idle_seconds",
+        "waiting_for_publication",
+    }:
+        return False
+    return (
+        type(worker["slot"]) is int
+        and 1 <= worker["slot"] <= 64
+        and type(worker["windows"]) is int
+        and 0 <= worker["windows"] < 2**53
+        and type(worker["idle_seconds"]) in (int, float)
+        and 0 <= worker["idle_seconds"] < 2**53
+        and type(worker["waiting_for_publication"]) is bool
+    )
+
+
+def local_progress(cfg, plan):
+    """Read only recent, public slot samples from this node's private spool."""
+    result = {"state": "unavailable", "age_seconds": None, "workers": []}
+    path = Path(cfg["spool"]) / plan / "status.json"
+    try:
+        snapshot = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {**result, "state": "absent"}
+    except OSError, ValueError:
+        return result
+    if not isinstance(snapshot, dict):
+        return result
+    stamp = snapshot.get("sampled_at")
+    if type(stamp) not in (int, float) or not 0 < stamp < 2**53:
+        return result
+    age = time.time() - stamp
+    if age < 0:
+        return {**result, "state": "stale"}
+    result["age_seconds"] = age
+    # An old sample cannot establish current workers beyond a lease interval.
+    if age >= cfg["lease_seconds"]:
+        return {**result, "state": "stale"}
+    workers = snapshot.get("workers")
+    if isinstance(workers, list) and all(_public_slot(worker) for worker in workers):
+        result.update(state="fresh", workers=workers)
+    return result
+
+
 def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
     """No database transaction spans decoding, transfer or waiting for a result."""
     node = cfg["node"]
@@ -291,13 +359,17 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
         slot = next(n for n in range(1, cfg["workers"] + 1) if n not in slots)
         root = setup(cfg, plan, entries[lease.ordinal - 1], lease, slot, spool)
         active[lease] = start(root, slot, lock)
-    stats.update(mode=mode, local_open=len(active))
+    sampled_at = time.time()
+    now = time.monotonic()
+    workers = [child.snapshot(now) for child in sorted(active.values(), key=lambda c: c.slot)]
+    stats.update(mode=mode, local_open=len(active), sampled_at=sampled_at, workers=workers)
     progress.write(spool / "status.json", stats)
     telemetry.update(
         files_done=stats.get("done", 0),
         files_open=len(active),
         files_waiting=len(entries) - stats.get("done", 0),
         paused=int(mode == "pause"),
+        worker_idle={worker["slot"]: worker["idle_seconds"] for worker in workers},
     )
     return restoring, mode == "stop" or (
         not active and not restoring and (mode == "drain" or (mode == "resume" and closing))
@@ -595,6 +667,7 @@ def command(argv=None):
                     (plan,),
                 )
             )
+            stats["local_progress"] = local_progress(cfg, plan)
         print(json.dumps(stats))
 
 

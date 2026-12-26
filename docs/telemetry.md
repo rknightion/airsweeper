@@ -84,7 +84,7 @@ Metric names below are OpenTelemetry names. A Prometheus receiver can add unit a
 | `radio.job.stage.duration` | Histogram of stage time in seconds. |
 | `radio.job.reader.calls` | Reader outcomes: `found`, `empty` or `error`. |
 | `radio.job.reader.elapsed` | Age in seconds of an active reader. |
-| `radio.job.worker.last_progress` | Seconds since the worker slot last progressed. |
+| `radio.job.worker.last_progress` | Last progress as a Unix timestamp in seconds, adjusted to exclude pauses. A retired worker slot reports zero. |
 | `radio.job.child.calls`, `radio.job.child.duration`, `radio.job.child.restarts` | Child program calls, accumulated seconds and restarts. |
 | `radio.job.results`, `radio.job.checks`, `radio.job.errors`, `radio.job.rows` | Results, checks, errors and committed rows. |
 
