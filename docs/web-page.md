@@ -83,3 +83,33 @@ feed with `--transcripts PATH`.
 Calls shorter than 0.7 seconds or with a peak below −50 dBFS are hidden until you tick
 the box above the filters. The player uses listening copies from `listen enhance` where
 available. Choose **Play original** to hear the input files.
+
+## Browse a shared harvest
+
+Start with a private copy of the final browser snapshot for the carried recordings.
+Keep the original as a seed. Give the shared feed its own output file and stop any
+other writer to that file. Set `conversation_database` to the copy and
+`conversation_audio` to the read-only result root. Put the carried audio under
+`LEGACY/audio` within that root. Use the same mount paths for the feed and server.
+
+Export the complete accepted list for **one** plan as headerless CSV in this order.
+Use a read-only account with access to these job columns only.
+
+```sql
+SELECT plan, ordinal, artifact, legacy_id, digest
+FROM radio.harvest_job
+WHERE plan = $1 AND state = 'done'
+ORDER BY ordinal
+```
+
+After a successful export run
+`python -m airsweeper.listen_shared INDEX.csv PAGE.db ROOT LEGACY`.
+Each run adds up to 20 new recordings. Increase `--limit` to catch up.
+The feed checks the accepted manifest digest and trusts the sealed files on the
+private mount. It reads the call rows and matching checked text directly from
+each closed database. It skips previously accepted jobs. A withdrawn or replaced
+attempt requires a new copy of the seed. The previous page survives a failed run.
+
+Listening copies are detected on import and checked again on playback. The seed
+retains its transcripts. For later speech results use the event key to join text
+to the snapshot during a future refresh. Local numeric call IDs change on import.

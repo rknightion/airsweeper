@@ -26,7 +26,7 @@ _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol A
     coalesce(c.fields->>'talkgroup',CASE WHEN json_extract(c.fields,'$.group')=1
         THEN c.destination END) AS tg,
     CASE WHEN NOT c.encrypted THEN c.mp3 END AS audio,
-    CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,
+    CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,{cleaned} AS cleaned,
     {speaker} AS speaker,m.conversation,m.ordinal,m.copy_of
     FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
 _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
@@ -35,7 +35,7 @@ _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
     coalesce(e.fields->>'talkgroup',CASE WHEN e.fields->>'group'='true'
         THEN e.fields->>'destination' END) AS tg,
     CASE WHEN NOT e.encrypted THEN c.mp3 END AS audio,
-    CASE WHEN NOT e.encrypted THEN t.text END AS transcript,
+    CASE WHEN NOT e.encrypted THEN t.text END AS transcript,NULL AS cleaned,
     m.speaker,m.conversation,m.ordinal,m.copy_of
     FROM call c JOIN event e ON e.id=c.event_id JOIN protocol p ON p.id=e.protocol_id
     JOIN conversation_members m ON m.call=e.id
@@ -63,7 +63,10 @@ def _parts(db, pg, hide=False):
     if "transcript_speakers" in views:
         joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
         speaker = "coalesce(s.label,m.speaker)"
-    parts = _LOCAL.format(joins=joins, speaker=speaker, transcript=text)
+    cached = db.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted'").fetchone()
+    parts = _LOCAL.format(
+        joins=joins, speaker=speaker, transcript=text, cleaned="c.cleaned" if cached else "NULL"
+    )
     return parts + (" WHERE NOT c.hidden AND m.copy_of IS NULL" if hide else "")
 
 
@@ -148,11 +151,11 @@ def _search(db, pg, query, root):
     for key, start, stop, reason, uncertain in hits[:PAGE]:
         parts = []
         for row in db.execute(
-            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of,encrypted
+            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of,encrypted,cleaned
             FROM parts WHERE conversation={mark} ORDER BY ordinal""",
             (key,),
         ):
-            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy, encrypted = row
+            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy, encrypted, cleaned = row
             parts.append(
                 {
                     "utc": _stamp(utc),
@@ -166,7 +169,10 @@ def _search(db, pg, query, root):
                     "copy": copy is not None,
                     "encrypted": bool(encrypted),
                     "cleaned": bool(
-                        root and audio and copy is None and _cleaned(Path(audio), root)
+                        root
+                        and audio
+                        and copy is None
+                        and (cleaned if cleaned is not None else _cleaned(Path(audio), root))
                     ),
                     "playable": bool(root and audio and copy is None),
                 }
@@ -194,7 +200,7 @@ def _search(db, pg, query, root):
     result = {"items": items, "more": len(hits) > PAGE}
     if feed:
         result["feed"] = dict(
-            db.execute("""SELECT refreshed,(SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
+            db.execute("""SELECT refreshed,(SELECT count(*) FROM recordings) AS recordings,(SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
             EXISTS(SELECT 1 FROM documents) AS transcripts FROM feed""").fetchone()
         )
     return result
