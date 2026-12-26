@@ -375,7 +375,7 @@ def test_analogue_rates(tmp_path: Path) -> None:
         width = 15_000
         (request,) = parse([f"{CENTRE}:{width}:listen-{mode}"])
         _, _, channel, _ = next(windows(name, meta, {request.tuning}))
-        batch = SimpleNamespace(calls=[], messages=[], positions=[], retry=[])
+        batch = SimpleNamespace(calls=[], messages=[], positions=[], observations=[], retry=[])
         with patch.object(listen, "decode_channel", create=True, return_value=batch) as decode:
             assert not list(events.voice(meta, channel, mode, tmp_path, name))
             cut, _, iq, selected = decode.call_args.args

@@ -385,11 +385,7 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if (
-        mode in getattr(listen_fields, "MEASUREMENT_READERS", {})
-        or mode == "eurochron"
-        or MODULES.get(mode) == "listen_pulses"
-    ):
+    if mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -415,12 +411,7 @@ def _packets(
         if history is not None and mode in ("pocsag", "flex"):
             raw = history.join(channel, mode, raw, extra)
     else:
-        if not decoder.startswith("packet-"):
-            reader = listen_fields.narrow
-        elif mode in getattr(listen_fields, "PACKET_READERS", {}):
-            reader = vars(listen_fields)["packets"]
-        else:
-            reader = import_module("airsweeper." + MODULES[mode]).read
+        reader = listen_fields.packets if decoder.startswith("packet-") else listen_fields.narrow
         raw = (
             short_packets(channel, mode, reader)
             if mode in SHORT_PACKET_RATES
@@ -776,7 +767,7 @@ def _voice(
             ("calls", batch.calls),
             ("messages", batch.messages),
             ("positions", batch.positions),
-            ("observations", getattr(batch, "observations", ())),
+            ("observations", batch.observations),
         ):
             for row in rows:
                 if row.get("encrypted") or row.get("status") == "encrypted-skip":
