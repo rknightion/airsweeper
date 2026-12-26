@@ -297,6 +297,8 @@ class _Job:
     rate: int
     segments: list[tuple[int, int]]  # in samples at the channel rate
     centre_bin: int
+    tune_bin: int
+    rotation: NDArray[np.complex64] | None
     taps: NDArray[np.float32]
     out: NDArray[np.complex64] | None = None
 
@@ -348,18 +350,33 @@ class Channeliser:
         self.quantum = self.rate // math.gcd(self.rate, BASE)
         self.count = 20 * fft.next_fast_len(max(1, round(50_000 / self.quantum)))
         self.size = self.quantum * self.count
+        # Keep the original tuning grid independent of the FFT length. Shifting the
+        # IQ by even part of a bin can move power across measurement bin edges.
+        self.tune_size = self.quantum * max(20, 10 * round(100_000 / self.quantum))
         self.guard = self.count // 20  # quanta dropped at each end
         self.centre = reader.meta.centre_hz
 
     def job(self, candidate: Candidate) -> _Job:
         rate = channel_rate(candidate.width_hz, self.rate)
-        step = self.rate / self.size
+        offset = candidate.centre_hz - self.centre
+        centre_bin = round(offset / (self.rate / self.size))
+        tune_bin = round(offset / (self.rate / self.tune_size))
+        taps = passband(candidate.width_hz, rate, self.rate, self.size)
+        # Use the shared FFT at its own bin, then mix the fractional difference
+        # at the channel rate. A common denominator avoids cancelling large offsets.
+        residual = tune_bin * self.size - centre_bin * self.tune_size
+        rotation = None
+        if residual:
+            turns = residual * self.rate / (self.tune_size * self.size * rate)
+            rotation = np.exp(-2j * np.pi * turns * np.arange(taps.size)).astype(np.complex64)
         return _Job(
             candidate=candidate,
             rate=rate,
             segments=_segments(candidate, self.reader.meta.seconds, rate),
-            centre_bin=round((candidate.centre_hz - self.centre) / step),
-            taps=passband(candidate.width_hz, rate, self.rate, self.size),
+            centre_bin=centre_bin,
+            tune_bin=tune_bin,
+            rotation=rotation,
+            taps=taps,
         )
 
     def run(self, candidates: Sequence[Candidate]) -> Iterator[Channel]:
@@ -368,7 +385,9 @@ class Channeliser:
         used = 0
         for candidate in candidates:
             job = self.job(candidate)
-            size = 8 * sum(stop - start for start, stop in job.segments)
+            size = 8 * sum(stop - start for start, stop in job.segments) + job.taps.nbytes
+            if job.rotation is not None:
+                size += job.rotation.nbytes
             if batch and used + size > MEMORY:
                 yield from self._batch(batch)
                 batch, used = [], 0
@@ -418,8 +437,12 @@ class Channeliser:
                 np.fft.fftfreq(points, 1.0 / points).astype(np.int64) + job.centre_bin
             ) % self.size
             part = fft.ifft(spectrum[index] * job.taps) * np.float32(points / self.size)
-            turns = (job.centre_bin * begin) % self.size / self.size
+            # The ramp starts at zero in each block. Set its absolute phase at
+            # the block origin, including the guard before the samples we keep.
+            turns = (job.tune_bin * begin) % self.tune_size / self.tune_size
             part *= np.complex64(np.exp(-2j * np.pi * turns))
+            if job.rotation is not None:
+                part *= job.rotation
             guard = self.guard * self.quantum * job.rate // self.rate
             start = first * self.quantum * job.rate // self.rate
             stop = start + hop * self.quantum * job.rate // self.rate
@@ -442,5 +465,5 @@ class Channeliser:
             iq=iq,
             times=tuple(Span(a / job.rate, b / job.rate) for a, b in job.segments),
             noise_power=density * width,
-            centre_hz=self.centre + job.centre_bin * self.rate / self.size,
+            centre_hz=self.centre + job.tune_bin * self.rate / self.tune_size,
         )
