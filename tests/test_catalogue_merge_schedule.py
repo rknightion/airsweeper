@@ -12,6 +12,7 @@ import pytest
 from airsweeper import analyse, merge
 from airsweeper.catalogue import Analysis, Catalogue
 from airsweeper.config import Config
+from airsweeper.model import Certainty
 from airsweeper.sigmf import archive
 from airsweeper.storage import Folder, survey_path
 from airsweeper.taxonomy import SignalType, Taxonomy
@@ -49,7 +50,10 @@ def test_cluster_prunes_without_changing_mixed_groups(
                 ),
             ),
         )
-        c.db.execute("UPDATE observation SET type = 'wide' WHERE id IN (8, 9)")
+        c.db.execute(
+            "UPDATE observation SET type = 'wide', certainty = ? WHERE id IN (8, 9)",
+            (Certainty.MEASURED,),
+        )
         rows = c.rows(
             "SELECT o.*, r.start FROM observation o JOIN recording r ON r.id = o.recording"
         )
