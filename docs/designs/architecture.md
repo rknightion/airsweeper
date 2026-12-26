@@ -1566,7 +1566,7 @@ unknown id and 409 while another cut runs.
 | Path | Parameters | Returns |
 | --- | --- | --- |
 | `/api/status` | | version, synthetic, parts (from `status`), recordings by state, disk used and free, current pass and slices done |
-| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset` | total, and rows of `signal` with label, family, kind, band and "also heard as" |
+| `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset`, `prefix` | total and signal rows with label, family, kind, band and "also heard as"; with `prefix=1`, ordered-id checks for joining pages |
 | `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
 | `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | total and a page of recordings: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
@@ -1578,6 +1578,11 @@ unknown id and 409 while another cut runs.
 | `/api/waterfall/{recording}` | `low`, `high`, `columns` (800) | rows of half-dB levels in base64, and the gaps in seconds |
 | `/api/detectors` | | per type: label, detector, available, experimental, tested, benchmark numbers |
 | `/api/cut` | `recording`, `low`, `high`, `start`, `seconds` | a tar with a SigMF pair, 100 MB at most |
+
+The Spectrum list refreshes its whole prefix until it reaches the page limit. It then appends only when `prefix.before`
+for the new page matches `prefix.through` from the last page for the same filters and sort. The checks cover the order
+and membership of the rows, not changes to their details. If they do not match, or `prefix` is null because the offset
+is past the end, the list restarts at the first page. Each response uses one read transaction; the server keeps no snapshots.
 
 ### Commands
 

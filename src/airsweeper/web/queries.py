@@ -7,6 +7,7 @@ import json
 import sqlite3
 from dataclasses import asdict
 from functools import cache
+from hashlib import sha256
 from typing import Any
 
 import numpy as np
@@ -158,6 +159,7 @@ class Queries:
         sort: str = "frequency",
         limit: int = 500,
         offset: int = 0,
+        check_prefix: bool = False,
     ) -> dict[str, Any]:
         where, values = ["1 = 1"], []
         if low:
@@ -207,26 +209,51 @@ class Queries:
             )
             values.append(basis)
         condition = " AND ".join(where)
-        total = self._rows(f"SELECT count(*) AS count FROM signal s WHERE {condition}", values)
-        rows = self._rows(
-            "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-            f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE {condition}"
-            f" ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
-            (*values, limit, offset),
-        )
-        heard: dict[int, list[dict[str, Any]]] = {}
-        if rows:
+        order = f"{SORTS[sort]}, s.id"
+        db = self.catalogue.db
+        # The count, page and prefix must describe the same catalogue read.
+        with db:
+            db.execute("BEGIN")
+            (count,) = self._rows(
+                f"SELECT count(*) AS count FROM signal s WHERE {condition}", values
+            )
+            rows = self._rows(
+                "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
+                f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE {condition}"
+                f" ORDER BY {order} LIMIT ? OFFSET ?",
+                (*values, limit, offset),
+            )
             ids = [row["id"] for row in rows]
-            marks = ",".join("?" * len(ids))
-            # The merge writes names in rank order, not in the index's type order.
-            for item in self._rows(
-                f"SELECT * FROM signal_type WHERE signal IN ({marks}) ORDER BY signal, rowid", ids
-            ):
-                heard.setdefault(item["signal"], []).append(item)
-        return {
-            "total": total[0]["count"],
+            heard: dict[int, list[dict[str, Any]]] = {}
+            if ids:
+                marks = ",".join("?" * len(ids))
+                # The merge writes names in rank order, not in the index's type order.
+                for item in self._rows(
+                    f"SELECT * FROM signal_type WHERE signal IN ({marks}) ORDER BY signal, rowid",
+                    ids,
+                ):
+                    heard.setdefault(item["signal"], []).append(item)
+            prefix = None
+            if check_prefix and offset <= count["count"]:
+                digest = sha256()
+                if offset:
+                    preceding = db.execute(
+                        f"SELECT s.id FROM signal s WHERE {condition} ORDER BY {order} LIMIT ?",
+                        (*values, offset),
+                    )
+                    for (signal_id,) in preceding:
+                        digest.update(f"{signal_id},".encode())
+                before = digest.hexdigest()
+                for signal_id in ids:
+                    digest.update(f"{signal_id},".encode())
+                prefix = {"before": before, "through": digest.hexdigest()}
+        result = {
+            "total": count["count"],
             "signals": [self._signal(row, heard.get(row["id"], [])) for row in rows],
         }
+        if check_prefix:
+            result["prefix"] = prefix
+        return result
 
     def signal(self, signal_id: int) -> dict[str, Any]:
         rows = self._rows(

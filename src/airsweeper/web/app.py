@@ -150,6 +150,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             sort=_word(r, "sort", tuple(SORTS)) or "frequency",
             limit=int(_number(r, "limit", 500, 5000)),
             offset=int(_number(r, "offset")),
+            check_prefix=_word(r, "prefix", ("1",)) == "1",
         )
 
     def recordings(q: Queries, r: Request) -> Any:

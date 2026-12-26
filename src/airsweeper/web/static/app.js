@@ -156,7 +156,7 @@ async function overview(mine, _id, prepared) {
       el("ul", { class: "legend" }, el("li", {}, el("span", { class: "dot named" }), "Named signal"), el("li", {}, el("span", { class: "dot unknown" }), "Unknown"), el("li", {}, el("span", { class: "dot" }), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, list));
 
-  async function fill(previous = [], target = shown.limit) {
+  async function fill(target = shown.limit, previous) {
     if (mine !== turn) return;
     const call = (fill.count = (fill.count || 0) + 1);
     if (more) more.disabled = true;
@@ -178,16 +178,22 @@ async function overview(mine, _id, prepared) {
         repaint();
       }
       const total = parts.reduce((sum, p) => sum + p.high - p.low, 0);
-      const offset = previous.length;
-      // Keep the growing initial window, then fetch further pages at the API's limit.
-      const limit = offset >= maxPage ? maxPage : target - offset;
-      const [found, ...spectra] = await Promise.all([
-        inverted ? { total: 0, signals: [] } : get("signals", { ...query, limit, offset }),
+      // Refresh the entire prefix until the API limit requires an offset.
+      const page = (offset) => get("signals", { ...query, limit: target, offset, prefix: target === maxPage ? 1 : 0 });
+      let offset = previous?.signals.length || 0;
+      let [found, ...spectra] = await Promise.all([
+        inverted ? { total: 0, signals: [] } : page(offset),
         ...parts.map((p) => get("spectrum", { low: Math.floor(p.low), high: Math.ceil(p.high), points: Math.max(30, Math.round((1600 * (p.high - p.low)) / total)) })),
       ]);
       if (mine !== turn || call !== fill.count) return;
+      const restarted = previous && (!previous.through || previous.through !== found.prefix?.before);
+      if (restarted) {
+        offset = 0;
+        found = await page(0);
+        if (mine !== turn || call !== fill.count) return;
+      }
       const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
-      const signals = offset ? [...previous, ...found.signals] : found.signals;
+      const signals = offset ? [...previous.signals, ...found.signals] : found.signals;
       if (parts.length) {
         heading.textContent = query.low || query.high ? `${mhz(parts[0].low, 2)} to ${mhz(parts.at(-1).high, 2)} MHz` : "Everything heard";
         setTitle(heading);
@@ -199,11 +205,14 @@ async function overview(mine, _id, prepared) {
       const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
       more = found.signals.length > 0 && signals.length < found.total ? el("button", { onclick: () => {
         const sameQuery = Object.entries(query).every(([key, value]) => key === "limit" || shown[key] === value);
-        fill(sameQuery ? signals : [], Math.min(maxPage, target * 4));
+        const anchor = sameQuery && target === maxPage ? { signals, through: found.prefix?.through } : undefined;
+        fill(Math.min(maxPage, target * 4), anchor);
       } }, "Show more") : null;
       list.replaceChildren(
         el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, signals.length < found.total ? `, the first ${signals.length} are shown` : ""),
-        table(HEAD, signals.map(row), sort), more && el("p", {}, more));
+        table(HEAD, signals.map(row), sort),
+        restarted && el("p", { class: "quiet", role: "status" }, "The signal list changed. Showing the first page again."),
+        more && el("p", {}, more));
       refreshError.textContent = "";
     } catch (error) {
       if (mine === turn && call === fill.count) {
