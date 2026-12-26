@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from shutil import which
 from typing import Any
@@ -81,6 +82,65 @@ def stand_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def _event(model: str, data: str, **more: object) -> dict[str, object]:
     return {"time": "@0.700000s", "model": model, "data": data, "mic": "CRC", **more}
+
+
+@pytest.mark.parametrize("first_pass_succeeds", [False, True], ids=["empty", "heard"])
+def test_meter_retry_requires_an_empty_first_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_pass_succeeds: bool
+) -> None:
+    replies = (
+        [_event("Renault", "01")] if first_pass_succeeds else [],
+        [_event("ERT-SCM", "02"), _event("SCMplus", "03"), _event("Renault", "04")],
+    )
+    program = tmp_path / "rtl_433"
+    program.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from array import array\n"
+        "from pathlib import Path\n"
+        "folder = Path(__file__).parent\n"
+        "turn = len(list(folder.glob('pass-*.cs16')))\n"
+        "source = Path(sys.argv[sys.argv.index('-r') + 1])\n"
+        # Sample both I and Q and stay below the decoder's file size limit.
+        "samples = array('h', source.read_bytes())[::7]\n"
+        "(folder / f'pass-{turn}.cs16').write_bytes(samples.tobytes())\n"
+        f"replies = {replies!r}\n"
+        "for event in replies[turn]:\n"
+        "    print(json.dumps(event))\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    centre = 915_000_000
+    # Leave little headroom in the cut so unchecked gain would clip the louder pass.
+    placed = [Placement(generators()["sensor-meter"], centre, 48.0)]
+    _, reader = record(tmp_path, placed, 1.0, centre_hz=centre)
+    detector = Sensors()
+    with reader:
+        survey = make_survey(reader)
+        candidate = max(
+            (c for c in candidates.find(survey) if detector.wants(c)), key=lambda c: c.snr_db
+        )
+        subject = SliceSubject(survey, (candidate,), reader)
+        found = list(detector.examine(subject, Context(centre, RATE, 1.0)))
+
+    passes = sorted(tmp_path.glob("pass-*.cs16"))
+    named = [(e.type, e.facts["protocol"], e.certainty) for e in found]
+    if first_pass_succeeds:
+        assert named == [("sensor-tyre", "Renault", Certainty.LIKELY)]
+        assert len(passes) == 1
+        return
+
+    assert named == [("sensor-meter", "ERT-SCM", Certainty.MEASURED)], (
+        "an empty first pass must give only ERT-SCM a second chance"
+    )
+    assert len(passes) == 2
+    first, second = (np.fromfile(path, dtype=np.int16).astype(np.float64) for path in passes)
+    peak = np.abs(first).max()
+    assert peak > 16_384  # less than a factor of two of int16 headroom
+    gain = np.abs(second).max() / peak
+    assert gain > 1
+    np.testing.assert_allclose(second, first * gain, rtol=0, atol=1)
 
 
 def test_table_has_every_group() -> None:
@@ -190,6 +250,15 @@ def test_noise_between_the_pulses_does_not_hide_a_meter() -> None:
         one("sensor-meter", 20.0, seed=seed, detectors=MINE)[0] for seed in range(20_001, 20_013)
     ]
     assert [n is not None and n.named.type == "sensor-meter" for n in named] == [True] * 12
+
+
+@real
+def test_weak_ert_meter_survives_the_receiver_level() -> None:
+    near, _ = one("sensor-meter", 15.0, seed=15002)
+    assert near is not None and near.named.type == "sensor-meter", (
+        "a weak ERT-SCM packet must still be named Utility meter"
+    )
+    assert near.named.certainty >= Certainty.MEASURED
 
 
 @real
