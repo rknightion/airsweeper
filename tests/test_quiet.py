@@ -132,9 +132,10 @@ def test_only_one_recording_at_a_time_is_held(
     most = 0
     load = Survey.load
 
-    def watched(path: Path) -> Survey:
+    def watched(path: Path, *, include_waterfall: bool = True) -> Survey:
         nonlocal most
-        made = load(path)
+        made = load(path, include_waterfall=include_waterfall)
+        assert made.waterfall_db.shape == (0, 0)
         waterfalls.append(weakref.ref(made.waterfall_db))
         most = max(most, sum(w() is not None for w in waterfalls))
         return made
