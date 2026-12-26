@@ -190,15 +190,16 @@ def build(name: str) -> str:
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
-        if name == "listen-psk31":
-            root = Path(listen_fields.__file__).parent
-            files.extend((root / "detectors" / "amateur.py", root / "varicode.py"))
+        if name in {"listen-cw", "listen-cw-fm", "listen-rtty", "listen-psk31"}:
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "amateur.py")
         if name[7:] in amateur.CALLS:
             files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
             files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
         files.append(Path(inspect.getfile(registry()[name].examine)))
+    if name in {"psk31", "listen-psk31"}:
+        files.append(Path(listen_fields.__file__).with_name("varicode.py"))
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.read_bytes())
