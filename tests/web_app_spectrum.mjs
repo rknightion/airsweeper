@@ -94,8 +94,15 @@ globalThis.fetch = async (path) => {
       (!q.get("kind") || q.get("kind") === "signal") &&
       (!(q.get("found") || q.get("basis")) || s.type));
     if (q.get("sort") === "strength") rows = rows.toReversed();
-    const offset = Number(q.get("offset")) || 0, limit = Math.min(5000, Number(q.get("limit")) || 500);
-    return Response.json({ total: rows.length, signals: dropPage && offset > 0 ? [] : rows.slice(offset, offset + limit) });
+    const offset = Number(q.get("offset")) || 0, limit = Number(q.get("limit")) || 500;
+    if (limit > 5000) return Response.json({ error: "Limit must be at most 5000" }, { status: 400 });
+    const page = dropPage && offset > 0 ? [] : rows.slice(offset, offset + limit);
+    const reply = { total: rows.length, signals: page };
+    if (q.get("prefix") === "1") {
+      const ids = (end) => rows.slice(0, end).map((s) => s.id).join(",");
+      reply.prefix = { before: ids(offset), through: ids(offset + page.length) };
+    }
+    return Response.json(reply);
   }
   if (!Object.hasOwn(replies, endpoint)) throw new Error(`Unexpected request: ${endpoint}`);
   return Response.json(replies[endpoint]);
@@ -163,12 +170,29 @@ async function exercise() {
 
   button("Show everything").click();
   await until(() => find("canvas") !== canvas && rows().length > 0, "Show everything did not restore the spectrum");
-  for (let n = 0; n < 10 && button("Show more"); n++) {
+  const advance = async () => {
     const count = rows().length, body = find("tbody");
     button("Show more").click();
     await until(() => find("tbody") !== body || rows().length !== count || !button("Show more"), `Show more did not finish at ${count} signals`);
-    if (rows().length <= count) {
-      failures.push(`Show more stalled at ${count} signals`);
+  };
+  const toCap = async () => {
+    for (let n = 0; n < 6 && rows().length < 5000 && button("Show more"); n++) await advance();
+    if (rows().length !== 5000) throw new Error("Spectrum did not reach the 5000-row boundary");
+  };
+  signals.unshift({ ...signals[1], id: 5004, centre_hz: 19_010_000 });
+  await advance();
+  let prefix = rows();
+  expect(prefix.length === 800 && prefix[0] === "#/signal/5004" && prefix.slice(1).every((link, i) => link === `#/signal/${i + 1}`), "Show more lost the new first signal below the cap");
+  await toCap();
+  signals.shift();
+  await advance();
+  prefix = rows();
+  expect(prefix.length >= 5000 && prefix.every((link, i) => link === `#/signal/${i + 1}`), "Show more joined an old prefix to a shifted page after a removal");
+  for (let n = 0; n < 2 && button("Show more"); n++) {
+    const before = rows().length;
+    await advance();
+    if (rows().length <= before) {
+      failures.push(`Show more stalled at ${before} signals`);
       break;
     }
   }
@@ -192,21 +216,17 @@ async function exercise() {
   await until(() => find("tbody") && location.hash === "#/", "The all-unknown link did not open Spectrum");
   expect(rows().length > 0 && rows()[0] === "#/signal/5003", "List every unknown kept stale filters or lost the selected order");
   expect(/5002 signals/.test(view.textContent), "The all-unknown list did not include all 5002 unknown signals");
-  const more = button("Show more");
-  if (more) {
-    dropPage = true; // The result set can change between the API's count and page queries.
-    const count = rows().length, body = find("tbody");
-    more.click();
-    await until(() => find("tbody") !== body || !button("Show more"), "The empty page did not finish loading");
-    expect(rows().length === count && !button("Show more"), "An empty next page did not stop Show more without dropping existing rows");
-  }
+  await toCap();
+  dropPage = true;
+  await advance();
+  expect(rows().length === 5000 && !button("Show more"), "An empty next page did not stop Show more without dropping existing rows");
 }
 
 try {
   await exercise();
   if (failures.length) throw new Error(failures.join("\n"));
   if (!node) document.body.append(Object.assign(document.createElement("pre"), { id: "web-check", textContent: "PASS" }));
-  console.log("Spectrum empty ranges, drag safety, edge tooltips, paging and all-unknown filters passed");
+  console.log("Spectrum empty ranges, edge tooltips, paging through catalogue edits and all-unknown filters passed");
 } catch (error) {
   if (node) {
     process.exitCode = 1;
