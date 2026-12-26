@@ -20,10 +20,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
       - uses: rknightion/.github/.github/actions/setup-uv@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: uv sync --locked
       - run: just hooks
       - run: just check
         env: {LEAK_SCAN_PUBLIC_ONLY: '1'}   # jobs that install dependencies never see private terms
+  search-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: rknightion/.github/.github/actions/setup-just@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version-file: .python-version}
+      - uses: rknightion/.github/.github/actions/setup-uv@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+      - run: docker pull paradedb/paradedb:18-v0.28.0
+      - run: just test-search
   bench:
     name: bench (${{ matrix.shard }} of 4)
     runs-on: ubuntu-latest
@@ -95,13 +116,13 @@ jobs:
     uses: rknightion/.github/.github/workflows/zizmor.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
   ci-success:
     if: ${{ always() }}
-    needs: [check, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
+    needs: [check, search-integration, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          RESULTS: ${{ needs.check.result }} ${{ needs.bench.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.search-integration.result }} ${{ needs.bench.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
           ACTIONLINT: ${{ needs.actionlint.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
