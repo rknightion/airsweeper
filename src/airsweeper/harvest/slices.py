@@ -11,6 +11,7 @@ from compression import zstd
 from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
+from stat import S_ISREG
 
 import numpy as np
 
@@ -137,7 +138,7 @@ def external(root: Path, meta: Meta, cut: dict, minimum_rate: int) -> tuple[Path
             or extra.get("source_centre_hz") != meta.centre_hz
         ):
             continue
-        data = read_meta(document, sequential=True)
+        data = read_meta(document, sequential=True, allow_missing_data=True)
         if datetime.fromisoformat(data.start) != datetime.fromisoformat(meta.start):
             continue
         if (
@@ -149,7 +150,13 @@ def external(root: Path, meta: Meta, cut: dict, minimum_rate: int) -> tuple[Path
         width = extra.get("flat_width_hz", 0)
         if 2 * abs(cut["hz"] - data.centre_hz) + cut["width"] > width:
             continue
-        choices.append((document, replace(data, scale=float(extra["scale"]), usable_hz=int(width))))
+        data = replace(data, scale=float(extra["scale"]), usable_hz=int(width))
+        try:
+            mode = (document.parent / data.file).stat().st_mode
+        except FileNotFoundError:
+            continue
+        if S_ISREG(mode):
+            choices.append((document, data))
     return min(choices, key=lambda v: v[1].rate_hz, default=None)
 
 

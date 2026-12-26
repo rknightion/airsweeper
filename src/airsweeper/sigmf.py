@@ -142,8 +142,12 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def read_meta(path: Path, *, sequential: bool = False) -> Meta:
-    """Read a single capture. Sequential imports allow unindexed zstd with unknown length."""
+def read_meta(path: Path, *, sequential: bool = False, allow_missing_data: bool = False) -> Meta:
+    """Read a single capture. Sequential imports allow unindexed zstd with unknown length.
+
+    When inspecting candidate sidecars, allow missing data to leave an inferred length at zero.
+    The caller must check that the resolved sample file is present before using the capture.
+    """
     name = path.name.removesuffix(".sigmf-meta")
     try:
         document = json.loads(path.read_text("utf-8"))
@@ -171,13 +175,15 @@ def read_meta(path: Path, *, sequential: bool = False) -> Meta:
         file_name = data.name
     samples = info.get("airsweeper:samples")
     if samples is None:
-        if not data.exists():
+        if not allow_missing_data and not data.exists():
             raise RecordingError(f"{file_name} is missing")
-        samples = (
-            0
-            if sequential and file_name.endswith(".zst")
-            else data.stat().st_size // (2 * DTYPES[format_].itemsize)
-        )
+        samples = 0
+        if not (sequential and file_name.endswith(".zst")):
+            try:
+                samples = data.stat().st_size // (2 * DTYPES[format_].itemsize)
+            except FileNotFoundError:
+                if not allow_missing_data:
+                    raise
     return Meta(
         name=name,
         format=format_,
