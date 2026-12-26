@@ -129,6 +129,10 @@ def reader_context(name: str) -> ReaderContext:
             amateur.RIGHT.get(mode, 0),
             adjacent=mode in amateur.CALLS,
         )
+    if name == "packet-dmr":
+        from airsweeper.listen_dmr import DATA_LOOKAHEAD
+
+        return ReaderContext(1, DATA_LOOKAHEAD, events.DmrJoin)
     if name in ("packet-pocsag", "packet-flex"):
         seconds = events.PageJoin.HISTORY_SECONDS
         return ReaderContext(seconds, seconds, events.PageJoin)
@@ -893,6 +897,13 @@ def _scan(
                     if saved and saved.get("warm_up"):
                         timings[request.decoder] += time.monotonic() - before
                         continue
+                    # Selective DMR replay replaces only the owned part of a cut.
+                    # Neither another checked burst nor fallback energy in the
+                    # bank overlap belongs to that replacement.
+                    replay_first = None
+                    if name == "packet-dmr" and saved:
+                        replay_first = round(histories[request].owned_since * meta.rate_hz)
+                        out = [event for event in out if event[1]["sample_offset"] >= replay_first]
                     # Uncertain pages stay local and cannot certify a find.
                     found = (
                         sum(bool(r.get("passed")) for _, r in out)
@@ -981,6 +992,10 @@ def _scan(
                                         and event[1]["duration_s"] < channel.seconds
                                     )
                                 ]
+                                if replay_first is not None:
+                                    unknown = [
+                                        e for e in unknown if e[1]["sample_offset"] >= replay_first
+                                    ]
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
                                 )

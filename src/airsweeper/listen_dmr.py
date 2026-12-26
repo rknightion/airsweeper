@@ -15,6 +15,9 @@ NAME = "dmr-data"
 VERSION = 6
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
+DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
+DATA_EDGE = 0.06  # One slot cycle, enough for the full burst and CACH at a cut.
+_PACKET_BLOCKS = (7, 8, 10)
 SYNCS = {
     "base station voice": 0x755FD7DF75F7,
     "base station data": 0xDFF57D75DF5D,
@@ -676,8 +679,99 @@ def _fields(raw, kind):
     return info
 
 
-def read(iq, rate, mode="dmr", *, privacy=None):
-    """Return rows timed at sync and the independent CRC pass and failure totals."""
+def _timed_bursts(iq, rate, data_before, data_after):
+    # A sync timestamp lies 11.25 ms after the burst starts; the CACH starts
+    # earlier still. Only recover data bursts clipped by an outer cut here.
+    edge = round(rate * DATA_EDGE)
+    end = len(iq) / rate
+    supplement = []
+    if data_before is not None and len(data_before):
+        head = data_before[-edge:]
+        for j, attrs, bits in _bursts(np.concatenate([head, iq[:edge]]), rate):
+            t = j / RATE - len(head) / rate
+            if 0 <= t < 0.02 and attrs["slot_type"] == 6:
+                supplement.append((t, attrs, bits))
+    if data_after is not None and len(data_after):
+        tail = iq[-edge:]
+        for j, attrs, bits in _bursts(np.concatenate([tail, data_after[:edge]]), rate):
+            t = (len(iq) - len(tail)) / rate + j / RATE
+            if end - 0.02 <= t < end and attrs["slot_type"] in (6, *_PACKET_BLOCKS):
+                supplement.append((t, attrs, bits))
+    for start in range(0, len(iq), 4 * rate):
+        pad = min(start, rate // 16)
+        part = iq[start - pad : start + 4 * rate + rate // 3]
+        bursts = (
+            (start / rate + delay, attrs, bits)
+            for j, attrs, bits in _bursts(part, rate)
+            if 0 <= (delay := j / RATE - pad / rate) < 4
+        )
+        local = [hit for hit in supplement if start / rate <= hit[0] < start / rate + 4]
+        if not local:
+            yield bursts
+            continue
+        normal = list(bursts)
+        for t, attrs, bits in local:
+            if not any(
+                b["slot_type"] == attrs["slot_type"] and abs(at - t) < 0.001 for at, b, _ in normal
+            ):
+                normal.append((t, attrs, bits))
+        yield sorted(normal, key=lambda hit: hit[0])
+
+
+def _data_block(pending, key, t, kind, dibits):
+    if key not in pending:
+        return
+    previous, header, parts = pending.pop(key)
+    if abs(t - previous - 0.06) > 0.004 or (header["packet_format"] == 0 and kind != 7):
+        return
+    chunk = _block(dibits, kind)
+    if chunk is None:
+        return
+    confirmed = header["packet_format"] == 3 or (
+        header["packet_format"] in (13, 14) and header["response"]
+    )
+    if confirmed and not _confirmed(chunk, kind, len(parts)):
+        return
+    parts.append(chunk)
+    if len(parts) < header["blocks"]:
+        pending[key] = t, header, parts
+    elif len({len(part) for part in parts}) == 1:
+        body = b"".join(p[2:] if confirmed else p for p in parts)
+        payload = _payload(header, body)
+        if payload is None:
+            return
+        if not payload.get("protected"):
+            header["blocks_hex"] = [p.hex() for p in parts]
+            header["block_check"] = "CRC-9 and serial" if confirmed else "message only"
+        header.update(payload)
+        header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[kind]
+
+
+def _finish_data(iq, rate, after, pending):
+    if not pending or after is None or not len(after):
+        return
+    end = len(iq) / rate
+    deadline = max(t + (h["blocks"] - len(parts)) * 0.064 for t, h, parts in pending.values())
+    need = min(DATA_LOOKAHEAD, deadline + DATA_EDGE - end)
+    if need <= 0:
+        return
+    tail = iq[-round(rate * DATA_EDGE) :]
+    origin = (len(iq) - len(tail)) / rate
+    for j, attrs, bits in _bursts(np.concatenate([tail, after[: round(rate * need)]]), rate):
+        t = origin + j / RATE
+        if t < end:
+            continue
+        kind = attrs["slot_type"]
+        if kind in _PACKET_BLOCKS:
+            _data_block(pending, (attrs.get("slot"), attrs["colour"]), t, kind, bits)
+        elif not (kind is None and bits is None) and kind != -1:
+            pending.pop((attrs.get("slot"), attrs["colour"]), None)
+        if not pending:
+            break
+
+
+def read(iq, rate, mode="dmr", *, privacy=None, data_before=None, data_after=None, data_owned=0.0):
+    """Return sync-timed rows and CRC totals. Optional guards belong only to packet data."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
     rows = []
@@ -685,15 +779,9 @@ def read(iq, rate, mode="dmr", *, privacy=None):
     pending = {}
     controls = {}
     calls, aliases, activity = {}, {}, {}
-    for start in range(0, len(iq), 4 * rate):
-        pad = min(start, rate // 16)
-        part = iq[start - pad : start + 4 * rate + rate // 3]
-        for j, attrs, dibits in _bursts(part, rate):
-            delay = j / RATE - pad / rate
+    for bursts in _timed_bursts(iq, rate, data_before, data_after):
+        for t, attrs, dibits in bursts:
             kind = attrs["slot_type"]
-            if not 0 <= delay < 4:
-                continue
-            t = start / rate + delay
             if kind == -1:
                 check = "four TACT, BPTC(68,36) and CRC-8"
                 first = max(0, round((t - 66 * SPS / RATE) * rate))
@@ -763,36 +851,12 @@ def read(iq, rate, mode="dmr", *, privacy=None):
                             ]
                 header.update(blocks_hex=[v.hex() for v in blocks], message_check="CRC-16")
                 continue
-            if kind in (7, 8, 10):
-                if key not in pending:
-                    continue
-                previous, header, parts = pending.pop(key)
-                if abs(t - previous - 0.06) > 0.004 or (header["packet_format"] == 0 and kind != 7):
-                    continue
-                chunk = _block(dibits, kind)
-                if chunk is None:
-                    continue
-                confirmed = header["packet_format"] == 3 or (
-                    header["packet_format"] in (13, 14) and header["response"]
-                )
-                if confirmed and not _confirmed(chunk, kind, len(parts)):
-                    continue
-
-                parts.append(chunk)
-                if len(parts) < header["blocks"]:
-                    pending[key] = t, header, parts
-                elif len({len(part) for part in parts}) == 1:
-                    body = b"".join(p[2:] if confirmed else p for p in parts)
-                    payload = _payload(header, body)
-                    if payload is None:
-                        continue
-                    if not payload.get("protected"):
-                        header["blocks_hex"] = [p.hex() for p in parts]
-                        header["block_check"] = "CRC-9 and serial" if confirmed else "message only"
-                    header.update(payload)
-                    header["data_rate"] = {7: "1/2", 8: "3/4", 10: "1"}[kind]
+            if kind in _PACKET_BLOCKS:
+                _data_block(pending, key, t, kind, dibits)
                 continue
             pending.pop(key, None)
+            if kind == 6 and t < data_owned:
+                continue
             if kind in (None, 1, 2):
                 check = "EMB, BPTC and LC sum"
                 if kind is None:
@@ -892,6 +956,7 @@ def read(iq, rate, mode="dmr", *, privacy=None):
                 and not fields.get("protected")
             ):
                 pending[key] = t, fields, []
+    _finish_data(iq, rate, data_after, pending)
     for _, _, fields in rows:
         for key in ("slot", "source", "destination", "group"):
             fields.setdefault(key, None)
