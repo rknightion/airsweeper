@@ -56,9 +56,10 @@ button:hover, a.button:hover { background: var(--wash); }
 .dot.named { background: var(--named); }
 .dot.unknown { background: var(--unknown); }
 .chart { position: relative; }
-.chart canvas { display: block; width: 100%; touch-action: pan-y; }
+.chart canvas:not([hidden]) { display: block; width: 100%; touch-action: pan-y; }
 .chart .select { position: absolute; top: 0; bottom: 0; background: var(--wash); border-inline: 1px solid var(--named); pointer-events: none; }
 .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 9px; font-size: 13px; line-height: 1.4; box-shadow: 0 2px 8px #0003; max-width: 300px; z-index: 2; }
+.spectrum-tip { width: max-content; max-width: min(300px, 100%); overflow-wrap: anywhere; }
 .tip b { font-weight: 620; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
