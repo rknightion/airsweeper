@@ -102,13 +102,14 @@ class Survey:
         temporary.replace(path)
 
     @classmethod
-    def load(cls, path: Path) -> Survey:
+    def load(cls, path: Path, *, include_waterfall: bool = True) -> Survey:
+        """Load a saved survey, leaving the waterfall empty when only summaries are needed."""
         with np.load(path, allow_pickle=False) as data:
             if int(data["version"]) != VERSION:
                 raise ValueError("the survey was made by another version")
             n = data["numbers"]
-            size = data["mean_db"].size
-            freqs = _freqs(int(n[0]), int(n[1]), size)
+            mean_db = data["mean_db"]
+            freqs = _freqs(int(n[0]), int(n[1]), mean_db.size)
             return cls(
                 centre_hz=int(n[0]),
                 rate_hz=int(n[1]),
@@ -119,11 +120,13 @@ class Survey:
                 burst_row_s=float(n[6]),
                 averages=float(n[7]),
                 freqs=freqs,
-                mean_db=data["mean_db"],
+                mean_db=mean_db,
                 floor_db=data["floor_db"],
                 max_db=data["max_db"],
-                waterfall_db=(data["waterfall"].astype(np.float32) / 1.5 - 150.0).astype(
-                    np.float16
+                waterfall_db=(
+                    (data["waterfall"].astype(np.float32) / 1.5 - 150.0).astype(np.float16)
+                    if include_waterfall
+                    else np.empty((0, 0), np.float16)
                 ),
                 burst_freqs=freqs.reshape(-1, GROUP).mean(axis=1),
             )

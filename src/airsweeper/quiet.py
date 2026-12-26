@@ -164,7 +164,9 @@ def slices(
                     diagnostics.operation(row["name"] + ".sigmf-meta", diagnostics.token()) as op,
                     diagnostics.phase("load"),
                 ):
-                    made = Survey.load(survey_path(folder.root, row["name"]))
+                    made = Survey.load(
+                        survey_path(folder.root, row["name"]), include_waterfall=False
+                    )
                     if op:
                         op.seconds = made.seconds
             except OSError, ValueError, KeyError:
