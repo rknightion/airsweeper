@@ -27,7 +27,7 @@ _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol A
         THEN c.destination END) AS tg,
     CASE WHEN NOT c.encrypted THEN c.mp3 END AS audio,
     CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,{cleaned} AS cleaned,
-    {speaker} AS speaker,m.conversation,m.ordinal,{copy} AS copy_of
+    {speaker} AS speaker,{saved_speaker} AS saved_speaker,m.conversation,m.ordinal,{copy} AS copy_of
     FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
 # Only used when the stored winner is hidden. The existing copy_of index bounds
 # this lookup to one duplicate set. Match _part's quality order and use its UTC
@@ -45,7 +45,7 @@ _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
         THEN e.fields->>'destination' END) AS tg,
     CASE WHEN NOT e.encrypted THEN c.mp3 END AS audio,
     CASE WHEN NOT e.encrypted THEN t.text END AS transcript,NULL AS cleaned,
-    m.speaker,m.conversation,m.ordinal,m.copy_of
+    m.speaker,FALSE AS saved_speaker,m.conversation,m.ordinal,m.copy_of
     FROM call c JOIN event e ON e.id=c.event_id JOIN protocol p ON p.id=e.protocol_id
     JOIN conversation_members m ON m.call=e.id
     LEFT JOIN document t ON t.event_id=e.id AND t.part='transcript'"""
@@ -73,19 +73,27 @@ _AUTOMATIC_TEXT = """CASE WHEN EXISTS (
 def _parts(db, pg, *, feed=False, hide=False, transcript=True):
     if pg:
         return _REPLICA
-    views = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='view'")}
     joins = ""
     speaker = "m.speaker"
+    saved_speaker = "FALSE"
     text = "NULL"
-    if transcript and "transcript_document" in views:
-        if "automatic_document" in views:
-            text = _AUTOMATIC_TEXT
-        else:
-            joins += " LEFT JOIN transcript_document t ON t.call=c.id"
-            text = "t.text"
-    if "transcript_speakers" in views:
-        joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
-        speaker = "coalesce(s.label,m.speaker)"
+    if transcript:
+        objects = dict(
+            db.execute("""SELECT name,type FROM sqlite_schema WHERE type IN ('table','view')
+                AND name IN ('transcript_document','automatic_document','transcript_speakers')""")
+        )
+        if objects.get("transcript_document") == "view":
+            if objects.get("automatic_document") == "view":
+                text = _AUTOMATIC_TEXT
+            else:
+                joins += " LEFT JOIN transcript_document t ON t.call=c.id"
+                text = "t.text"
+        if objects.get("transcript_speakers") in ("table", "view"):
+            joins += (
+                " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
+            )
+            speaker = "coalesce(s.label,m.speaker)"
+            saved_speaker = "s.label IS NOT NULL"
     cached = db.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted'").fetchone()
     copy = "m.copy_of"
     where = ""
@@ -103,6 +111,7 @@ def _parts(db, pg, *, feed=False, hide=False, transcript=True):
         _LOCAL.format(
             joins=joins,
             speaker=speaker,
+            saved_speaker=saved_speaker,
             transcript=text,
             cleaned="c.cleaned" if cached else "NULL",
             copy=copy,
@@ -192,11 +201,25 @@ def _search(db, pg, query, root):
     for key, start, stop, reason, uncertain in hits[:PAGE]:
         parts = []
         for row in db.execute(
-            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,tg,transcript,audio,copy_of,encrypted,cleaned
+            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,saved_speaker,tg,transcript,audio,copy_of,encrypted,cleaned
             FROM parts WHERE conversation={mark} ORDER BY ordinal""",
             (key,),
         ):
-            utc, hz, mode, slot, seconds, speaker, tg, text, audio, copy, encrypted, cleaned = row
+            (
+                utc,
+                hz,
+                mode,
+                slot,
+                seconds,
+                speaker,
+                saved,
+                tg,
+                text,
+                audio,
+                copy,
+                encrypted,
+                cleaned,
+            ) = row
             parts.append(
                 {
                     "utc": _stamp(utc),
@@ -205,6 +228,7 @@ def _search(db, pg, query, root):
                     "slot": slot,
                     "seconds": seconds,
                     "speaker": speaker,
+                    "saved_speaker": bool(saved),
                     "group": tg,
                     "transcript": text,
                     "copy": copy is not None,
