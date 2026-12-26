@@ -348,10 +348,19 @@ or mark earlier intervals complete. Missing required files leave the
 affected selection unavailable.
 
 The default tries an optional cached pair, then a covering version 3 SigMF slice
-under `--slices DIRECTORY` if given, then the source. Use `--read-from cache`,
-`--read-from slice` or `--read-from original` to require one. A slice must
-match the parent, sample clock, time origin and complete passband. Filtering
-a wider slice can move individual detections by a few samples. Unindexed
+under `--slices DIRECTORY` if given, then the source if no matching slice is found.
+Use `--read-from cache`, `--read-from slice` or `--read-from original` to require
+one. The source must have at least the indexed cut's sample rate and any higher
+minimum required by the selected reader. `packet-dme` and `gen2-query` require
+2 MS/s; `dvbt-tps` requires the original recording's rate. For satellite
+readers, the minimum is 64000 samples/s for `packet-sat-telemetry`, 96000 for
+`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium` and
+240000 for `packet-lrpt`. An insufficient cache is skipped in automatic mode.
+If the required source is unavailable or too slow, the interval remains
+unavailable and can be retried with a suitable source.
+
+A slice must match the parent, sample clock, time origin and complete passband.
+Filtering a wider slice can move individual detections by a few samples. Unindexed
 zstd needs the preceding stream, so its byte estimate allows the whole file.
 Keep the local `intervals` index even when copying the IQ elsewhere.
 For new index entries the slice must carry the same parent SHA-256, source

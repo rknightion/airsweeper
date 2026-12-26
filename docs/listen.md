@@ -466,8 +466,13 @@ For dsd-fme the first call follows RF onset or the first sync after a long
 carrier. A unique checked DMR link header takes precedence (`time_basis=link`).
 Without one, later WAVs in a slot use elapsed audio. Their `time_basis=elapsed`
 is an estimate within the transmission from `onset_utc` for `time_window_s`,
-since audio can omit pauses. Checked DSD positions use matching native frames
-or a transmission range. FreeDV has a Codec2 loopback test only in this tree.
+since audio can omit pauses. An untimed encryption indication that cannot be
+matched to one call gets a separate metadata row with `time_basis=range`.
+Its time marks the transmission window start, not a call onset, and
+`time_window_s` gives the window length. Audio whose encryption state is
+unknown is kept. Checked DSD positions use matching native frames or a
+transmission range. Tests of this attribution use synthetic input and decoder
+stand-ins. FreeDV has a Codec2 loopback test only in this tree.
 
 ## Voice synthesis on Linux
 
