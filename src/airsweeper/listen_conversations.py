@@ -242,6 +242,10 @@ def _rebuild(db, replica, overrides):
             m.call,m.copy_of,m.speaker,m.gap_seconds,e.t,e.seconds,e.freq_hz,c.mp3
           FROM conversations g JOIN conversation_members m ON m.conversation=g.id
           JOIN event e ON e.id=m.call JOIN call c ON c.event_id=m.call""")
+    else:
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS conversation_member_copy ON conversation_members(copy_of)"
+        )
     db.execute("DELETE FROM conversations")
     mark = "%s" if replica else "?"
     values = ",".join([mark] * 6)
