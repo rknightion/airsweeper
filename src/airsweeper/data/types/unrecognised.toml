@@ -1,4 +1,4 @@
-# Types that are known to exist but that nothing here can recognise yet. "What it knows" on the page lists them.
+# A sweep does not name these types. Some have readers for a channel you select.
 
 [hfdl]
 label = "HFDL"
@@ -6,7 +6,7 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Aircraft data link on short wave."
-reason = "It is below 24 MHz, where most of these radios need extra hardware."
+reason = "The supported radios cannot tune to HFDL channels below 24 MHz."
 
 [navtex]
 label = "NAVTEX"
@@ -21,8 +21,8 @@ label = "DRM"
 kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
-description = "Digital radio on short, medium and long wave."
-reason = "It is below the tuning range of the supported radios."
+description = "Digital radio on long, medium and short wave and at VHF."
+reason = "The radios cannot tune below 24 MHz. In range, the sweep does not check the DRM frame pattern."
 
 [wspr]
 label = "WSPR"
@@ -30,7 +30,7 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "Very weak and slow amateur beacons."
-reason = "Each transmission lasts almost two minutes, longer than a recording."
+reason = "A transmission lasts nearly two minutes, longer than a typical sweep recording. You can select WSPR when listening."
 
 [ft4]
 label = "FT4"
@@ -38,7 +38,7 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "A faster relative of FT8, used in contests."
-reason = "No detector has been written."
+reason = "You can select FT4 when listening. The sweep checks FT8 timing and tones, not the faster four-tone FT4 pattern."
 
 [js8]
 label = "JS8Call"
@@ -46,7 +46,7 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "Keyboard messages based on FT8."
-reason = "No detector has been written."
+reason = "You can select JS8 when listening. The sweep does not check the sync patterns for its different speeds."
 
 [olivia]
 label = "Olivia and other MFSK"
@@ -54,7 +54,7 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "Keyboard modes with many tones."
-reason = "No detector has been written."
+reason = "You can select an Olivia tone count and bandwidth when listening. Those settings alone do not identify the mode."
 
 [amateur-tv]
 label = "Amateur television"
@@ -62,31 +62,31 @@ kind = "signal"
 parent = "amateur"
 recognition = "none"
 description = "Analogue or DVB-S pictures sent by radio amateurs."
-reason = "No detector has been written."
+reason = "The picture format alone does not tell you whether the transmitter is an amateur station."
 
 [freedv]
 label = "FreeDV"
 kind = "signal"
 parent = "amateur"
 recognition = "none"
-description = "Digital voice for short wave."
-reason = "No detector has been written."
+description = "Digital voice for amateur radio."
+reason = "FreeDV has several modes. The sweep does not check their different frame patterns."
 
 [tetrapol]
 label = "TETRAPOL"
 kind = "signal"
 parent = "digital-voice"
 recognition = "none"
-description = "French trunked radio, used by some police and armies."
-reason = "No detector has been written."
+description = "Trunked radio for public safety and military use."
+reason = "TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it."
 
 [iden]
 label = "iDEN"
 kind = "signal"
 parent = "digital-voice"
 recognition = "none"
-description = "An older American trunked phone and radio system."
-reason = "It is not used in Europe and has not been studied."
+description = "An older trunked phone and radio system."
+reason = "The mobile network checks do not cover iDEN signalling."
 
 [provoice]
 label = "ProVoice"
@@ -94,7 +94,7 @@ kind = "signal"
 parent = "digital-voice"
 recognition = "none"
 description = "Digital voice on EDACS networks."
-reason = "No open description of it was found."
+reason = "The EDACS check identifies the control channel, not the voice format on a traffic channel."
 
 [tetra-dmo]
 label = "TETRA direct mode"
@@ -102,7 +102,7 @@ kind = "signal"
 parent = "digital-voice"
 recognition = "none"
 description = "TETRA radios talking without a network."
-reason = "It is seen as a TETRA waveform but not told apart."
+reason = "The sweep checks for bursts to and from a base station, not the sync pattern for direct calls."
 
 [dect]
 label = "DECT"
@@ -126,7 +126,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Short messages from satellites at 137 MHz."
-reason = "No detector has been written."
+reason = "Other satellite signals share this band. The sweep does not check Orbcomm frame timing."
 
 [inmarsat-aero]
 label = "Inmarsat Aero"
@@ -134,7 +134,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Aircraft messages by satellite."
-reason = "No detector has been written."
+reason = "The Inmarsat-C check does not cover this aircraft data link."
 
 [inmarsat-bgan]
 label = "Inmarsat BGAN"
@@ -142,15 +142,15 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Satellite internet at 1.5 GHz."
-reason = "No detector has been written."
+reason = "The Inmarsat-C check does not identify BGAN frames on the same band."
 
 [thuraya]
 label = "Thuraya"
 kind = "signal"
 parent = "satellite"
 recognition = "none"
-description = "Satellite phones over Europe, Africa and Asia."
-reason = "No detector has been written."
+description = "Satellite phone service."
+reason = "Other satellite services share the band. The sweep does not check Thuraya signalling."
 
 [globalstar]
 label = "Globalstar"
@@ -158,7 +158,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Satellite phones and trackers."
-reason = "No detector has been written."
+reason = "The sweep does not check the spreading codes used by Globalstar transmitters."
 
 [argos]
 label = "Argos"
@@ -166,7 +166,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Trackers for animals and buoys at 401.6 MHz."
-reason = "No detector has been written."
+reason = "Burst timing alone does not identify a tracker. The sweep does not check the Argos message format."
 
 [hrpt]
 label = "HRPT"
@@ -174,7 +174,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Full-quality weather satellite pictures near 1.7 GHz."
-reason = "It needs a dish that follows the satellite."
+reason = "Reception usually needs a directional aerial that follows the satellite."
 
 [goes-hrit]
 label = "HRIT"
@@ -182,7 +182,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Pictures from weather satellites that stay in one place."
-reason = "It needs a dish."
+reason = "Reception usually needs a dish aimed at the satellite."
 
 [cubesat]
 label = "Small satellite telemetry"
@@ -190,7 +190,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "Many different formats, mostly at 145 and 435 MHz."
-reason = "Each satellite uses its own format. Most show up as packet radio or as unknown."
+reason = "Satellites use several formats. A packet radio frame alone does not identify a satellite."
 
 [gnss]
 label = "Navigation satellites"
@@ -198,7 +198,7 @@ kind = "signal"
 parent = "satellite"
 recognition = "none"
 description = "GPS, Galileo, GLONASS and BeiDou."
-reason = "They are weaker than the noise and need a special aerial."
+reason = "The sweep does not search for each satellite’s spreading code below the noise level."
 
 [nb-iot]
 label = "NB-IoT"
@@ -206,7 +206,7 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "Narrow mobile network channel for meters and sensors."
-reason = "No detector has been written."
+reason = "The LTE check does not look for the narrowband sync signals used by NB-IoT."
 
 [lte-m]
 label = "LTE-M"
@@ -214,7 +214,7 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "Mobile network service for devices, inside an LTE carrier."
-reason = "It is hidden inside LTE."
+reason = "Recognising an LTE carrier does not show whether it carries LTE-M traffic."
 
 [umts]
 label = "UMTS (3G)"
@@ -222,15 +222,15 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "Third-generation mobile networks."
-reason = "UK networks have closed. No detector has been written."
+reason = "The mobile network checks do not cover the 3G UMTS waveform."
 
 [cdma2000]
 label = "CDMA2000"
 kind = "signal"
 parent = "mobile-network"
 recognition = "none"
-description = "American third-generation networks."
-reason = "They have closed almost everywhere."
+description = "Third-generation mobile networks using CDMA2000."
+reason = "The mobile network checks do not cover the 3G CDMA2000 waveform."
 
 [mobile-uplink]
 label = "Mobile phone transmissions"
@@ -246,7 +246,7 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "The same system as GSM, on a higher band."
-reason = "It is above the tuning range of the supported radios."
+reason = "The base station downlink is above the tuning range of the supported radios."
 
 [dvb-s]
 label = "DVB-S and DVB-S2"
@@ -254,39 +254,39 @@ kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
 description = "Satellite television."
-reason = "It is above the tuning range without a dish."
+reason = "Satellite TV reception usually needs a dish and a converter to bring the signal into range."
 
 [atsc]
 label = "ATSC"
 kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
-description = "American digital television."
-reason = "No detector has been written."
+description = "Terrestrial digital television."
+reason = "The digital television checks cover DVB-T and DVB-T2, not ATSC."
 
 [isdb-t]
 label = "ISDB-T"
 kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
-description = "Japanese and South American digital television."
-reason = "No detector has been written."
+description = "Terrestrial digital television."
+reason = "The digital television checks cover DVB-T and DVB-T2, not ISDB-T."
 
 [hd-radio]
 label = "HD Radio"
 kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
-description = "American digital radio beside FM stations."
-reason = "No detector has been written."
+description = "Digital radio alongside an analogue broadcast."
+reason = "The FM broadcast check does not identify the digital sidebands."
 
 [analogue-tv]
 label = "Analogue television"
 kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
-description = "PAL, SECAM or NTSC pictures, now mostly from cameras and old senders."
-reason = "No detector has been written."
+description = "PAL, SECAM or NTSC pictures."
+reason = "The sweep checks slow-scan pictures, not the line and field timing of analogue television."
 
 [wifi]
 label = "Wi-Fi"
@@ -310,7 +310,7 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Smart home networks at 2.4 GHz. Smart meters near 868 MHz are a type of their own."
-reason = "No detector has been written."
+reason = "The 2.4 GHz channels are above the tuning range of the supported radios."
 
 [homematic]
 label = "Homematic, EnOcean and similar"
@@ -318,7 +318,7 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Home automation at 868 MHz."
-reason = "Some are named by rtl_433. The rest show up as FSK devices."
+reason = "You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol."
 
 [rfid-uhf]
 label = "UHF RFID reader"
@@ -326,7 +326,7 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Readers of goods tags at 865 to 868 MHz."
-reason = "No detector has been written."
+reason = "The sweep does not check the pulse timing and checksum of a reader’s Gen2 Query command."
 
 [wisun]
 label = "Wi-SUN"
@@ -334,15 +334,15 @@ kind = "signal"
 parent = "short-range-device"
 recognition = "none"
 description = "Mesh networks for meters and street lights."
-reason = "No detector has been written."
+reason = "Other networks also use SUN-FSK. Identifying that waveform does not establish that the network is Wi-SUN."
 
 [smart-meter-uk]
 label = "UK smart meter long-range radio"
 kind = "signal"
 parent = "data"
 recognition = "none"
-description = "Meters in the north of Great Britain at 412 to 424 MHz."
-reason = "No detector has been written."
+description = "Long-range links for meters at 412 to 424 MHz."
+reason = "The smart meter Zigbee check covers the home network, not the long-range link."
 
 [frmcs]
 label = "FRMCS"
@@ -350,7 +350,7 @@ kind = "signal"
 parent = "mobile-network"
 recognition = "none"
 description = "The 5G system that will replace GSM-R."
-reason = "It is not on air yet."
+reason = "A 5G signal alone does not identify a railway network."
 
 [mode-ac]
 label = "Mode A and C replies"
@@ -358,7 +358,7 @@ kind = "signal"
 parent = "aviation"
 recognition = "none"
 description = "Older radar transponder replies."
-reason = "They have no check, so they cannot be told from noise pulses with certainty."
+reason = "The replies have no checksum. Pulse spacing alone cannot rule out unrelated pulses."
 
 [marker-beacon]
 label = "ILS marker beacon"
@@ -366,7 +366,7 @@ kind = "signal"
 parent = "aviation"
 recognition = "none"
 description = "A beam at 75 MHz that aircraft pass over on approach."
-reason = "It is only heard straight above the beacon."
+reason = "The beam points upwards. The ILS check looks for guidance tones, not the marker’s keyed tone."
 
 [ndb]
 label = "Non-directional beacon"
@@ -381,8 +381,8 @@ label = "VDL mode 4"
 kind = "signal"
 parent = "aviation"
 recognition = "none"
-description = "Aircraft position link used in parts of Scandinavia."
-reason = "No detector has been written."
+description = "Aircraft position data link."
+reason = "The VDL mode 2 check does not cover this aircraft data link."
 
 [wind-radar]
 label = "Wind profiler and meteor radar"
@@ -390,15 +390,15 @@ kind = "signal"
 parent = "weather-balloon"
 recognition = "none"
 description = "Wind profilers and meteor radars between 30 and 65 MHz."
-reason = "No detector has been written."
+reason = "A repeating radar pulse pattern alone does not tell you what the radar measures."
 
 [vdes]
 label = "VDES"
 kind = "signal"
 parent = "data"
 recognition = "none"
-description = "The newer, faster relative of AIS."
-reason = "No detector has been written."
+description = "Maritime data links that include AIS."
+reason = "An AIS signal alone does not identify the additional VDES data channels."
 
 [epirb-ais]
 label = "AIS search beacons"
@@ -414,7 +414,7 @@ kind = "signal"
 parent = "digital-broadcast"
 recognition = "none"
 description = "More data carriers beside RDS on FM stations."
-reason = "No detector has been written."
+reason = "The FM broadcast check reads the original RDS carrier, not the extra RDS2 carriers."
 
 [spread-spectrum]
 label = "Spread-spectrum links"
@@ -422,4 +422,4 @@ kind = "signal"
 parent = "data"
 recognition = "none"
 description = "Signals spread so thin that they look like noise."
-reason = "Without the code they cannot be told from noise."
+reason = "The sweep does not search for arbitrary spreading codes in the noise."
