@@ -12,7 +12,7 @@ import resource
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,7 +110,8 @@ class Analyser:
         self.catalogue.close()
         self._lock.close()
 
-    def run(self, once: bool = False) -> None:
+    def run(self, once: bool = False, *, on_analysed: Callable[[], None] | None = None) -> None:
+        """Notify the caller after each successful examination when requested."""
         self._merge()
         while True:
             self._start("prepare", "ready", "preparing", self.preparers)
@@ -123,7 +124,7 @@ class Analyser:
                     return
                 time.sleep(1.0)
             for child in list(self.children):
-                self._watch(child)
+                self._watch(child, on_analysed)
             time.sleep(0.05)
 
     def _merge(self) -> None:
@@ -191,7 +192,7 @@ class Analyser:
             mhz = row["centre_hz"] / 1e6
             self.children.append(_Child(process, kind, row["id"], row["name"], limit, mhz))
 
-    def _watch(self, child: _Child) -> None:
+    def _watch(self, child: _Child, on_analysed: Callable[[], None] | None = None) -> None:
         code = child.process.poll()
         path = step_path(self.folder, child.name, child.kind)
         try:
@@ -230,6 +231,8 @@ class Analyser:
                     raw.unlink(missing_ok=True)
             else:
                 self.merge_pending = True  # even an empty re-analysis may remove old signals
+                if on_analysed is not None:
+                    on_analysed()
             remove_oldest(self.folder, self.config, self.catalogue)
             return
         step = said.split("|", 1)[-1]

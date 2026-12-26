@@ -84,16 +84,22 @@ class Recorder:
         for path in folder.recordings.glob(f"*_{radio.label}.part"):
             path.unlink()  # a capture that never finished; the plan repeats it
 
-    def run(self, passes: Sequence[PassPlan]) -> None:
+    def run(
+        self,
+        passes: Sequence[PassPlan],
+        *,
+        on_recorded: Callable[[int, int], None] | None = None,
+    ) -> None:
+        """Report each new recording's place and total within its pass when requested."""
         for plan in passes:
-            self._pass(plan)
+            self._pass(plan, on_recorded)
         self._status("finished", "every pass is recorded")
         self.catalogue.close()
 
     def _status(self, state: str, detail: str) -> None:
         self.catalogue.status(f"record:{self.radio.label}", state, detail)
 
-    def _pass(self, plan: PassPlan) -> None:
+    def _pass(self, plan: PassPlan, on_recorded: Callable[[int, int], None] | None) -> None:
         everything = slices(plan, self.everyone)
         settings = json.dumps({"pass": asdict(plan), "slices": len(everything)}, sort_keys=True)
         pass_id = self.catalogue.open_pass(plan.name, settings)
@@ -121,6 +127,8 @@ class Recorder:
                         diagnostics.phase("capture"),
                     ):
                         self._one(plan, pass_id, item, visit, part, seconds, gains[item.centre_hz])
+                    if on_recorded is not None:
+                        on_recorded(at, total)
         expected = len(everything) * plan.visits * len(lengths)
         if len(self.catalogue.recorded(pass_id)) >= expected:
             self.catalogue.finish_pass(pass_id)
