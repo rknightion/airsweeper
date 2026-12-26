@@ -1,0 +1,9 @@
+# Invented example, not a frequency allocation. Replace it with your own bands.
+[[band]]
+low_hz = 70_450_000        # included, in whole Hz
+high_hz = 70_550_000       # not included, in whole Hz
+name = "Synthetic test band"
+types = ["nfm-voice"]     # optional type IDs from `airsweeper detectors`
+# raster_hz = 12_500       # optional channel step; omit if there is no fixed step
+# offset_hz = 6_250        # optional shift of the channel grid, in Hz
+source = "Generated example"  # cite the document your real band is based on

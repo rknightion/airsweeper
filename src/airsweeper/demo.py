@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from airsweeper.taxonomy import load as load_types
 
 SETTINGS = """# Made by "airsweeper demo". Every signal in this folder is invented.
 country = "{country}"
-
+{bandplan}
 [storage]
 reserve_gb = 1
 
@@ -37,15 +38,27 @@ ranges_mhz = {ranges}
 
 
 def run(
-    root: Path, seconds: float, web: bool, country: str | None = None, check: bool = False
+    root: Path,
+    seconds: float,
+    web: bool,
+    country: str | None = None,
+    check: bool = False,
+    *,
+    bandplan: Path | None = None,
 ) -> int:
     folder = Folder(root)
     folder.make()
     if country is None:
         country = "uk" if "uk" in packs.available() else "generic"
     ranges = [list(pair) for pair in demo_ranges()]
+    path_setting = (
+        f"bandplan = {json.dumps(str(bandplan), ensure_ascii=False)}\n" if bandplan else ""
+    )
     folder.config.write_text(
-        SETTINGS.format(country=country, seconds=float(seconds), ranges=ranges), encoding="utf-8"
+        SETTINGS.format(
+            country=country, bandplan=path_setting, seconds=float(seconds), ranges=ranges
+        ),
+        encoding="utf-8",
     )
     config = load(folder.config)
     radio = config.radios[0]

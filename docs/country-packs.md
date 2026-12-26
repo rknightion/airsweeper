@@ -1,42 +1,59 @@
 ---
-description: What a country pack holds and how to add one.
+description: Write, check and use your own band plan without changing the installed package.
 kind: guide
-reader: contributor
+reader: operator
 ---
 
-# Country packs
+# Band plans and country packs
 
-A pack is a folder in `src/airsweeper/data/packs/`. Its name is what goes after `--country`. Only the first file is needed.
+Use a local band plan to name frequency ranges that the bundled plans do not cover. You can use the same file for sweep planning, analysis and the page.
 
-| File | Holds |
-| --- | --- |
-| `bandplan.toml` | who uses which frequencies, with the types to expect |
-| `channels.toml` | names of single channels, such as marine channel 16 |
-| `allocations.json` | the national table of allocations |
-| `register.csv.zst` | a reduced public licence register |
-| `NOTICE.md` | where each file comes from and its terms |
+## Write a plan
 
-## The band plan
+Copy the [commented template](https://github.com/rknightion/airsweeper/blob/main/docs/examples/bandplan.toml) to a file outside the installed package, such as `plans/local.toml` in your data folder. Its labels and ranges are invented, not allocations.
 
-```toml
-[[band]]
-low_hz = 156_000_000
-high_hz = 162_050_000
-name = "Marine VHF"
-types = ["nfm-voice", "ais", "dsc"]
-raster_hz = 12_500
-source = "ITU Radio Regulations, Appendix 18"
-```
+Each `[[band]]` table needs a name and a range in whole Hz. The lower bound is included and the upper bound is not. Bands can touch but must not overlap. Gaps are fine.
 
-Bands must not overlap. `types` are ids from `airsweeper detectors`. `raster_hz` is the channel step, and is what lets the plan suggest a name for a signal that no detector recognised. Leave it out where channels have no fixed step. Such a name is never more than "likely".
+You can list expected type IDs from `airsweeper detectors`. With no fixed channel step, the plan can give a hint, but not a likely name on its own. A positive `raster_hz`, with an optional `offset_hz` to shift the channel grid, lets it suggest a likely name when the measured waveform also fits. A plan never gives a measured or decoded name.
 
-`source` names the public document. Do not copy from a database whose terms forbid it. That rules out RadioReference.
+## Check and use it
 
-## Check it
+From the folder that contains the file you want to check, run:
 
 ```sh
-just test
-uv run airsweeper demo --country NAME
+airsweeper check-bandplan --bandplan local.toml
 ```
 
-A pack must not hold anything about people. If you add a register, leave out every licence that is held by a person.
+This lists the ranges and their names without opening a radio or writing to the catalogue. If a band is wrong, the message names the file, the entry and the reason. A syntax error gives its position when available.
+
+To keep using the file, put it in your data folder as `plans/local.toml` and add this above any tables in `config.toml`:
+
+```toml
+bandplan = "plans/local.toml"
+```
+
+A relative setting is read from the **data folder**, even if `--config` points elsewhere. `--bandplan FILE` overrides that setting for one command and resolves relative paths from the working directory. Leave both unset to use the band plan in the `country` pack. An external plan replaces its bands, not its channel names, allocation table or licence register.
+
+`airsweeper plan` shows the local bands that overlap the sweep. `airsweeper analyse` uses the selected plan for new results, and the page shows its bands. Restart the running processes after editing the file. To apply new naming hints to evidence already in the catalogue, run `airsweeper reanalyse --names` with the same settings.
+
+### Under Compose
+
+Keep the file under `/data` in the container, or add a read-only bind mount to the `airsweeper` service's existing `volumes` list:
+
+```yaml
+- ./plans:/plans:ro
+```
+
+With that mount, a file at `./plans/local.toml` on the host is `/plans/local.toml` inside the container. Make sure the container can read it, then check and select the **container** path:
+
+```sh
+docker compose run --rm airsweeper check-bandplan --bandplan /plans/local.toml
+```
+
+Set `bandplan = "/plans/local.toml"` in the `config.toml` under `/data` and restart the service. Host paths that are not mounted into the container are not visible to it.
+
+## Contribute a plan
+
+Cite the source for each band and confirm that its terms allow redistribution. Use published documents and omit personal data. Do not copy from a database whose terms forbid it, such as RadioReference.
+
+A bundled country pack is a folder under [`src/airsweeper/data/packs/`](https://github.com/rknightion/airsweeper/tree/main/src/airsweeper/data/packs). Its `bandplan.toml` uses the same schema as your local file. Before proposing a pack, check that file with `check-bandplan` and add a `NOTICE.md` explaining its sources and terms. Channel names, allocations and licence registers are separate reference files; you do not need them to contribute a band plan.

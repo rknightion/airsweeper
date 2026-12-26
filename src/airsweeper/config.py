@@ -83,6 +83,11 @@ class Config:
     location: Location | None = None
     radios: tuple[Radio, ...] = ()
     passes: tuple[PassPlan, ...] = DEFAULT_PASSES
+    bandplan: str = ""
+
+    def bandplan_file(self, data: Path) -> Path | None:
+        """Find the optional band plan relative to the data folder."""
+        return data / self.bandplan if self.bandplan else None
 
 
 # The file says [[radio]] and [[pass]], which read better there than the plural names.
@@ -112,7 +117,7 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
     if is_dataclass(hint):
         if not isinstance(value, dict):
             raise ConfigError(f"{where} must be a table")
-        return _build(hint, value, where)
+        return read_table(hint, value, where)
     if hint is float and isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     if not isinstance(value, hint) or (isinstance(value, bool) and hint is not bool):
@@ -120,7 +125,9 @@ def _convert(value: Any, hint: Any, where: str) -> Any:
     return value
 
 
-def _build(cls: Any, raw: dict[str, Any], where: str) -> Any:
+def read_table[T](cls: type[T], raw: dict[str, Any], where: str) -> T:
+    """Read a dataclass settings table, rejecting missing, unknown or mistyped fields."""
+    assert is_dataclass(cls)
     hints = get_type_hints(cls)
     names = {FILE_NAMES.get(f.name, f.name): f for f in fields(cls)}
     unknown = sorted(set(raw) - set(names))
@@ -172,6 +179,6 @@ def load(path: Path | None) -> Config:
         raw = tomllib.loads(path.read_text("utf-8"))
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{path.name}: {error}") from error
-    config = _build(Config, raw, "")
+    config = read_table(Config, raw, "")
     _check(config)
     return config
