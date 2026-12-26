@@ -449,12 +449,17 @@ class SensorOverlap:
             if kind == "messages" and row.get("passed") and row.get("check"):
                 fingerprint = row.pop("_sensor_fingerprint", None)
                 if first <= at < stop:
-                    key = at, fingerprint or _sensor_fingerprint(row["decoded"])
-                    # Record the full read, not just the extra copies it contributed.
-                    current[key] += 1
-                    if at < overlap_stop and self.previous[key]:
-                        self.previous[key] -= 1
-                        continue
+                    fields = row.get("decoded")
+                    if not fingerprint and isinstance(fields, dict) and fields:
+                        fingerprint = _sensor_fingerprint(fields)
+                    # A check and a timestamp do not identify a payloadless report.
+                    if fingerprint:
+                        key = at, fingerprint
+                        # Record the full read, not just the extra copies it contributed.
+                        current[key] += 1
+                        if at < overlap_stop and self.previous[key]:
+                            self.previous[key] -= 1
+                            continue
             kept.append((kind, row))
         self.first, self.stop, self.previous = first, stop, current
         return kept
@@ -516,7 +521,7 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
-        if decoder == SENSOR and not retain:
+        if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
