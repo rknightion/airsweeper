@@ -115,6 +115,18 @@ private mount. It reads the call rows and matching checked text directly from
 each closed database. It skips previously accepted jobs. A withdrawn or replaced
 attempt requires a new copy of the seed. The previous page survives a failed run.
 
-Listening copies are detected on import and checked again on playback. The seed
-retains its transcripts. For later speech results use the event key to join text
-to the snapshot during a future refresh. Local numeric call IDs change on import.
+Listening copies are detected on import and checked again on playback.
+
+To refresh later text, pass `--transcripts PATH` to `airsweeper.listen_shared`.
+Use a separate private SQLite listen store containing the calls that the text
+belongs to. The feed reads it without changing it, even when no recordings are
+added. It matches exactly by call event key, not by the store's numeric IDs.
+Point it at the text for the accepted calls. It does not take audio from this store.
+
+A call in the transcript source replaces any earlier text for that key. If the
+source has no accepted document for the call, the feed removes its older text.
+Calls outside the source keep their text. Encrypted calls keep metadata only.
+Omitting the option preserves the text already in the CSV snapshot. A release
+rebuild starts from its frozen seed each time, so supply the source again to
+include later text. If a supplied source cannot be read, the previous page stays
+available.

@@ -48,7 +48,9 @@ def _seed(db, jobs, legacy):
         ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
     """)
     copies = {p.name for p in (legacy / "audio").iterdir() if p.name.endswith(".listening.mp3")}
-    for cid, audio in db.execute("SELECT id,mp3 FROM calls WHERE mp3 IS NOT NULL"):
+    for cid, audio in db.execute(
+        "SELECT id,mp3 FROM calls WHERE mp3 IS NOT NULL AND NOT encrypted"
+    ):
         path = legacy / "audio" / Path(audio).name
         db.execute(
             "UPDATE calls SET mp3=?,cleaned=? WHERE id=?",
@@ -117,7 +119,30 @@ def _append(db, folder, digest, layers=None):
                     seen.add(mid)
 
 
-def _rebuild(index, seed, output, root, legacy):
+def _refresh_documents(db, transcripts):
+    db.execute("DELETE FROM documents WHERE call IN (SELECT id FROM calls WHERE encrypted)")
+    if transcripts is None:
+        return
+    db.execute("ATTACH DATABASE ? AS speech", (transcripts.resolve().as_uri() + "?mode=ro",))
+    views = {
+        row[0] for row in db.execute("SELECT name FROM speech.sqlite_schema WHERE type='view'")
+    }
+    # Use the source's published view for warning, ordering and reviewed fallback.
+    # Its numeric IDs identify documents only inside that source.
+    join, text = "", "NULL"
+    if "automatic_document" in views:
+        join, text = "LEFT JOIN speech.automatic_document d ON d.call=s.id", "d.text"
+    elif "transcript_document" in views:
+        join, text = "LEFT JOIN speech.transcript_document d ON d.call=s.id", "d.text"
+    # A source call without a current document withdraws any older text for that
+    # key. Calls outside the source are not touched.
+    db.execute(f"""INSERT OR REPLACE INTO documents
+        SELECT c.id,CASE WHEN NOT s.encrypted THEN {text} END FROM calls c
+        JOIN speech.calls s ON c.event_key=s.event_key {join} WHERE NOT c.encrypted""")
+    db.execute("DELETE FROM documents WHERE text IS NULL")
+
+
+def _rebuild(index, seed, output, root, legacy, transcripts):
     jobs = json.loads(index.read_bytes())["recordings"]
     if seed.resolve() == output.resolve() or len({job["ordinal"] for job in jobs}) != len(jobs):
         raise ValueError("expected a separate seed and unique recordings")
@@ -129,13 +154,14 @@ def _rebuild(index, seed, output, root, legacy):
         stage = Path(tmp) / "next.db"
         stage.touch(mode=0o600)
         shutil.copyfile(seed, stage)
-        with closing(sqlite3.connect(stage)) as db:
+        with closing(sqlite3.connect(stage, uri=True)) as db:
             ids = sorted(job["legacy"] for job in jobs if job["legacy"] is not None)
             if ids != [r[0] for r in db.execute("SELECT id FROM recordings ORDER BY id")]:
                 raise ValueError("legacy recordings do not match the seed")
             db.executescript("""
                 PRAGMA foreign_keys=ON;
-                CREATE TEMP TABLE speech AS SELECT event_key,text FROM calls JOIN documents ON calls.id=documents.call;
+                CREATE TEMP TABLE seed_text AS
+                    SELECT event_key,text FROM calls JOIN documents ON calls.id=documents.call WHERE NOT calls.encrypted;
                 DELETE FROM documents; DELETE FROM messages; DELETE FROM calls; DELETE FROM recordings;
                 CREATE UNIQUE INDEX one_call ON calls(event_key);
                 ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
@@ -147,18 +173,21 @@ def _rebuild(index, seed, output, root, legacy):
                 ) as layers:
                     _append(db, root, None, layers)
             db.execute(
-                "INSERT INTO documents SELECT id,text FROM calls JOIN speech USING(event_key) WHERE NOT encrypted"
+                "INSERT INTO documents SELECT id,text FROM calls JOIN seed_text USING(event_key) WHERE NOT encrypted"
             )
+            _refresh_documents(db, transcripts)
             listen_conversations.rebuild(db)
             db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
             db.commit()
         os.replace(stage, output)
 
 
-def publish(index, output, root, legacy, limit=20, seed=None):
-    """Use a private copy of the previous page. Publish only complete recordings."""
+def publish(index, output, root, legacy, limit=20, seed=None, transcripts=None):
+    """Publish complete recordings and optional read-only transcripts by call event key."""
     if output.is_symlink() or output.parent.stat().st_mode & 0o077 or limit < 1:
         raise ValueError("expected a private snapshot and positive batch size")
+    if transcripts is not None and transcripts.resolve() == output.resolve():
+        raise ValueError("choose a separate transcript source")
     root = root.resolve(strict=True)
     legacy = legacy.resolve(strict=True)
     if not legacy.is_relative_to(root):
@@ -166,7 +195,7 @@ def publish(index, output, root, legacy, limit=20, seed=None):
     if seed:
         if output.resolve().is_relative_to(root):
             raise ValueError("keep the browser snapshot outside the sealed results")
-        return _rebuild(index, seed, output, root, legacy)
+        return _rebuild(index, seed, output, root, legacy, transcripts)
     jobs = _jobs(index)
     with (
         output.with_suffix(".shared.lock").open("a") as lock,
@@ -176,7 +205,7 @@ def publish(index, output, root, legacy, limit=20, seed=None):
         stage = Path(tmp) / "next.db"
         stage.touch(mode=0o600)
         shutil.copyfile(output, stage)
-        with closing(sqlite3.connect(stage)) as db:
+        with closing(sqlite3.connect(stage, uri=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='feed'").fetchone():
                 raise ValueError("expected a browser snapshot")
@@ -198,7 +227,11 @@ def publish(index, output, root, legacy, limit=20, seed=None):
                 db.execute(
                     "INSERT INTO accepted VALUES(?,?,?,?,?)", (ordinal, plan, attempt, rid, digest)
                 )
-            if added:
+            cleared = db.execute(
+                "UPDATE calls SET mp3=NULL,cleaned=0 WHERE encrypted AND mp3 IS NOT NULL"
+            ).rowcount
+            _refresh_documents(db, transcripts)
+            if added or cleared:
                 listen_conversations.rebuild(db)
             db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
             db.commit()
@@ -213,6 +246,11 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument(
         "--seed", type=Path, help="Rebuild a release index from this frozen browser seed."
+    )
+    parser.add_argument(
+        "--transcripts",
+        type=Path,
+        help="Separate SQLite transcript source matched by call event key.",
     )
     args = parser.parse_args()
     publish(**vars(args))
