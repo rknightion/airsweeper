@@ -31,6 +31,7 @@ share_samples = false      # true lets the page hand out pieces of recordings
 conversation_database = "" # call database for the Conversations view, see "The web page"
 conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not both
 conversation_audio = ""    # folder of the MP3 files, if not beside the database
+conversation_copies = ""   # optional private copies for a shared harvest
 
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first
@@ -76,6 +77,7 @@ The following settings use the table names shown above. There is no default loca
 | `web.conversation_database` | `""` | SQLite store for conversation search. |
 | `web.conversation_dsn_file` | `""` | PostgreSQL connection file for conversation search. Choose this or `web.conversation_database`. |
 | `web.conversation_audio` | `""` | Directory containing conversation MP3s. See [conversation search](listen.md#search-and-play-conversations). |
+| `web.conversation_copies` | `""` | Private directory for [shared listening copies](web-page.md#browse-a-shared-harvest), absolute or relative to the data folder. |
 | `content.store_for` | `[]` | Types whose messages may be stored. |
 | `location.latitude` | required | Latitude used to sort the licence register. |
 | `location.longitude` | required | Longitude used to sort the licence register. |

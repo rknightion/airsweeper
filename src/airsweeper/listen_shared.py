@@ -47,15 +47,11 @@ def _seed(db, jobs, legacy):
         CREATE UNIQUE INDEX one_call ON calls(event_key);
         ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
     """)
-    copies = {p.name for p in (legacy / "audio").iterdir() if p.name.endswith(".listening.mp3")}
     for cid, audio in db.execute(
         "SELECT id,mp3 FROM calls WHERE mp3 IS NOT NULL AND NOT encrypted"
     ):
         path = legacy / "audio" / Path(audio).name
-        db.execute(
-            "UPDATE calls SET mp3=?,cleaned=? WHERE id=?",
-            (str(path), path.with_suffix(".listening.mp3").name in copies, cid),
-        )
+        db.execute("UPDATE calls SET mp3=? WHERE id=?", (str(path), cid))
 
 
 def _append(db, folder, digest, layers=None):
@@ -81,9 +77,8 @@ def _append(db, folder, digest, layers=None):
             hidden = duration is not None and duration < 0.7
             if audio and not hidden:
                 hidden = listen_feed._quiet(audio, folder if layers else folder / "audio")
-            cleaned = bool(audio and audio.with_suffix(".listening.mp3").is_file())
             db.execute(
-                """INSERT INTO calls VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO calls VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)""",
                 (
                     key,
                     rec,
@@ -99,7 +94,6 @@ def _append(db, folder, digest, layers=None):
                     str(audio) if audio else None,
                     fields,
                     hidden,
-                    cleaned,
                 ),
             )
             stop = (
@@ -192,9 +186,9 @@ def publish(index, output, root, legacy, limit=20, seed=None, transcripts=None):
     legacy = legacy.resolve(strict=True)
     if not legacy.is_relative_to(root):
         raise ValueError("legacy audio outside results")
+    if output.resolve().is_relative_to(root):
+        raise ValueError("keep the browser snapshot outside the sealed results")
     if seed:
-        if output.resolve().is_relative_to(root):
-            raise ValueError("keep the browser snapshot outside the sealed results")
         return _rebuild(index, seed, output, root, legacy, transcripts)
     jobs = _jobs(index)
     with (

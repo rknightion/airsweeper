@@ -98,8 +98,10 @@ so directory order cannot select the winner. Recording and message IDs are local
 each result. The feed assigns new IDs and keeps the original event keys unique.
 A separate transcript source joins the staged calls by those keys without changing
 which result supplies the audio. It groups across recording boundaries locally.
-Listings use the cached presence of
-listening copies so that an unavailable audio mount affects playback alone on the page.
+Optional listening copies live outside the sealed results and follow the accepted
+original's path, not a call ID or a bare filename. The player and listings check
+this private directory on demand, without republishing the snapshot. If either
+media mount is absent, search still works from the published snapshot.
 
 ### Listening in the browser
 

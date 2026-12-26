@@ -45,7 +45,7 @@ export function conversations(view, el, get, current) {
   const layout = el("div", { class: "call-layout" }, list, detail);
   view.replaceChildren(heading);
 
-  function select(item, button, clicked, all) {
+  function select(item, button, clicked, all, shared) {
     detail.querySelector("audio")?.pause();
     for (const other of list.querySelectorAll(".call-row")) other.removeAttribute("aria-current");
     button.setAttribute("aria-current", "true");
@@ -54,7 +54,10 @@ export function conversations(view, el, get, current) {
     const speakers = unique(parts.filter((p) => p.speaker).map(speakerName));
     const channels = unique(parts.map((p) => mhz(p.hz)));
     const src = `api/conversations/${encodeURIComponent(item.id)}.mp3?all=${all ? 1 : 0}`;
-    const audio = el("audio", { controls: true, preload: "none", src,
+    const originalSrc = src + "&original=1";
+    const cleaned = parts.some(p => p.cleaned);
+    // An open shared page without the version switch must keep playing originals.
+    const audio = el("audio", { controls: true, preload: "none", src: shared && !cleaned ? originalSrc : src,
       "aria-label": "Play conversation", onerror() {
         player.replaceChildren(el("p", { role: "alert" }, "Could not play audio. The server may be busy or a clip unavailable."),
           el("button", { onclick() {
@@ -64,9 +67,9 @@ export function conversations(view, el, get, current) {
           } }, "Retry audio"));
       } });
     const player = el("div", {}, audio);
-    const version = parts.some(p => p.cleaned) && el("button", { onclick() {
+    const version = cleaned && el("button", { onclick() {
       const original = audio.src.includes("original=1");
-      audio.src = original ? src : src + "&original=1";
+      audio.src = original ? src : originalSrc;
       this.textContent = original ? "Play original" : "Play cleaned version";
       player.replaceChildren(audio);
       audio.play().catch(() => {});
@@ -103,7 +106,7 @@ export function conversations(view, el, get, current) {
     for (const k of ["low", "high"]) if (query[k]) query[k] = String(Math.round(Number(query[k]) * 1e6));
     count.textContent = "Searching…";
     try {
-      const { items, more, feed } = await get("conversations", { ...query, offset });
+      const { items, more, feed, shared } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
       history.replaceState({ ...history.state, calls: { fields, all, offset } }, "");
       if (feed) {
@@ -129,7 +132,7 @@ export function conversations(view, el, get, current) {
         const excerpt = parts.find((p) => p.transcript);
         const preview = excerpt?.saved_speaker ? `${speakerName(excerpt)} · ${excerpt.transcript}` :
           excerpt?.transcript || item.messages[0]?.text || (parts.every(p => p.encrypted) ? "Encrypted · no audio" : `${parts.reduce((n,p) => n + (p.seconds || 0), 0).toFixed(1)} s · ${speakerName(first)}`);
-        const row = el("button", { class: "call-row", onclick: () => select(item, row, true, all) },
+        const row = el("button", { class: "call-row", onclick: () => select(item, row, true, all, shared) },
           el("span", { class: "call-heading" }, el("strong", {}, title(first)), el("span", { class: "mode" }, first.mode.toUpperCase())),
           el("span", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} UTC · ${parts.length} part${parts.length === 1 ? "" : "s"}`),
           el("span", { class: "preview" }, preview));
@@ -139,7 +142,7 @@ export function conversations(view, el, get, current) {
         el("div", { class: "call-heading" },
           offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12)) }, "Newer"),
           more && el("button", { onclick: () => load(offset + items.length) }, "Older")));
-      select(items[0], rows[0], false, all);
+      select(items[0], rows[0], false, all, shared);
     } catch (error) {
       if (!current() || token !== request) return;
       list.replaceChildren();

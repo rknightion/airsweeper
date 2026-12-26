@@ -115,7 +115,23 @@ private mount. It reads the call rows and matching checked text directly from
 each closed database. It skips previously accepted jobs. A withdrawn or replaced
 attempt requires a new copy of the seed. The previous page survives a failed run.
 
-Listening copies are detected on import and checked again on playback.
+Keep optional listening copies in an existing private directory (mode `0700`)
+separate from the result root. Run the enhancement tool with the published snapshot,
+not with the accepted bundle database:
+
+```sh
+airsweeper listen enhance --shared PAGE.db --results ROOT --copies COPIES --model MODEL --python MODEL_PYTHON
+```
+
+Set `conversation_copies` under `[web]` to `COPIES` and use the same result mount
+path for the tool and server. Copies follow the accepted original's full path, so
+identical file names from different results stay separate. Neither creating a copy
+nor checking for one writes to the sealed results. Do not move older sibling copies
+into a seal or remove them from one. The shared player ignores them.
+
+Reload Conversations to see new copies without importing the recordings again.
+Choose **Play original** to bypass them. If a private copy is absent or unavailable,
+the player uses the accepted original. Ordinary exports still use sibling copies.
 
 To refresh later text, pass `--transcripts PATH` to `airsweeper.listen_shared`.
 Use a separate private SQLite listen store containing the calls that the text
