@@ -103,6 +103,13 @@ original's path, not a call ID or a bare filename. The player and listings check
 this private directory on demand, without republishing the snapshot. If either
 media mount is absent, search still works from the published snapshot.
 
+The shared publisher records how much of its last accepted list is published
+and how much is still waiting. These counts do not describe the full harvest
+plan. They move with the snapshot, so a failed run leaves the last good state
+visible. Conversations checks this metadata without opening the job ledger or
+repeating a search. Only changed results prompt a refresh; listening continues
+until the user chooses to refresh.
+
 ### Listening in the browser
 
 Set `conversation_database` under `[web]` to the private SQLite file, or set

@@ -162,6 +162,27 @@ def _feed(db, pg):
     return not pg and bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='feed'").fetchone())
 
 
+def _feed_state(db, *, details=False):
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='shared_publication'").fetchone():
+        state = dict(
+            db.execute("""SELECT refreshed,recordings,waiting,revision
+                FROM feed CROSS JOIN shared_publication""").fetchone()
+        )
+    else:
+        state = dict(
+            db.execute("""SELECT refreshed,(SELECT count(*) FROM recordings) AS recordings
+                FROM feed""").fetchone()
+        )
+    if details:
+        state.update(
+            dict(
+                db.execute("""SELECT (SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
+            EXISTS(SELECT 1 FROM documents) AS transcripts""").fetchone()
+            )
+        )
+    return state
+
+
 def _cleaned(path, root):
     candidate = path.with_suffix(".listening.mp3")
     return (
@@ -273,10 +294,7 @@ def _search(db, pg, query, root, *, shared=False, copies=None):
     if shared:
         result["shared"] = True
     if feed:
-        result["feed"] = dict(
-            db.execute("""SELECT refreshed,(SELECT count(*) FROM recordings) AS recordings,(SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
-            EXISTS(SELECT 1 FROM documents) AS transcripts FROM feed""").fetchone()
-        )
+        result["feed"] = _feed_state(db, details=True)
     return result
 
 
@@ -344,7 +362,7 @@ def routes(folder, web):
     """Search and play only when the operator explicitly selected a private store."""
     rendering = threading.Lock()
 
-    def handle(request):
+    def handle(request, *, status=False):
         if not (web.conversation_database or web.conversation_dsn_file):
             return JSONResponse(
                 {
@@ -352,8 +370,12 @@ def routes(folder, web):
                 },
                 404,
             )
+        if status and web.conversation_dsn_file:
+            return JSONResponse({"feed": None})
         try:
             with _store(folder, web) as (db, pg, root):
+                if status:
+                    return JSONResponse({"feed": _feed_state(db) if _feed(db, pg) else None})
                 shared = not pg and listen_enhance.shared_snapshot(db)
                 copies = None
                 if shared and root:
@@ -402,4 +424,11 @@ def routes(folder, web):
             output, media_type="audio/mpeg", background=BackgroundTask(work.cleanup)
         )
 
-    return [Route("/api/conversations", handle), Route("/api/conversations/{key}.mp3", handle)]
+    def status(request):
+        return handle(request, status=True)
+
+    return [
+        Route("/api/conversations", handle),
+        Route("/api/conversations/status", status),
+        Route("/api/conversations/{key}.mp3", handle),
+    ]
