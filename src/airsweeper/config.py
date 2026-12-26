@@ -37,6 +37,7 @@ class Web:
     conversation_database: str = ""
     conversation_dsn_file: str = ""
     conversation_audio: str = ""
+    conversation_copies: str = ""
 
 
 @dataclass(frozen=True, slots=True)

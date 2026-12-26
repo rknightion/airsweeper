@@ -84,7 +84,9 @@ For a database export replace `--out calls` with `--database calls/listen.db`.
 Run this on your own trusted exports. It checks the model again, reads one
 call at a time and limits attenuation to 12 dB. It skips existing copies,
 broadcast FM, digital modes and encrypted calls. If you replace an original,
-remove its old listening copy before running the command again.
+remove its old listening copy before running the command again. For sealed shared
+results, use the [private listening-copy directory](web-page.md#browse-a-shared-harvest)
+instead of writing beside the originals.
 
 ## Keep a digital squelch code without speech
 

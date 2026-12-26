@@ -252,16 +252,20 @@ def test_shared_page(tmp_path, monkeypatch):
     manifest.write_text("{}")
     index = tmp_path / "jobs.csv"
     index.write_text(f"{plan},1,,1,{plan}\n{plan},2,,2,{plan}\n{plan},4,3,,{sha(manifest)}\n")
+    folder.chmod(0o700)
+    with pytest.raises(ValueError, match="outside the sealed results"):
+        listen_shared.publish(index, folder / "snapshot.db", root, old)
+    assert not (folder / "snapshot.shared.lock").exists()
     for _ in range(2):
         listen_shared.publish(index, page, root, old)
     with _client(tmp_path, conversation_database=page.name, conversation_audio=str(root)) as client:
         data = client.get(API, params={"group": 42}).json()
         assert data["feed"]["recordings"] == 3
         new, prior = data["items"]
-        assert new["parts"][0]["cleaned"]
+        assert not new["parts"][0]["cleaned"]
         assert [m["text"] for m in new["messages"]] == ["<img src=x> blue"]
         url = f"{API}/{new['id']}.mp3"
-        assert client.get(url).content == b"new cleaned"
+        assert client.get(url).content == b"new audio"
         assert client.get(url + "?original=1", headers={"Range": "bytes=0-2"}).content == b"new"
         assert prior["start"].startswith("2025")
         index.write_text(index.read_text().replace(",4,3,", ",4,5,"))

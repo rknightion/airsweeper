@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +14,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from airsweeper import listen_conversations, listen_search, listen_store
+from airsweeper import listen_conversations, listen_enhance, listen_search, listen_store
 
 PAGE = 12
 
@@ -26,7 +26,7 @@ _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol A
     coalesce(c.fields->>'talkgroup',CASE WHEN json_extract(c.fields,'$.group')=1
         THEN c.destination END) AS tg,
     CASE WHEN NOT c.encrypted THEN c.mp3 END AS audio,
-    CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,{cleaned} AS cleaned,
+    CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,
     {speaker} AS speaker,{saved_speaker} AS saved_speaker,m.conversation,m.ordinal,{copy} AS copy_of
     FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
 # Only used when the stored winner is hidden. The existing copy_of index bounds
@@ -44,7 +44,7 @@ _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
     coalesce(e.fields->>'talkgroup',CASE WHEN e.fields->>'group'='true'
         THEN e.fields->>'destination' END) AS tg,
     CASE WHEN NOT e.encrypted THEN c.mp3 END AS audio,
-    CASE WHEN NOT e.encrypted THEN t.text END AS transcript,NULL AS cleaned,
+    CASE WHEN NOT e.encrypted THEN t.text END AS transcript,
     m.speaker,FALSE AS saved_speaker,m.conversation,m.ordinal,m.copy_of
     FROM call c JOIN event e ON e.id=c.event_id JOIN protocol p ON p.id=e.protocol_id
     JOIN conversation_members m ON m.call=e.id
@@ -94,7 +94,6 @@ def _parts(db, pg, *, feed=False, hide=False, transcript=True):
             )
             speaker = "coalesce(s.label,m.speaker)"
             saved_speaker = "s.label IS NOT NULL"
-    cached = db.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted'").fetchone()
     copy = "m.copy_of"
     where = ""
     if feed:
@@ -113,7 +112,6 @@ def _parts(db, pg, *, feed=False, hide=False, transcript=True):
             speaker=speaker,
             saved_speaker=saved_speaker,
             transcript=text,
-            cleaned="c.cleaned" if cached else "NULL",
             copy=copy,
         )
         + where
@@ -175,7 +173,13 @@ def _cleaned(path, root):
     )
 
 
-def _search(db, pg, query, root):
+def _shared_cleaned(name, root, copies):
+    if copies is not None and (original := listen_enhance.shared_original(name, root)):
+        return listen_enhance.listening_copy(original, copies)
+    return None
+
+
+def _search(db, pg, query, root, *, shared=False, copies=None):
     feed = _feed(db, pg)
     hide = feed and query.get("all") != "1"
     mark = "%s" if pg else "?"
@@ -201,7 +205,7 @@ def _search(db, pg, query, root):
     for key, start, stop, reason, uncertain in hits[:PAGE]:
         parts = []
         for row in db.execute(
-            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,saved_speaker,tg,transcript,audio,copy_of,encrypted,cleaned
+            f"""{source} SELECT at_utc,hz,mode,slot,seconds,speaker,saved_speaker,tg,transcript,audio,copy_of,encrypted
             FROM parts WHERE conversation={mark} ORDER BY ordinal""",
             (key,),
         ):
@@ -218,7 +222,6 @@ def _search(db, pg, query, root):
                 audio,
                 copy,
                 encrypted,
-                cleaned,
             ) = row
             parts.append(
                 {
@@ -237,7 +240,11 @@ def _search(db, pg, query, root):
                         root
                         and audio
                         and copy is None
-                        and (cleaned if cleaned is not None else _cleaned(Path(audio), root))
+                        and (
+                            _shared_cleaned(audio, root, copies)
+                            if shared
+                            else _cleaned(Path(audio), root)
+                        )
                     ),
                     "playable": bool(root and audio and copy is None),
                 }
@@ -263,6 +270,8 @@ def _search(db, pg, query, root):
             }
         )
     result = {"items": items, "more": len(hits) > PAGE}
+    if shared:
+        result["shared"] = True
     if feed:
         result["feed"] = dict(
             db.execute("""SELECT refreshed,(SELECT count(*) FROM recordings) AS recordings,(SELECT sum(seconds)/3600.0 FROM recordings) AS hours,
@@ -295,7 +304,7 @@ def _store(folder, web):
             yield db, False, root or path.parent
 
 
-def _files(db, pg, key, root, query):
+def _files(db, pg, key, root, query, *, shared=False, copies=None):
     feed = _feed(db, pg)
     hide = feed and query.get("all") != "1"
     if not root or not re.fullmatch("[0-9a-f]{64}", key):
@@ -309,11 +318,22 @@ def _files(db, pg, key, root, query):
     )
     result = []
     for name, start, seconds in rows:
-        path = Path(name).resolve(strict=True)
-        if path.suffix != ".mp3" or not path.is_relative_to(root.resolve()) or not path.is_file():
-            raise FileNotFoundError
-        if query.get("original") != "1":
-            path = _cleaned(path, root) or path
+        if shared:
+            path = listen_enhance.shared_original(name, root)
+            if path is None:
+                raise FileNotFoundError
+            if copies is not None and query.get("original") != "1":
+                path = listen_enhance.listening_copy(path, copies) or path
+        else:
+            path = Path(name).resolve(strict=True)
+            if (
+                path.suffix != ".mp3"
+                or not path.is_relative_to(root.resolve())
+                or not path.is_file()
+            ):
+                raise FileNotFoundError
+            if query.get("original") != "1":
+                path = _cleaned(path, root) or path
         result.append((path, _stamp(start), seconds))
     if not result:
         raise FileNotFoundError
@@ -334,9 +354,29 @@ def routes(folder, web):
             )
         try:
             with _store(folder, web) as (db, pg, root):
+                shared = not pg and listen_enhance.shared_snapshot(db)
+                copies = None
+                if shared and root:
+                    root = root.resolve()
+                    if web.conversation_copies:
+                        # The optional copy mount must not make originals unavailable.
+                        with suppress(OSError, ValueError):
+                            copies = listen_enhance.private_copies(
+                                folder.root / web.conversation_copies, root
+                            )
                 if "key" not in request.path_params:
-                    return JSONResponse(_search(db, pg, request.query_params, root))
-                files = _files(db, pg, request.path_params["key"], root, request.query_params)
+                    return JSONResponse(
+                        _search(db, pg, request.query_params, root, shared=shared, copies=copies)
+                    )
+                files = _files(
+                    db,
+                    pg,
+                    request.path_params["key"],
+                    root,
+                    request.query_params,
+                    shared=shared,
+                    copies=copies,
+                )
         except FileNotFoundError:
             return JSONResponse({"error": "Audio unavailable"}, 404)
         except ValueError, OverflowError:
