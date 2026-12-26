@@ -21,6 +21,6 @@ label = "Single-sideband voice"
 kind = "signal"
 told_by = "shape"
 parent = "analogue-voice"
-description = "Speech with the carrier and one sideband removed, used by radio amateurs and on short wave."
+description = "Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. At 15 dB, noise made generated non-speech test signals appear wider than a voice channel. The detector does not give those cuts an SSB name on that evidence alone."
 widths_hz = [1500, 3500]
 waveform = ["noise_like"]

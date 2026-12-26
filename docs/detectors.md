@@ -33,7 +33,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | --- | --- | --- | --- | --- |
 | AM voice | good | real and synthetic recordings | - | Speech on an amplitude-modulated carrier, as aircraft use. |
 | Narrow FM voice | good | real and synthetic recordings | - | Speech on narrow FM, as used by walkie-talkies, business radio, boats and radio amateurs. |
-| Single-sideband voice | misses some | synthetic recordings | - | Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. |
+| Single-sideband voice | misses some | synthetic recordings | - | Speech with the carrier and one sideband removed, used by radio amateurs and on short wave. At 15 dB, noise made generated non-speech test signals appear wider than a voice channel. The detector does not give those cuts an SSB name on that evidence alone. |
 
 ## artefact
 
@@ -59,7 +59,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
-| Broadcast FM with RDS | misses some | synthetic recordings | - | A radio station on FM that also sends its name and other data to the radio. |
+| Broadcast FM with RDS | misses some | synthetic recordings | - | A radio station on FM that also sends its name and other data to the radio. At 15 dB, errors can break the run of five checked RDS blocks. The detector may then report broadcast FM without RDS. |
 | Broadcast FM | good | real and synthetic recordings | - | A radio station on FM, in mono or stereo. |
 
 ## burst_formats
@@ -202,7 +202,7 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | Type | Status | Tested against | Also checked with | What it is |
 | --- | --- | --- | --- | --- |
 | Alarm sensor | good | synthetic recordings | - | A door contact, motion detector, smoke alarm or leak detector of a security system. |
-| Utility meter | misses some | real and synthetic recordings | - | A meter or monitor for electricity, gas, water or heating oil that reports its reading. |
+| Utility meter | misses some | real and synthetic recordings | - | A meter or monitor for electricity, gas, water or heating oil that reports its reading. At 15 dB, rtl_433 still misses about half the generated ERT-SCM cases. A higher input level helps some packets, but does not recover every short pulse train from noise. |
 | Other sensor | good | synthetic recordings | - | A known low-power device that is none of the other kinds, such as a kitchen thermometer or a thermostat. |
 | Remote control | good | synthetic recordings | - | A key fob, doorbell, light switch or gate opener, heard while somebody presses it. |
 | Tyre pressure sensor | good | synthetic recordings | - | A sensor inside a car tyre that reports pressure and temperature to the car. |

@@ -13,6 +13,6 @@ label = "Broadcast FM with RDS"
 kind = "signal"
 told_by = "rate"
 parent = "wfm"
-description = "A radio station on FM that also sends its name and other data to the radio."
+description = "A radio station on FM that also sends its name and other data to the radio. At 15 dB, errors can break the run of five checked RDS blocks. The detector may then report broadcast FM without RDS."
 widths_hz = [60000, 280000]
 waveform = ["constant_envelope"]
