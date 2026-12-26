@@ -48,7 +48,7 @@ kind = "signal"
 told_by = "timing"
 general = true
 parent = "short-range-device"
-description = "A simple remote control, bell or sensor that sends data by switching its carrier on and off."
+description = "A device that sends data by switching its carrier on and off. Some remotes and other devices use the same pulse code, which does not identify the device's purpose. Even at 15 dB these signals may be named as a likely remote instead."
 widths_hz = [1000, 200000]
 waveform = ["on_off"]
 
