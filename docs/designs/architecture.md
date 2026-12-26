@@ -821,9 +821,9 @@ says so. If it was a core step, that is a failure; after three, the recording is
 
 A source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
 format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns the sample count, the dropped-sample count
-(or "unknown") and the start time. The sample count is also compared with the time that passed. A capture that is more
-than 1% short, or that dropped samples, is retried up to three times. After that the best attempt is kept and marked as
-having gaps.
+(or "unknown") and the start time. The sample count is also compared with the time that passed. If the shortfall
+plus counted drops exceeds 0.1% of the requested samples, the recorder makes up to three attempts and keeps the best.
+It reports known gaps even when the loss is too small to cause a retry.
 
 | Source | How it reads the radio | Why | Proof planned for version 1 |
 | --- | --- | --- | --- |
