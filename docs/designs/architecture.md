@@ -734,6 +734,10 @@ timing uncertainty cannot account for every burst in that window.
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
 It reads the pass as context and writes only the selected samples.
+A DMR data packet belongs to the cut containing its header sync. That cut can
+read a bounded stretch of contiguous samples beyond its end to finish checking
+the body. Adjacent saved cuts supply the same context without owning the result.
+A gap cannot complete a packet.
 
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file

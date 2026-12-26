@@ -219,9 +219,53 @@ class PageJoin:
         return sorted(fresh, key=lambda r: r[0])
 
 
+class DmrJoin:
+    """Keep enough earlier samples to recover a header clipped at a cut's left edge."""
+
+    def __init__(self):
+        self.rate = self.first = self.stop = 0
+        self.owned_since = 0.0
+        self.tail = np.empty(0, np.complex64)
+
+    def packets(self, meta: Meta, channel: Channel, decoder: str, retain: bool, extra):
+        from airsweeper import listen_dmr
+
+        rate = channel.rate_hz
+        first = round(channel.times[0].start * rate)
+        size = channel.iq.size
+        overlap = self.stop - first
+        before = None
+        owned = 0
+        if rate == self.rate and self.first < first and 0 <= overlap < size:
+            owned = overlap
+            before = self.tail[: max(0, len(self.tail) - overlap)]
+        self.rate, self.first, self.stop = rate, first, first + size
+        self.owned_since = channel.times[0].start + owned / rate
+        self.tail = channel.iq[-round(rate * listen_dmr.DATA_EDGE) :].copy()
+
+        def run():
+            raw, counts = listen_dmr.read(
+                channel.iq,
+                rate,
+                data_before=before,
+                data_after=None if extra is None else extra.iq[size:],
+                data_owned=owned / rate,
+            )
+            return packet_events(meta, channel, decoder, retain, raw), counts
+
+        guard = (
+            hashlib.sha256(memoryview(before).cast("B")).hexdigest() if before is not None else None
+        )
+        key = ("packet", decoder, retain, owned, guard)
+        return checkpoint.capture(channel, key, run, extra=extra)
+
+
 def packets(
     meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
 ) -> tuple[list[Event], tuple[int, int] | None]:
+    if isinstance(history, DmrJoin):
+        return history.packets(meta, channel, decoder, retain, extra)
+
     def run():
         return _packets(meta, channel, decoder, retain, history=history, extra=extra)
 
