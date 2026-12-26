@@ -245,8 +245,8 @@ class Catalogue:
 
     # results
 
-    def store(self, recording: int, analysis: Analysis) -> None:
-        """Replace everything known about a recording, in one transaction."""
+    def store(self, recording: int, analysis: Analysis, *, recompute: bool = True) -> None:
+        """Replace a recording's results atomically. The analyser can defer rebuilding signals."""
         from airsweeper import merge
 
         with self.transaction():
@@ -269,7 +269,8 @@ class Catalogue:
             )
             for item in analysis.observations:
                 self._observation(recording, item)
-            merge.recompute(self.db)
+            if recompute:
+                merge.recompute(self.db)
             self.db.execute(
                 "UPDATE recording SET state = 'done', attempts = 0, error = NULL WHERE id = ?",
                 (recording,),

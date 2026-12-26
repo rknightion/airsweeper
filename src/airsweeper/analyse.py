@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from airsweeper import diagnostics
+from airsweeper import diagnostics, merge
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
@@ -26,6 +26,7 @@ from airsweeper.sigmf import Reader, meta_path, read_meta
 from airsweeper.storage import Folder, adopt, remove_oldest
 
 STALL_S = 120.0
+MERGE_S = 30.0
 COMPARE_S = 600.0
 SHORTEST_LIMIT_S = 300.0
 PREPARE_MB = 1024
@@ -81,7 +82,9 @@ class Analyser:
         self.children: list[_Child] = []
         self.jobs: dict[int, diagnostics.Activity] = {}
         self.said: str | None = None
-        self.compared: tuple[int, int | None] | None = None
+        self.merge_pending = True  # recover results a child committed before the last stop
+        self.merged_at = 0.0
+        self.compare_pending = False
         self.compared_at = 0.0
         folder.make()
         self._lock = (folder.root / "analyse.lock").open("a")
@@ -108,10 +111,12 @@ class Analyser:
         self._lock.close()
 
     def run(self, once: bool = False) -> None:
+        self._merge()
         while True:
             self._start("prepare", "ready", "preparing", self.preparers)
             self._start("examine", "prepared", "examining", self.examiners)
             self._say()
+            self._merge()
             self._compare()
             if not self.children:
                 if once:
@@ -121,16 +126,26 @@ class Analyser:
                 self._watch(child)
             time.sleep(0.05)
 
+    def _merge(self) -> None:
+        """Rebuild signals once at start, then when results are pending: at idle or on a short interval."""
+        if not self.merge_pending or (
+            self.children and time.monotonic() - self.merged_at < MERGE_S
+        ):
+            return
+        with self.catalogue.transaction():
+            merge.recompute(self.catalogue.db)
+        self.merge_pending = False
+        self.merged_at = time.monotonic()
+        self.compare_pending = True
+
     def _compare(self) -> None:
-        """Compare the slices when results are new: at once when idle, else now and then."""
+        """Compare slices after a merge: at once when idle, else now and then."""
+        if self.merge_pending or not self.compare_pending:
+            return
         if self.children and time.monotonic() - self.compared_at < COMPARE_S:
             return
-        row = self.catalogue.rows(
-            "SELECT (SELECT count(*) FROM analysis), max(id) FROM observation"
-        )[0]
-        if tuple(row) != self.compared:
-            self.compared = tuple(row)
-            mark(self.catalogue)
+        mark(self.catalogue)
+        self.compare_pending = False
         self.compared_at = time.monotonic()
 
     def _say(self) -> None:
@@ -213,6 +228,8 @@ class Analyser:
                 raw = self.folder.recordings / f"{child.name}.sigmf-data"
                 if raw.name != meta.file:  # only now that both records name the archive
                     raw.unlink(missing_ok=True)
+            else:
+                self.merge_pending = True  # even an empty re-analysis may remove old signals
             remove_oldest(self.folder, self.config, self.catalogue)
             return
         step = said.split("|", 1)[-1]
@@ -274,7 +291,7 @@ def job(
     step("store")
     with diagnostics.phase("write"):
         catalogue = Catalogue(folder.catalogue)
-        catalogue.store(recording, analysis)
+        catalogue.store(recording, analysis, recompute=False)
         catalogue.close()
         if op := diagnostics.current():
             op.job.rows(len(analysis.observations))
