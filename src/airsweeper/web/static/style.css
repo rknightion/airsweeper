@@ -65,6 +65,9 @@ table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th { text-align: left; font-weight: 500; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
 th button { border: 0; padding: 0; color: inherit; font-size: inherit; background: none; }
 th[aria-sort] button { color: var(--ink); font-weight: 620; }
+th[aria-sort] .sort-direction { margin-inline-start: .35em; }
+th[aria-sort="ascending"] .sort-direction::after { content: "↑"; }
+th[aria-sort="descending"] .sort-direction::after { content: "↓"; }
 th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 tbody tr[data-href] { cursor: pointer; }
