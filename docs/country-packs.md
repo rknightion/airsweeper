@@ -12,9 +12,19 @@ Use a local band plan to name frequency ranges that the bundled plans do not cov
 
 Copy the [commented template](https://github.com/rknightion/airsweeper/blob/main/docs/examples/bandplan.toml) to a file outside the installed package, such as `plans/local.toml` in your data folder. Its labels and ranges are invented, not allocations.
 
-Each `[[band]]` table needs a name and a range in whole Hz. The lower bound is included and the upper bound is not. Bands can touch but must not overlap. Gaps are fine.
+Each `[[band]]` table has these settings. Bands can touch but must not overlap. Gaps are fine.
 
-You can list expected type IDs from `airsweeper detectors`. With no fixed channel step, the plan can give a hint, but not a likely name on its own. A positive `raster_hz`, with an optional `offset_hz` to shift the channel grid, lets it suggest a likely name when the measured waveform also fits. A plan never gives a measured or decoded name.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `low_hz` | required | Inclusive lower bound in whole Hz, at least zero. |
+| `high_hz` | required | Exclusive upper bound in whole Hz, greater than `low_hz`. |
+| `name` | required | Non-blank name of the band. |
+| `types` | `[]` | Expected type IDs from `airsweeper detectors`. |
+| `raster_hz` | `0` | Channel step in Hz; zero means no fixed step. |
+| `offset_hz` | `0` | Shift of the channel grid in Hz. A non-zero value requires a positive `raster_hz`. |
+| `source` | `""` | Source of the band information. |
+
+With no fixed channel step, the plan can give a hint, but not a likely name on its own. A positive `raster_hz` lets it suggest a likely name when the measured waveform also fits. A plan never gives a measured or decoded name.
 
 ## Check and use it
 
