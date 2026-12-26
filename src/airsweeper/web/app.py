@@ -22,6 +22,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from airsweeper import packs
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.maintain import cut
@@ -120,10 +121,11 @@ def _word(request: Request, name: str, allowed: tuple[str, ...] | None = None) -
 
 def create_app(folder: Folder, config: Config) -> Starlette:
     cutting = threading.Lock()
+    plan = packs.bandplan(config.country, config.bandplan_file(folder.root))
 
     def answer(work: Callable[[Queries, Request], Any]) -> Callable[[Request], Response]:
         def handle(request: Request) -> Response:
-            queries = Queries(folder, config)
+            queries = Queries(folder, config, plan)
             try:
                 return JSONResponse(work(queries, request))
             except BadRequest as error:
@@ -174,7 +176,7 @@ def create_app(folder: Folder, config: Config) -> Starlette:
                 " tell which one that is; see share_samples under [web] in config.toml"
             )
             return JSONResponse({"error": refused}, 403)
-        queries = Queries(folder, config)
+        queries = Queries(folder, config, plan)
         try:
             row = meta_row(queries, int(_number(request, "recording")))
             low, high = int(_number(request, "low")), int(_number(request, "high"))

@@ -62,7 +62,7 @@ The container runs as an ordinary user, so the computer has to allow ordinary us
 docker compose run --rm airsweeper plan --country uk
 ```
 
-This records nothing. It prints the number of slices, the time, the disk space and the memory. `--country uk` picks the [country pack](country-packs.md), which holds the band plan. Leave it out if yours does not exist yet.
+This records nothing. It prints the number of slices, the time, the disk space and the memory. `--country uk` picks a bundled plan. If yours is not bundled, use the default or [choose a local band plan](country-packs.md).
 
 With nothing set, a sweep covers everything the radio reaches in two passes: 10 seconds on each slice, then a minute on each.
 

@@ -10,6 +10,7 @@ Settings are read from `config.toml` in the data folder. Optional tables can be 
 
 ```toml
 country = "generic"        # or a country pack, such as "uk"
+bandplan = ""              # optional band plan file
 
 [storage]
 reserve_gb = 20            # always left free on the disk
@@ -60,6 +61,7 @@ The following settings use the table names shown above. There is no default loca
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `country` | `generic` | Country pack. |
+| `bandplan` | `""` | Local band plan file, relative to the data folder unless absolute. See [band plans](country-packs.md). |
 | `storage.reserve_gb` | `20` | Disk space kept free. |
 | `storage.limit_gb` | `0` | Recording limit in GB; zero means no limit. |
 | `storage.lossless` | `false` | Keep 16-bit samples. |

@@ -20,6 +20,7 @@ from airsweeper import diagnostics
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.examine import Examiner, prepare
+from airsweeper.packs import BandPlan
 from airsweeper.receiver import mark
 from airsweeper.sigmf import Reader, meta_path, read_meta
 from airsweeper.storage import Folder, adopt, remove_oldest
@@ -153,6 +154,8 @@ class Analyser:
             argv += ["--limit", str(limit), "--recording", str(row["id"])]
             if self.config_path:
                 argv += ["--config", str(self.config_path)]
+            if path := self.config.bandplan_file(self.folder.root):
+                argv += ["--bandplan", str(path)]
             for name in sorted(self.off.get(row["id"], ())):
                 argv += ["--off", name]
             parent = diagnostics.token()
@@ -234,7 +237,7 @@ def job(
     kind: str,
     name: str,
     recording: int,
-    country: str,
+    plan: BandPlan,
     limit: float,
     off: Sequence[str],
     config: Config,
@@ -262,7 +265,7 @@ def job(
     with Reader(folder.recordings, meta) as reader:
         analysis = Examiner(
             reader,
-            country=country,
+            plan=plan,
             store_content_for=config.content.store_for,
             off=off,
             step=step,

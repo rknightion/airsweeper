@@ -60,11 +60,11 @@ def _methods(ids: str | None, labels: dict[str, str]) -> list[dict[str, str]]:
 
 
 class Queries:
-    def __init__(self, folder: Folder, config: Config) -> None:
+    def __init__(self, folder: Folder, config: Config, plan: packs.BandPlan) -> None:
         self.folder = folder
         self.config = config
         self.catalogue = Catalogue(folder.catalogue, readonly=True)
-        self.plan = packs.bandplan(config.country)
+        self.plan = plan
 
     def close(self) -> None:
         self.catalogue.close()
@@ -100,7 +100,7 @@ class Queries:
         )
         return {
             "version": __version__,
-            "country": self.config.country,
+            "country": self.plan.country,
             "countries": packs.available(),
             "methods": {"found": FOUND_BY, "named": NAMED_BY},
             "synthetic": made["count"] > 0 and made["count"] == made["synthetic"],
@@ -374,7 +374,7 @@ class Queries:
 
     def bands(self, low: int, high: int) -> dict[str, Any]:
         return {
-            "country": self.config.country,
+            "country": self.plan.country,
             "bands": [
                 _band(band)
                 for band in self.plan.bands

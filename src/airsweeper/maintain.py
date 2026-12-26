@@ -235,11 +235,12 @@ def select(
     return catalogue.rows(query, (*states, *limits))
 
 
-def rename(catalogue: Catalogue, country: str) -> int:
-    """Name every observation again from its stored evidence, for new rules or another country."""
+def rename(catalogue: Catalogue, country: str, *, plan: packs.BandPlan | None = None) -> int:
+    """Name observations again from stored evidence, using the selected band plan."""
     from airsweeper import merge
 
-    plan, taxonomy = packs.bandplan(country), load()
+    plan = plan if plan is not None else packs.bandplan(country)
+    taxonomy = load()
     count = 0
     with catalogue.transaction():
         for row in catalogue.rows("SELECT * FROM observation"):
