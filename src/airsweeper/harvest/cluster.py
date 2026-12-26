@@ -348,15 +348,12 @@ def supervise(pg, cfg, plan, entries, spool, active, lock, restoring, takeover):
     workers = [child.snapshot(now) for child in sorted(active.values(), key=lambda c: c.slot)]
     stats.update(mode=mode, local_open=len(active), sampled_at=sampled_at, workers=workers)
     progress.write(spool / "status.json", stats)
-    # The existing gauge takes Unix timestamps, not durations. An empty map retires slots.
-    reported_at = time.time()
-    slot_times = {worker["slot"]: reported_at - worker["idle_seconds"] for worker in workers}
     telemetry.update(
         files_done=stats.get("done", 0),
         files_open=len(active),
         files_waiting=len(entries) - stats.get("done", 0),
         paused=int(mode == "pause"),
-        worker_idle=slot_times,
+        worker_idle={worker["slot"]: worker["idle_seconds"] for worker in workers},
     )
     return restoring, mode == "stop" or (
         not active and not restoring and (mode == "drain" or (mode == "resume" and closing))
