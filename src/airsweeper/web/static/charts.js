@@ -123,19 +123,21 @@ export class Spectrum {
     });
     // marks for signals, in up to four rows so that neighbours stay apart
     const rows = [0, 0, 0, 0];
+    const minMark = 8;
     this.marks = [];
     for (const s of signals) {
       const p = parts.find((q) => s.centre_hz >= q.low && s.centre_hz <= q.high);
       if (!p) continue;
-      const w = Math.max(8, (s.width_hz / (p.high - p.low)) * p.w);
-      const x0 = Math.max(this.left, p.x + ((s.centre_hz - p.low) / (p.high - p.low)) * p.w - w / 2);
+      const w = Math.max(minMark, (s.width_hz / (p.high - p.low)) * p.w);
+      const centre = p.x + ((s.centre_hz - p.low) / (p.high - p.low)) * p.w;
+      // Keep the full minimum mark visible even at the right edge.
+      const x0 = Math.min(this.right - minMark, Math.max(this.left, centre - w / 2));
       let row = rows.findIndex((end) => end < x0 - 2);
       if (row < 0) row = 3;
       rows[row] = x0 + w;
       const mark = { x: x0, y: 244 + row * 13, w: Math.min(w, this.right - x0), h: 9, s };
       this.marks.push(mark);
-      pen.fillStyle = css(colour(s));
-      pen.beginPath(); pen.roundRect(mark.x, mark.y, mark.w, mark.h, 3); pen.fill();
+      drawSignalMark(pen, mark);
     }
   }
 
@@ -179,9 +181,7 @@ export class Spectrum {
     }
     const mark = this.under(e);
     this.canvas.style.cursor = mark ? "pointer" : "crosshair";
-    const lines = mark
-      ? [mark.s.type ? mark.s.type.label : "Unknown signal", `${mhz(mark.s.centre_hz)} MHz, ${width(mark.s.width_hz)} wide`, mark.s.certainty]
-      : this.reading(x);
+    const lines = mark ? signalReading(mark.s) : this.reading(x);
     this.tip.replaceChildren(...lines.flatMap((t, i) => [i ? document.createElement("br") : "", i ? t : Object.assign(document.createElement("b"), { textContent: t })]));
     this.tip.hidden = false;
     const tipWidth = this.tip.offsetWidth;
@@ -211,9 +211,37 @@ export class Spectrum {
   }
 }
 
-export function colour(s) {
-  if (!s.type) return "--unknown";
-  return s.type.kind === "signal" ? "--named" : "--interference";
+// The legend groups interference and receiver artefacts under the same visual mark.
+const categories = {
+  signal: { kind: "named", name: "Named signal" },
+  unknown: { kind: "unknown", name: "Unknown signal" },
+  interference: { kind: "interference", name: "Interference" },
+  artefact: { kind: "interference", name: "Receiver artefact" },
+};
+
+export function signalCategory(s) {
+  return s.type ? categories[s.type.kind] ?? categories.interference : categories.unknown;
+}
+
+function signalReading(s) {
+  const { name } = signalCategory(s);
+  return [s.type?.label ?? name, `${mhz(s.centre_hz)} MHz, ${width(s.width_hz)} wide`, s.type ? `${name}, ${s.certainty}` : s.certainty];
+}
+
+function drawSignalMark(pen, { x, y, w, h, s }) {
+  const { kind } = signalCategory(s);
+  const colour = css(`--${kind}`);
+  if (kind === "interference") {
+    pen.fillStyle = colour;
+    pen.fillRect(x, y + 3, w, 3);
+  } else if (kind === "unknown") {
+    pen.strokeStyle = colour;
+    pen.lineWidth = 2;
+    pen.beginPath(); pen.roundRect(x + 1, y + 1, w - 2, h - 2, 2); pen.stroke();
+  } else {
+    pen.fillStyle = colour;
+    pen.beginPath(); pen.roundRect(x, y, w, h, 3); pen.fill();
+  }
 }
 
 const RAMP = ["#0b1a30", "#0e3d7e", "#1757ac", "#257de0", "#519ced", "#9dc8f7", "#cce3fd", "#ffffff"];
