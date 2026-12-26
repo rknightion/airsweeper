@@ -320,14 +320,6 @@ recognition = "none"
 description = "Home automation at 868 MHz."
 reason = "You can select EnOcean when listening. The sweep groups devices that rtl_433 recognises by function, not by home automation protocol."
 
-[rfid-uhf]
-label = "UHF RFID reader"
-kind = "signal"
-parent = "short-range-device"
-recognition = "none"
-description = "Readers of goods tags at 865 to 868 MHz."
-reason = "The sweep does not check the pulse timing and checksum of a reader’s Gen2 Query command."
-
 [wisun]
 label = "Wi-SUN"
 kind = "signal"
