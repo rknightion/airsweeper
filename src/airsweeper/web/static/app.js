@@ -3,6 +3,8 @@ import { Spectrum, mhz, stretches, waterfall, width } from "./charts.js";
 
 const view = document.getElementById("view");
 let repaint = () => {};
+let chartBusy = () => false;
+let routePending = false;
 let turn = 0; // goes up with every change of view, so that late answers are dropped
 
 function el(tag, props = {}, ...children) {
@@ -91,8 +93,10 @@ const row = (s) => ({
 
 const shown = { low: 0, high: 0, type: "", kind: "", certainty: "", found: "", basis: "", sort: "frequency", limit: 200, radio: "", gaps: false };
 
-async function overview(mine) {
-  const [status, slices, types] = await Promise.all([get("status"), get("slices"), get("detectors")]);
+const overviewData = (status = get("status")) => Promise.all([status, get("slices"), get("detectors")]);
+
+async function overview(mine, _id, prepared) {
+  const [status, slices, types] = await (prepared ?? overviewData());
   if (mine !== turn) return;
   if (!slices.slices.length) {
     view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "Nothing has been recorded yet"),
@@ -107,6 +111,14 @@ async function overview(mine) {
     onRange: (low, high) => { Object.assign(shown, { low, high }); fill(); },
     onSignal: (id) => { location.hash = `#/signal/${id}`; },
   });
+  const hovering = new Set(), held = new Set();
+  chart.addEventListener("pointerenter", (e) => hovering.add(e.pointerId));
+  chart.addEventListener("pointerleave", (e) => hovering.delete(e.pointerId));
+  chart.addEventListener("pointerdown", (e) => held.add(e.pointerId));
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    chart.addEventListener(event, (e) => held.delete(e.pointerId));
+  }
+  chartBusy = () => hovering.size > 0 || held.size > 0;
   const field = (name) => el("input", { class: "mhz", inputMode: "decimal", placeholder: name === "low" ? "lowest" : "highest", onchange: (e) => { shown[name] = Math.round(Number(e.target.value) * 1e6) || 0; fill(); } });
   const low = field("low"), high = field("high");
   const choice = (name, options) => el("select", { onchange: (e) => { shown[name] = e.target.value; fill(); } }, options.map(([v, t]) => el("option", { value: v, selected: shown[name] === v }, t)));
@@ -330,21 +342,24 @@ function setTitle(heading) {
   if (document.title !== title) document.title = title;
 }
 
-async function route(moveFocus = false) {
+async function route(moveFocus = false, prepared) {
   view.querySelector(".call-detail audio")?.pause();
   const mine = ++turn;
   const [, page = "", id = ""] = (location.hash || "#/").split("/");
+  routePending = true;
   repaint = () => {};
+  chartBusy = () => false;
   for (const link of document.querySelectorAll("nav a")) {
     const here = link.getAttribute("href") === `#/${page}` || (page === "signal" && link.getAttribute("href") === "#/");
     if (here) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
   try {
-    await ({ signal, unknown, recordings, types, conversations: () => conversations(view, el, get, () => mine === turn) }[page] || overview)(mine, id);
+    await ({ signal, unknown, recordings, types, conversations: () => conversations(view, el, get, () => mine === turn) }[page] || overview)(mine, id, prepared);
   } catch (error) {
     if (mine === turn) view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "This could not be shown"), el("p", {}, error.message)));
   }
   if (mine !== turn) return;
+  routePending = false;
   const heading = view.querySelector("h1");
   setTitle(heading);
   if (moveFocus && heading) {
@@ -352,6 +367,13 @@ async function route(moveFocus = false) {
     heading.focus({ preventScroll: true });
   }
   scrollTo(0, 0);
+}
+
+const onOverview = () => (location.hash || "#/") === "#/";
+
+function canRefreshOverview() {
+  const focused = document.activeElement?.closest("a[href], button, input, select, textarea, summary, [contenteditable]:not([contenteditable='false'])");
+  return onOverview() && !routePending && scrollY < 50 && !(focused && view.contains(focused)) && !chartBusy();
 }
 
 let before = "";
@@ -370,9 +392,17 @@ async function pulse() {
       notice.textContent = text;
     }
     const now = JSON.stringify([s.recordings, s.signals]);
-    // new results: show them, unless the user is in the middle of something
-    if (before && now !== before && (location.hash || "#/") === "#/" && scrollY < 50 && !document.activeElement?.closest(".controls")) route();
-    before = now;
+    if (!before || !onOverview()) before = now;
+    else if (now !== before && canRefreshOverview()) {
+      const mine = turn;
+      const prepared = overviewData(s);
+      await prepared.catch(() => {}); // The router still shows load errors if the view is idle.
+      // The user may have started inspecting or navigated while the data was loading.
+      if (mine === turn && canRefreshOverview()) {
+        before = now;
+        route(false, prepared);
+      }
+    }
   } catch { line.textContent = "The server does not answer."; }
   setTimeout(pulse, 5000);
 }
