@@ -318,6 +318,9 @@ module. Neither runs in the recording or analysis process.
 
 The rest of this page is the design as approved. Version 0.1 differs from it as follows.
 
+*   **Local band plans.** A local file replaces the selected pack's frequency ranges, not its reference tables.
+    Local and bundled files use the same validation. The supervisor and analyser pass the selected file to their
+    children, and the page loads it at startup.
 *   **Outside programs.** Only `rtl_433` is used. FLEX, the tone systems and the trunking channels have detectors of
     their own instead of going through multimon-ng, so the image does not carry it.
 *   **Sources.** There is no file source: `import` does that job. Each driver, not the survey, skips the first 50 ms after
