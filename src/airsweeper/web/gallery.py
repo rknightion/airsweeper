@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,29 @@ ROLES = {
     "eye": ".png",
     "thumb": ".png",
     "audio": ".mp3",
+}
+MEASUREMENTS = {
+    "width_hz": ("Width", " Hz", 1),
+    "occupied_hz": ("Occupied width", " Hz", 1),
+    "snr_db": ("Signal strength", " dB", 1),
+    "snr": ("Signal strength", " dB", 1),
+    "level_db": ("Signal level", " dB", 1),
+    "burst_s": ("Burst length", " ms", 1000),
+    "repeat_s": ("Repeats every", " s", 1),
+    "symbol_rate": ("Symbol rate", " symbols/s", 1),
+    "duration_s": ("Duration", " s", 1),
+    "seconds": ("Duration", " s", 1),
+    "deviation_hz": ("Frequency deviation", " Hz", 1),
+    "duty": ("Duty cycle", "%", 100),
+    "carrier_fraction": ("Power in the carrier", "%", 100),
+    "envelope_cv": ("Envelope variation", "", 1),
+    "levels": ("Frequency levels", "", 1),
+    "line_hz": ("Symbol rate line", " Hz", 1),
+    "line_db": ("Strength of that line", " dB", 1),
+    "waveform": ("Shape", "", 1),
+    "modulation": ("Modulation", "", 1),
+    "bursts": ("Bursts", "", 1),
+    "encrypted": ("Encrypted", "", 1),
 }
 
 
@@ -127,6 +151,42 @@ def esc(value: object) -> str:
     return escape(str(value))
 
 
+def certainty_label(level: str) -> str:
+    return "unknown" if level == "unidentified" else level
+
+
+def display_time(value: object) -> str:
+    # Old catalogues can contain a date, a year or other text rather than a timestamp.
+    if isinstance(value, str) and len(value) > 10:
+        try:
+            stamp = datetime.fromisoformat(value)
+            stamp = stamp.astimezone(UTC) if stamp.tzinfo else stamp
+            return stamp.replace(tzinfo=None).isoformat(sep=" ", timespec="seconds") + " UTC"
+        except ValueError, OverflowError:
+            pass
+    return str(value)
+
+
+def display_number(value: object, places: int = 3) -> str:
+    if isinstance(value, float):
+        return f"{value:.{places}f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
+def measurement(key: str, value: object) -> str:
+    label, unit, scale = MEASUREMENTS.get(key, (key.replace("_", " "), "", 1))
+    if isinstance(value, bool):
+        text = "Yes" if value else "No"
+    elif isinstance(value, (int, float)):
+        text = display_number(value * scale) + unit
+    elif key == "waveform" and isinstance(value, list):
+        text = ", ".join(str(shape).replace("_", " ") for shape in value)
+    else:
+        # Legacy measurements may already include their units.
+        text = str(value)
+    return f"<dt>{esc(label)}</dt><dd>{esc(text)}</dd>"
+
+
 def page(title: str, body: str, up: str = "") -> str:
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -165,7 +225,12 @@ def plates(
             f"<article><h3>{'Pinned' if row['pinned'] else 'Example'} <code>{key}</code></h3>",
             "<p>"
             + " · ".join(
-                esc(info.get(k)) + unit
+                esc(
+                    display_time(info[k])
+                    if k == "start"
+                    else display_number(info[k], 6 if k == "f" else 3)
+                )
+                + unit
                 for k, unit in (
                     ("f", " MHz"),
                     ("start", ""),
@@ -199,10 +264,14 @@ def plates(
             used.add(path)
             info[role] = path
             if role == "audio":
+                label = "Audio"
                 if digest == marker:
                     info["preview"] = True
-                    parts.append("<p>Generated audio preview</p>")
-                parts.append(f'<audio controls preload="none" src="../{path}"></audio>')
+                    label = "Generated audio preview"
+                    parts.append(f"<p>{label}</p>")
+                parts.append(
+                    f'<audio controls preload="none" src="../{path}" aria-label="{label} for example {key}"></audio>'
+                )
             elif role in ("long", "burst", "eye"):
                 label = {"long": "Whole channel", "burst": "Burst detail", "eye": "Eye diagram"}[
                     role
@@ -277,13 +346,19 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
         band = row["band"]
         bands.add(band)
         where = f"{low / 1e6:.6f}" if low == high else f"{low / 1e6:.6f} to {high / 1e6:.6f}"
-        summary = f"{esc(band)} · {where} MHz · {certainty} · heard {count:,} times"
+        summary = (
+            f"{esc(band)} · {where} MHz · {certainty_label(certainty)} · heard {count:,} times"
+        )
+        identifications = db.execute(
+            "SELECT DISTINCT source,certainty,method FROM sightings WHERE slug=? ORDER BY certainty DESC",
+            (slug,),
+        ).fetchall()
         methods = [
-            f"{source} · {LEVELS[level]} · {method}"
-            for source, level, method in db.execute(
-                "SELECT DISTINCT source,certainty,method FROM sightings WHERE slug=? ORDER BY certainty DESC",
-                (slug,),
-            )
+            f"{source} · {LEVELS[level]} · {method}" for source, level, method in identifications
+        ]
+        display_methods = [
+            esc(f"{source} · {certainty_label(LEVELS[level])} · {method}")
+            for source, level, method in identifications
         ]
         facts = json.loads(best["measurements"])
         if best["source"] != "Imported":
@@ -305,15 +380,11 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
         if hours:
             peak = max(n for _, n in hours)
             bars = "".join(
-                f'<div>{esc(hour)}:00 <meter value="{n}" max="{peak}"></meter> {n:,}</div>'
+                f'<div>{esc(hour)}:00 <meter value="{n}" max="{peak}" aria-label="Sightings at {esc(hour)}:00 UTC"></meter> {n:,}</div>'
                 for hour, n in hours
             )
             activity = f"<details><summary>Times heard by hour (UTC, individual sightings)</summary>{bars}</details>"
-        details = "".join(
-            f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>"
-            for k, v in facts.items()
-            if v is not None and v != ""
-        )
+        details = "".join(measurement(k, v) for k, v in facts.items() if v is not None and v != "")
         earlier = "".join(
             f'<p><a href="{safe_slug(prior)}.html">Previous entry · {esc(label)}</a></p>'
             for prior, label in db.execute(
@@ -325,8 +396,8 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
             )
         )
         pictures, examples = plates(db, site, slug, used)
-        body = f"""<p>{summary}</p><p>{esc(first)} to {esc(last)}</p><p>Entry <code>{slug}</code></p>
-<blockquote>{esc(row["note"])}</blockquote>{earlier}<h2>Identification</h2><p>{"<br>".join(map(esc, methods))}</p>
+        body = f"""<p>{summary}</p><p>{esc(display_time(first))} to {esc(display_time(last))}</p><p>Entry <code>{slug}</code></p>
+<blockquote>{esc(row["note"])}</blockquote>{earlier}<h2>Identification</h2><p>{"<br>".join(display_methods)}</p>
 {activity}<h2>Measurements</h2><dl>{details}</dl><h2>Examples</h2>{pictures or "<p>No clips kept.</p>"}"""
         put(site / path, page(name, body, "../"))
         thumb = next((x["thumb"] for x in examples if x.get("thumb")), None)
@@ -356,7 +427,12 @@ def publish(db: sqlite3.Connection, site: Path) -> None:
     for key, values in (("level", LEVELS), ("band", sorted(bands))):
         controls += (
             f'<select id="{key}" aria-label="{key}"><option value="">All {key}s</option>'
-            + "".join(f"<option>{esc(v)}</option>" for v in values)
+            + "".join(
+                f'<option value="{esc(v)}">{esc(certainty_label(v))}</option>'
+                if key == "level"
+                else f"<option>{esc(v)}</option>"
+                for v in values
+            )
             + "</select>"
         )
     controls += '<label><input type="checkbox" id="audio"> Audio</label></section><p id="total" aria-live="polite"></p>'
