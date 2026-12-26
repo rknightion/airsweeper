@@ -20,7 +20,7 @@ from airsweeper.sigmf import Meta, RecordingError
 
 from . import Incomplete, parse, slices, store
 from .calls import MAX_SAMPLES, RATE
-from .decode import Work, build, reader_context, scan
+from .decode import Work, build, reader_context, reader_minimum_rate, scan
 
 
 def where(args: argparse.Namespace) -> tuple[LiteralString, list]:
@@ -153,8 +153,11 @@ def locate(
     if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
         raise ValueError("invalid interval name")
     sidecar = folder / "intervals" / (name + ".sigmf-meta")
+    # The indexed cut may have been made for a different reader on this tuning.
+    minimum_rate = max(cut["rate"], reader_minimum_rate(args.reader, meta.rate_hz))
     if (
         args.read_from in ("cache", "auto")
+        and cut["rate"] >= minimum_rate
         and not file.is_symlink()
         and file.is_file()
         and (not cut.get("sigmf") or (sidecar.is_file() and not sidecar.is_symlink()))
@@ -162,16 +165,18 @@ def locate(
         plan.size += file.stat().st_size
     else:
         other = (
-            slices.external(args.slices, meta, cut)
+            slices.external(args.slices, meta, cut, minimum_rate)
             if args.slices and args.read_from in ("auto", "slice")
             else None
         )
         if other is None and args.read_from in ("auto", "original"):
             other = (Path(meta_path), meta)
-        if other is None or not (other[0].parent / other[1].file).is_file():
+        if other is None:
             return False
         source, raw = other
-        cut.update(source_path=str(source), input_meta=asdict(raw))
+        if raw.rate_hz < minimum_rate or not (source.parent / raw.file).is_file():
+            return False
+        cut.update(source_path=str(source), input_meta=asdict(raw), minimum_rate=minimum_rate)
         plan.size += slices.bytes_needed(source, raw, cut)
         if raw.file.endswith(".zst") and not raw.frames:
             plan.prefix += 1
