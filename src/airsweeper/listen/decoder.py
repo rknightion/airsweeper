@@ -129,7 +129,24 @@ def decode(
         )
     else:
         execute = getattr(decoder, "execute", run)
-        execute(decoder.command(tx.mode, name), folder, seconds)
+        command = decoder.command(tx.mode, name)
+        try:
+            execute(command, folder, seconds)
+        except ValueError as error:
+            if (
+                tx.mode != "dmr"
+                or not isinstance(decoder, Dsd)
+                or not isinstance(error.__cause__, subprocess.TimeoutExpired)
+            ):
+                raise
+            # A killed reader can leave partial WAVs, events and voice records.
+            # Share only the input with one fresh attempt inside the caller's scratch folder.
+            retry = folder / "retry"
+            retry.mkdir(mode=0o700)
+            (retry / ".voice").mkdir(mode=0o700)
+            os.link(folder / name, retry / name)
+            folder = retry
+            execute(command, folder, seconds)
     calls, fixes = decoder.read(folder, tx)
     if isinstance(decoder, Dsd) and (
         fixes or (calls and tx.mode == "dmr" and tx.stop - tx.first > RATE)
