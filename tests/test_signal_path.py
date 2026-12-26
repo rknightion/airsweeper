@@ -119,6 +119,19 @@ def _candidate(low: int, high: int, seconds: float) -> Candidate:
     return Candidate(0, low, high, (low + high) // 2, 20.0, -40.0, 1.0, whole)
 
 
+@pytest.mark.parametrize("rate", [2_400_000, 3_000_000, 3_200_000, 6_000_000, 10_000_000])
+def test_channel_block_count_is_fft_friendly(tmp_path: Path, rate: int) -> None:
+    _, reader = record(tmp_path, [], seconds=0.5, rate_hz=rate)
+    with reader:
+        count = Channeliser(reader, make_survey(reader, burst_map=False)).count
+    assert count >= 20 and count % 20 == 0
+    remaining = count
+    for prime in (2, 3, 5, 7, 11):
+        while remaining % prime == 0:
+            remaining //= prime
+    assert remaining == 1, f"FFT block count {count} has a prime factor above 11"
+
+
 @pytest.mark.parametrize("rate", [2_400_000, 3_000_000, 10_000_000])
 def test_channel_keeps_phase_across_blocks(tmp_path: Path, rate: int) -> None:
     seconds = 1.0

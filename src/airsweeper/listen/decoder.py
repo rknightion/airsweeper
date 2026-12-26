@@ -136,7 +136,7 @@ def decode(
             if (
                 tx.mode != "dmr"
                 or not isinstance(decoder, Dsd)
-                or not isinstance(error.__cause__, subprocess.TimeoutExpired)
+                or not isinstance(error.__cause__, (subprocess.TimeoutExpired, TimeoutError))
             ):
                 raise
             # A killed reader can leave partial WAVs, events and voice records.
@@ -349,7 +349,7 @@ class Dsd:
                     *pair,
                     label or codes.get(pair, ""),
                     True,
-                    basis="range" if tx.mode == "dmr" else "onset",
+                    basis="range",
                 )
             )
         if tx.mode == "ysf" and not encrypted and not tx.encrypted:

@@ -25,7 +25,6 @@ __all__ = [
     "narrow",
     "packets",
     "page",
-    "word_counts",
 ]
 
 LAYOUT = {
@@ -232,10 +231,3 @@ def packets(iq, rate, mode, *, centre=None):
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):
             yield delay, check, item
-
-
-def word_counts(iq, rate, mode):
-    """Return good and bad paging codewords."""
-    from airsweeper.listen_paging import read
-
-    return read(iq, rate, mode)[1]

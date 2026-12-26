@@ -600,6 +600,15 @@ def _voice(
                     if kind != "calls":
                         continue
                     row.update(encrypted=True, status="encrypted-skip", file="")
+                    if row.get("time_basis") == "range":
+                        # A later positive for this pair can share the window start.
+                        # Audio uses index zero and confirmed calls use positive indices.
+                        row.update(
+                            timing="window",
+                            event_index=-listen_store.call_index(
+                                row.get("source"), row.get("destination")
+                            ),
+                        )
                 if (
                     kind in {"observations", "messages"}
                     and picture_mode(mode)

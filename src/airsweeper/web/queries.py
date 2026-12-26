@@ -215,8 +215,14 @@ class Queries:
             (*values, limit, offset),
         )
         heard: dict[int, list[dict[str, Any]]] = {}
-        for item in self._rows("SELECT * FROM signal_type"):
-            heard.setdefault(item["signal"], []).append(item)
+        if rows:
+            ids = [row["id"] for row in rows]
+            marks = ",".join("?" * len(ids))
+            # The merge writes names in rank order, not in the index's type order.
+            for item in self._rows(
+                f"SELECT * FROM signal_type WHERE signal IN ({marks}) ORDER BY signal, rowid", ids
+            ):
+                heard.setdefault(item["signal"], []).append(item)
         return {
             "total": total[0]["count"],
             "signals": [self._signal(row, heard.get(row["id"], [])) for row in rows],
@@ -239,26 +245,28 @@ class Queries:
         )
         evidence: dict[int, list[dict[str, Any]]] = {}
         content: dict[int, list[str]] = {}
-        for item in self._rows(
-            "SELECT e.* FROM evidence e JOIN observation o ON o.id = e.observation WHERE o.signal = ?",
-            (signal_id,),
-        ):
-            evidence.setdefault(item["observation"], []).append(
-                {
-                    "detector": item["detector"],
-                    "type": _type(item["type"]),
-                    "certainty": LEVELS[item["certainty"]] if item["certainty"] else None,
-                    "score": item["score"],
-                    "facts": json.loads(item["facts"]),
-                    "error": item["error"],
-                }
-            )
-        for item in self._rows(
-            "SELECT c.* FROM content c JOIN observation o ON o.id = c.observation WHERE o.signal = ?"
-            " LIMIT 1000",
-            (signal_id,),
-        ):
-            content.setdefault(item["observation"], []).append(item["text"])
+        if observations:
+            ids = [item["id"] for item in observations]
+            marks = ",".join("?" * len(ids))
+            for item in self._rows(
+                f"SELECT * FROM evidence WHERE observation IN ({marks}) ORDER BY observation, id",
+                ids,
+            ):
+                evidence.setdefault(item["observation"], []).append(
+                    {
+                        "detector": item["detector"],
+                        "type": _type(item["type"]),
+                        "certainty": LEVELS[item["certainty"]] if item["certainty"] else None,
+                        "score": item["score"],
+                        "facts": json.loads(item["facts"]),
+                        "error": item["error"],
+                    }
+                )
+            for item in self._rows(
+                f"SELECT * FROM content WHERE observation IN ({marks}) ORDER BY observation, rowid",
+                ids,
+            ):
+                content.setdefault(item["observation"], []).append(item["text"])
         half = row["width_hz"] // 2
         near = max(200_000, 2 * row["width_hz"])
         others = self.signals(row["centre_hz"] - near, row["centre_hz"] + near, limit=60)["signals"]

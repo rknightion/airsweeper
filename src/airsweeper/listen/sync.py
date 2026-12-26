@@ -43,6 +43,7 @@ class Grid:
     checked: bool
     strength: float
     encrypted: bool | None = None
+    previous_call_last: int | None = None
 
 
 def _grids(
@@ -52,6 +53,7 @@ def _grids(
     at: int,
     checked: bool = False,
     encrypted: bool | None = None,
+    previous_call_last: int | None = None,
 ) -> Iterator[Grid]:
     # Two calls can share a frame phase on either side of a different
     # transmission. Keep breaks longer than even a D-STAR sync period until
@@ -68,6 +70,7 @@ def _grids(
             checked,
             float(np.median([abs(h.match) for h in ordered[start:i]])),
             encrypted,
+            previous_call_last if start == 0 else None,
         )
         start = i
 
@@ -90,6 +93,7 @@ def _p25_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid
             if unit == 0 or kind in (3, 15) or clock_changed:
                 parts.append([])
         parts[-1].append((hit, unit))
+    previous_call_last = None
     for part in parts:
         yield from _grids(
             "p25-1",
@@ -98,7 +102,9 @@ def _p25_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid
             at,
             True,
             radio._p25_cipher(symbols, part),
+            previous_call_last,
         )
+        previous_call_last = at + round(part[-1][0].at * RATE / match.wave.rate)
 
 
 def _m17_grids(bank: radio.Bank, match: radio.Reading, at: int) -> Iterator[Grid]:
@@ -136,7 +142,7 @@ def recognise(iq: IQ, mode: str = "auto", at: int = 0) -> list[Grid]:
         for match in reader(bank) or ():
             hits = match.hits
             evidence = match.evidence
-            if name == "p25-1" and "encrypted" in evidence.facts:
+            if name == "p25-1" and evidence.certainty == Certainty.DECODED:
                 grids.extend(_p25_grids(bank, match, at))
                 continue
             if name == "m17":
@@ -194,9 +200,17 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
             and grid.encrypted is not None
             and runs[index].encrypted != grid.encrypted
         )
+        # A checked P25 break stands even without a privacy reading. A second
+        # probe can see the same break after we have already started the new run.
+        new_call = (
+            index is not None
+            and grid.previous_call_last is not None
+            and runs[index].first <= grid.previous_call_last
+        )
         if (
             index is None
             or changed
+            or new_call
             or (index != len(runs) - 1 and runs[index].last < runs[-1].first)
         ):
             latest[grid.mode] = len(runs)

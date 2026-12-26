@@ -266,8 +266,8 @@ airsweeper listen 440 --decoder-pool ../dsd-pool --out pooled
 The build uses the upstream linker command and a copy of its main object. Keep this executable
 local. Check the [component terms](https://github.com/rknightion/airsweeper/blob/main/THIRD_PARTY.md)
 before building. Each of up to four busy channel threads keeps one parent alive. A fresh child
-handles each stretch. A failed request appears in the normal retry list. Omit `--decoder-pool`
-to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
+handles each stretch. Requests that still fail after any automatic retry appear in the normal retry list.
+Omit `--decoder-pool` to retry with the standalone decoder. Use separate output folders to compare both runs from scratch.
 
 ## What it reads
 
@@ -284,7 +284,7 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 
 Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When the format changes without a gap, the two decoders share the samples around the change. The new call is timed from its first recognised sync. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
 
-Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If the standalone DMR voice decoder times out, the reader tries once more with the same input in a fresh scratch folder. It discards partial results from the first attempt. This also applies to DMR found in `auto` mode and to harvest voice readers. A pooled decoder timeout is not retried automatically. If a decoder fails or times out after any retry, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. Unknown times and frequencies are blank. A broken narrow recording leaves a wider copy available. Repair the input and rerun to replace its failed row.
+Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If the DMR voice decoder times out, whether standalone or pooled, the reader tries once more with the same input in a fresh scratch folder. It discards partial results from the first attempt. This also applies to DMR found in `auto` mode and to harvest voice readers. Other pooled failures are not retried automatically. If a decoder fails or times out after any retry, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. Unknown times and frequencies are blank. A broken narrow recording leaves a wider copy available. Repair the input and rerun to replace its failed row.
 
 ## Continue an export
 

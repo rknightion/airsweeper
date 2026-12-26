@@ -19,6 +19,12 @@ In Docker, put `docker compose run --rm airsweeper` in front of each command her
 
 To back up the results alone, copy `catalogue.db` and `config.toml` while airsweeper is stopped.
 
+Keep a backup before upgrading if you may need to go back. Requests to the web page
+can read a version 3 catalogue without changing it. The first writable open, including
+`airsweeper web` at startup, upgrades it to version 4 by adding an index without changing
+any rows. Versions that support only schema version 3 or earlier refuse to open the
+upgraded catalogue for writing. Use the backup if you need to run an older writer.
+
 ## Analyse again
 
 After an update, ask for old recordings to be analysed with the new detectors:
