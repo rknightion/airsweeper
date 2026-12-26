@@ -112,7 +112,7 @@ class Plan:
     matches: int = 0
     missing: int = 0
     unavailable_original: int = 0
-    prefix: int = 0
+    unindexed: int = 0
     seconds: float = 0
     size: int = 0
 
@@ -179,7 +179,7 @@ def locate(
         cut.update(source_path=str(source), input_meta=asdict(raw), minimum_rate=minimum_rate)
         plan.size += slices.bytes_needed(source, raw, cut)
         if raw.file.endswith(".zst") and not raw.frames:
-            plan.prefix += 1
+            plan.unindexed += 1
     plan.seconds += cut["stop"] - cut["start"]
     return True
 
@@ -406,7 +406,8 @@ def run(folder: Path, args: argparse.Namespace) -> bool:
     print(
         f"{info.matches} matched rows, {count} outstanding cuts, {info.missing} unavailable, "
         f"{info.seconds:.3f} recorded seconds, {info.size} bytes, "
-        f"estimated {info.seconds / speed:.3f} s at {speed:.3g}x, {info.prefix} unindexed reads (bytes are upper bounds)"
+        f"estimated {info.seconds / speed:.3f} s at {speed:.3g}x, "
+        f"{info.unindexed} unindexed cuts (bytes are upper bounds, counting a full file per unindexed cut)"
     )
     if info.unavailable_original:
         print(f"{info.unavailable_original} matched rows with original no longer available")
