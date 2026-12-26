@@ -1175,11 +1175,11 @@ in a negative scene. A type that misses the bar is **experimental**. That status
 limit for each type live in `data/quality/<family>.toml`, which ships with the program. The naming step reads it and
 caps evidence for an experimental type at `likely`; the page says when a cap was applied.
 
-*   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB), six trials for each type
-    and ratio, fixed random seeds so that a result changes only when code does, about five minutes. Types that need more
-    than 10 seconds of signal, such as FT8, run in the full profile only. CI fails in four cases: a type is named
-    correctly less often than its floor in its quality file; a type is given to other signals more often than its
-    false-name limit in the same file; any negative scene yields a `decoded` or `measured` signal name; or `likely`
+*   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB) and fixed random seeds.
+    CI runs four trials per type and ratio, or eight for types with a positive floor below 90%. Types that need more
+    than 10 seconds of signal, such as FT8, run in the full profile only. CI uses the [benchmark floor rule](../benchmark.md)
+    to reject too few right names. It also fails if wrong names are too frequent for the false-name limit in the quality
+    file, any negative scene yields a `decoded` or `measured` signal name, or `likely`
     signal names in negative scenes exceed 1 in 20 candidates. `bench --update-quality` writes both numbers for a new
     type from a measured run; the file is reviewed like code. A type without an entry fails.
 *   **Local profile**: `bench --background FOLDER` adds generated signals to the user's own recordings, so that real
