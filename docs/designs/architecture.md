@@ -971,7 +971,8 @@ Naming is a short, fixed procedure. It knows about certainty, parents and interf
 1.  Add band-plan evidence. A band lists its expected types; the type list gives each one's width and waveform
     properties. The first type whose width, channel spacing and waveform all fit is reported as `likely`, never higher.
     If only width fits, it is stored as a hint and the observation stays unknown.
-2.  Cap evidence for experimental types at `likely`. Then the highest certainty wins.
+2.  A measured receiver image wins even over a decoded name because the copy can decode too. Otherwise cap
+    evidence for experimental types at `likely` and take the highest certainty.
 3.  **Interference usually wins a tie.** A measured or decoded signal beats a bare carrier and keeps its own
     name and row on a comb line. The comb keeps a separate row listing its teeth. Only steady lines establish
     a steady comb, including idle Ethernet. A broken line can join it if it is less than 3 dB above the
@@ -1592,7 +1593,7 @@ correlated in both polarities. Each lane adds its declared facts from the last c
 | --- | --- | --- | --- | --- |
 | timing | hopping, repeating | no standard; the clock is measured | measured: see "Core methods" | cycle, hop time, slots, channels, spacing, order; interval, bursts heard and expected |
 | interference | comb-steady, comb-pulsed, pulses, carrier | see "Core methods" | as there; carrier: over 85% on air, and no modulation: 99% of power within 10 Hz of the centre over 1 second, no line in the envelope within 30 dB of the carrier | spacing, teeth, repeat rate |
-| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: the mirror of a signal 25 dB stronger with matching bursts; overload: clipping over 1 in 1,000 | level |
+| artefact | centre-spike, image, overload | the recording's own centre and rate | spike: within 2 bins of the centre in every row; image: a mirror at least 25 dB weaker, measured when its conjugate modulation matches; overload: clipping over 1 in 1,000 | level |
 | analogue | am-voice, nfm-voice, ssb-voice, with tones | CTCSS list and DCS 134.4 bit/s, 23-bit Golay (ETSI TS 103 236) | AM: carrier with matching sidebands and speech-like envelope over 300 to 3,000 Hz; FM: constant envelope with speech-like audio; a tone held for 0.7 s confirms | tone, code, deviation |
 | broadcast | wfm, rds | pilot 19 kHz, RDS 57 kHz, 1,187.5 bit/s, block syndromes (IEC 62106) | wfm measured by pilot; rds decoded by 5 blocks in sequence | stereo, blocks |
 | fourfsk | dmr, dpmr, nxdn, p25-1, p25-2, ysf, dstar, m17 | sync words from ETSI TS 102 361-1, TS 102 658, TIA-102 and the M17 specification; rates 2,400, 4,800 and 6,000 a second | measured: 3 syncs at frame spacing with at most 2 symbol errors. decoded: DMR slot type (Golay) and CSBK checksum, P25 NID (BCH), YSF FICH, D-STAR header and M17 LSF checksums | rate, deviation, slots, colour code |
