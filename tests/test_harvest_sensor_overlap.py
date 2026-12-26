@@ -127,5 +127,6 @@ def test_checked_sensor_overlap(tmp_path, monkeypatch):
             assert row.certainty == direct[key].certainty
             assert not row.output and not row.cuts
         store.finish(db, run, summary_work, *result)
-        assert db.execute("select frames from harvest order by hz").fetchall() == [(9,), (9,)]
+        rows = db.execute("select frames from harvest order by hz")
+        assert [tuple(row) for row in rows] == [(9,), (9,)]
         assert not db.execute("select 1 from messages").fetchall()
