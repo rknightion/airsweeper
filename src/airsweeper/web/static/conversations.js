@@ -4,6 +4,10 @@ const date = (utc) => new Date(utc).toLocaleDateString("en-GB", { day: "numeric"
 const time = (utc) => utc.slice(11, 19);
 const title = (part) => part.group != null ? `Talk group ${part.group}` : `${mhz(part.hz)} MHz`;
 const unique = (items) => [...new Set(items.filter(Boolean))];
+const speakerName = (part) => {
+  if (!part.speaker) return "Unknown speaker";
+  return part.saved_speaker ? part.speaker.replace(/^speaker (?=\d+$)/i, "Speaker ") : `Radio ID ${part.speaker}`;
+};
 
 export function conversations(view, el, get, current) {
   let request = 0;
@@ -47,7 +51,7 @@ export function conversations(view, el, get, current) {
     button.setAttribute("aria-current", "true");
     const parts = item.parts.filter((p) => !p.copy);
     const first = parts[0];
-    const speakers = unique(parts.map((p) => p.speaker));
+    const speakers = unique(parts.filter((p) => p.speaker).map(speakerName));
     const channels = unique(parts.map((p) => mhz(p.hz)));
     const src = `api/conversations/${encodeURIComponent(item.id)}.mp3?all=${all ? 1 : 0}`;
     const audio = el("audio", { controls: true, preload: "none", src,
@@ -69,10 +73,10 @@ export function conversations(view, el, get, current) {
     } }, "Play original");
     const meta = [first.mode.toUpperCase(), first.group != null && channels.join(", ") + " MHz", first.slot != null && `Slot ${first.slot}`].filter(Boolean);
     const transcript = parts.map((p) => {
-      const who = p.speaker ? `Speaker ${speakers.indexOf(p.speaker) + 1}` : "Unknown speaker";
+      const who = speakerName(p);
       return el("li", {}, el("time", { dateTime: p.utc }, time(p.utc)),
-        el("div", {}, el("div", { class: "speaker" }, el("i", { class: "dot " + (speakers.indexOf(p.speaker) % 2 === 0 ? "named" : "") }),
-          el("strong", {}, who), p.speaker && el("span", { class: "quiet" }, p.speaker),
+        el("div", {}, el("div", { class: "speaker" }, el("i", { class: "dot " + (speakers.indexOf(who) % 2 === 0 ? "named" : "") }),
+          el("strong", {}, who),
           channels.length > 1 && el("span", { class: "quiet" }, `${mhz(p.hz)} MHz`)),
         el("small", { class: "quiet" }, [p.seconds != null && `${p.seconds.toFixed(2)} s`, p.cleaned && "Cleaned audio"].filter(Boolean).join(" · ")),
         ...(p.encrypted ? "Encrypted · no audio" : p.transcript || "No transcript").split("\n").map((line) => el("p", { class: p.transcript ? "" : "quiet" }, line))));
@@ -122,10 +126,13 @@ export function conversations(view, el, get, current) {
       const rows = items.map((item) => {
         const parts = item.parts.filter((p) => !p.copy);
         const first = parts[0];
+        const excerpt = parts.find((p) => p.transcript);
+        const preview = excerpt?.saved_speaker ? `${speakerName(excerpt)} · ${excerpt.transcript}` :
+          excerpt?.transcript || item.messages[0]?.text || (parts.every(p => p.encrypted) ? "Encrypted · no audio" : `${parts.reduce((n,p) => n + (p.seconds || 0), 0).toFixed(1)} s · ${speakerName(first)}`);
         const row = el("button", { class: "call-row", onclick: () => select(item, row, true, all) },
           el("span", { class: "call-heading" }, el("strong", {}, title(first)), el("span", { class: "mode" }, first.mode.toUpperCase())),
           el("span", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} UTC · ${parts.length} part${parts.length === 1 ? "" : "s"}`),
-          el("span", { class: "preview" }, parts.find((p) => p.transcript)?.transcript || item.messages[0]?.text || (parts.every(p => p.encrypted) ? "Encrypted · no audio" : `${parts.reduce((n,p) => n + (p.seconds || 0), 0).toFixed(1)} s · ${first.speaker || "Unknown speaker"}`)));
+          el("span", { class: "preview" }, preview));
         return row;
       });
       list.append(el("div", { class: "panel" }, rows),
