@@ -284,7 +284,7 @@ The default `--mode auto` checks sync before running a decoder. To restrict the 
 
 Times use the recording clock and sample offsets. The first onset is estimated from the received envelope to a millisecond. When the format changes without a gap, the two decoders share the samples around the change. The new call is timed from its first recognised sync. When a recording starts during a call, the earliest possible time is the first sample. The dsd-fme journal uses the computer clock and supplies no sample offsets. For successive calls with no detectable gap on one slot, the reader estimates the next start from the preceding audio length. Location reports from decoder logs use the transmission onset. Audio length can differ from time on air if frames were lost.
 
-Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If a decoder fails or times out, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. Unknown times and frequencies are blank. A broken narrow recording leaves a wider copy available. Repair the input and rerun to replace its failed row.
+Temporary channels, logs and WAVs are removed on exit. After a forced kill, the next run in the same output folder clears abandoned scratch. The command checks for required programs before reading any recordings. If the standalone DMR voice decoder times out, the reader tries once more with the same input in a fresh scratch folder. It discards partial results from the first attempt. This also applies to DMR found in `auto` mode and to harvest voice readers. A pooled decoder timeout is not retried automatically. If a decoder fails or times out after any retry, the reports show `failed` for that stretch without the program's diagnostic text. The command continues and exits with a failure count and a non-zero status. Missing samples, damaged recordings and unreadable headers also get a failed row. Unknown times and frequencies are blank. A broken narrow recording leaves a wider copy available. Repair the input and rerun to replace its failed row.
 
 ## Continue an export
 
@@ -292,7 +292,7 @@ The command creates a private output folder. If you supply an existing folder, o
 
 After each recording, the command saves the audio, updates the reports and writes a private checkpoint in `.listen.jsonl`. Keep it with the reports. It contains the same sensitive information, including positions. Run the same command again to retry failed stretches and skip completed work, including silent channels. You can add frequencies or recordings. Changing the time cut, input file, mode or output format can create a new export of the same call. Use a new folder if you have reports without a checkpoint.
 
-Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
+Synthetic tests cover sync for all listed voice modes, output handling and the M17 audio path. The DMR timeout retry is tested with a synthetic channel and a simulated voice reader. The optional FreeDV test exercises the Codec2 modem separately. FreeDV is not yet a listen mode.
 
 ## Keep results in a private database
 
