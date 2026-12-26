@@ -435,9 +435,16 @@ def unknown_prefix(x: Samples) -> tuple[Prefix, float, float] | None:
         line = a + int(np.argmax(lines[a:b])) + 1
         for fine in np.linspace(-0.5, 0.5, 9):
             period = products.size / (line + fine)
-            if period - lag < max(2.0, lag / 140):
+            guard = period - lag
+            if guard < max(2.0, lag / 140):
                 continue
-            found = find_prefix(products, power, period, [(0, period - lag)], x.size // 2)
+            # Whole waveforms that repeat can give a short false prefix. If
+            # samples agree more near the full period than at the useful delay,
+            # the correlation does not distinguish a prefix from repetition.
+            full = alike[round(period - guard / 2) : round(period + guard / 2) + 1]
+            if full.max() > alike[lag]:
+                continue
+            found = find_prefix(products, power, period, [(0, guard)], x.size // 2)
             if found.clear and not _same_again(x, lag / BAND_HZ, found):
                 return found, lag / BAND_HZ, float(period / lag - 1)
     return None
@@ -475,7 +482,7 @@ class Ofdm:
     """Finds cyclic prefixes in every part of the slice and names the system."""
 
     name = "ofdm"
-    version = 1
+    version = 2
     scope = "slice"
     types = ("dab", "dvb-t", "dvb-t2", "ofdm")
     needs = ()

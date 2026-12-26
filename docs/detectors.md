@@ -112,6 +112,12 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | P25 phase 2 | good | synthetic recordings | - | The newer P25 public safety radio, with two calls sharing one channel by taking turns. |
 | System Fusion | good | synthetic recordings | - | Digital voice for radio amateurs, made by Yaesu and also called C4FM. |
 
+## gen2
+
+| Type | Status | Tested against | Also checked with | What it is |
+| --- | --- | --- | --- | --- |
+| UHF RFID reader | good | synthetic recordings | GS1 Gen2 v2.1 timing and independent CRC-5 vector | Measured from repeated Gen2 reader Queries with matching pulse timing and a passing CRC-5. No tag replies or identifiers are read. |
+
 ## general
 
 | Type | Status | Tested against | Also checked with | What it is |
@@ -335,7 +341,6 @@ given wrongly in more than 1% of trials, so it is never shown as more than "like
 | TETRA direct mode | The sweep checks for bursts to and from a base station, not the sync pattern for direct calls. | TETRA radios talking without a network. |
 | TETRAPOL | TETRAPOL uses different signalling from TETRA. The TETRA sync check does not identify it. | Trunked radio for public safety and military use. |
 | Thuraya | Other satellite services share the band. The sweep does not check Thuraya signalling. | Satellite phone service. |
-| UHF RFID reader | The sweep does not check the pulse timing and checksum of a reader’s Gen2 Query command. | Readers of goods tags at 865 to 868 MHz. |
 | UK smart meter long-range radio | The smart meter Zigbee check covers the home network, not the long-range link. | Long-range links for meters at 412 to 424 MHz. |
 | UMTS (3G) | The mobile network checks do not cover the 3G UMTS waveform. | Third-generation mobile networks. |
 | VDES | An AIS signal alone does not identify the additional VDES data channels. | Maritime data links that include AIS. |

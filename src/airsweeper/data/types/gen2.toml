@@ -1,0 +1,6 @@
+[rfid-uhf]
+label = "UHF RFID reader"
+kind = "signal"
+parent = "short-range-device"
+told_by = "timing"
+description = "Measured from repeated Gen2 reader Queries with matching pulse timing and a passing CRC-5. No tag replies or identifiers are read."
