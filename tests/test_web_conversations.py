@@ -221,3 +221,52 @@ def test_browser_feed(tmp_path, monkeypatch):
                 listen_feed.publish(source, page, tmp_path)
             assert client.get(API + "?words=later").json() == new
     assert original.read_bytes() == b"original" and cleaned.read_bytes() == b"cleaned"
+
+
+def test_shared_page(tmp_path, monkeypatch):
+    from airsweeper import listen_feed, listen_shared
+    from airsweeper.harvest.bundles import sha
+
+    monkeypatch.setattr(listen_feed, "_quiet", lambda name, root: False)
+    source = _store(tmp_path)
+    page = tmp_path / "page.db"
+    listen_feed.publish(source, page, tmp_path)
+    root = tmp_path / "results"
+    old = root / "legacy"
+    (old / "audio").mkdir(parents=True)
+    (old / "audio/part.mp3").write_bytes(b"prior")
+    plan = "a" * 64
+    folder = root / plan / "4/3"
+    (folder / "audio").mkdir(parents=True)
+    (folder / "audio/part.mp3").write_bytes(b"new audio")
+    (folder / "audio/part.listening.mp3").write_bytes(b"new cleaned")
+    result = folder / "harvest.db"
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(result)) as db:
+        src.backup(db)
+        db.execute("DELETE FROM recordings WHERE id=2")
+        db.execute("DELETE FROM calls WHERE id!=1")
+        db.execute("UPDATE calls SET event_key=?,utc=replace(utc,'2025','2026')", ("b" * 64,))
+        db.execute("UPDATE messages SET utc=replace(utc,'2025','2026')")
+        db.commit()
+    manifest = folder / "manifest.json"
+    manifest.write_text("{}")
+    index = tmp_path / "jobs.csv"
+    index.write_text(f"{plan},1,,1,{plan}\n{plan},2,,2,{plan}\n{plan},4,3,,{sha(manifest)}\n")
+    for _ in range(2):
+        listen_shared.publish(index, page, root, old)
+    with _client(tmp_path, conversation_database=page.name, conversation_audio=str(root)) as client:
+        data = client.get(API, params={"group": 42}).json()
+        assert data["feed"]["recordings"] == 3
+        new, prior = data["items"]
+        assert new["parts"][0]["cleaned"]
+        assert [m["text"] for m in new["messages"]] == ["<img src=x> blue"]
+        url = f"{API}/{new['id']}.mp3"
+        assert client.get(url).content == b"new cleaned"
+        assert client.get(url + "?original=1", headers={"Range": "bytes=0-2"}).content == b"new"
+        assert prior["start"].startswith("2025")
+        index.write_text(index.read_text().replace(",4,3,", ",4,5,"))
+        with pytest.raises(ValueError, match="changed"):
+            listen_shared.publish(index, page, root, old)
+        root.rename(tmp_path / "away")
+        assert client.get(API, params={"group": 42}).json() == data
+        assert client.get(url).status_code == 404

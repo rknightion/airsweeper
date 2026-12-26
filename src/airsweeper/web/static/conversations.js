@@ -103,7 +103,7 @@ export function conversations(view, el, get, current) {
       if (!current() || token !== request) return;
       history.replaceState({ ...history.state, calls: { fields, all, offset } }, "");
       if (feed) {
-        summary.textContent = `${(feed.hours || 0).toFixed(2)} hours of radio · Updated ${date(feed.refreshed)} at ${time(feed.refreshed)} UTC${feed.transcripts ? "" : " · No transcripts yet"}`;
+        summary.textContent = `${feed.recordings} recordings · ${(feed.hours || 0).toFixed(2)} hours of radio · Updated ${date(feed.refreshed)} at ${time(feed.refreshed)} UTC${feed.transcripts ? "" : " · No transcripts yet"}`;
         words.placeholder = feed.transcripts ? "Search transcripts and messages" : "Search messages";
       }
       view.replaceChildren(heading, ...(feed ? [info] : []), controls, layout);

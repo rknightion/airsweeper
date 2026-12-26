@@ -1,0 +1,166 @@
+"""Extend a frozen browser snapshot from the accepted results of one shared plan."""
+
+import argparse
+import csv
+import fcntl
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from airsweeper import listen_conversations, listen_feed
+from airsweeper.harvest.bundles import immutable, sha
+
+
+def _jobs(path):
+    jobs = {}
+    with path.open() as rows:
+        for plan, ordinal, attempt, legacy, digest in csv.reader(rows):
+            if not re.fullmatch("[0-9a-f]{64}", plan) or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError("invalid plan or digest")
+            index = int(ordinal)
+            if (
+                index <= 0
+                or index in jobs
+                or bool(attempt) == bool(legacy)
+                or int(attempt or legacy) <= 0
+            ):
+                raise ValueError("ambiguous result")
+            jobs[index] = (plan, int(attempt or 0), int(legacy or 0), digest)
+    if len({job[0] for job in jobs.values()}) != 1:
+        raise ValueError("expected one plan")
+    return jobs
+
+
+def _seed(db, jobs, legacy):
+    ids = [rid for _, _, rid, _ in jobs.values() if rid]
+    if sorted(ids) != [r[0] for r in db.execute("SELECT id FROM recordings ORDER BY id")]:
+        raise ValueError("legacy recordings do not match the seed")
+    db.executescript("""
+        CREATE TABLE accepted(ordinal INTEGER PRIMARY KEY,plan,attempt,legacy,digest);
+        CREATE UNIQUE INDEX one_call ON calls(event_key);
+        ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
+    """)
+    copies = {p.name for p in (legacy / "audio").iterdir() if p.name.endswith(".listening.mp3")}
+    for cid, audio in db.execute("SELECT id,mp3 FROM calls WHERE mp3 IS NOT NULL"):
+        path = legacy / "audio" / Path(audio).name
+        db.execute(
+            "UPDATE calls SET mp3=?,cleaned=? WHERE id=?",
+            (str(path), path.with_suffix(".listening.mp3").name in copies, cid),
+        )
+
+
+def _append(db, folder, digest):
+    if sha(folder / "manifest.json") != digest:
+        raise ValueError("unaccepted result")
+    with immutable(folder / "harvest.db") as src:
+        [(rid, radio, seconds)] = src.execute("SELECT id,radio,seconds FROM recordings")
+        rec = db.execute(
+            "INSERT INTO recordings(radio,seconds) VALUES(?,?)", (radio, seconds)
+        ).lastrowid
+        seen = set()
+        for row in src.execute(
+            """SELECT event_key,utc,frequency_hz,protocol,status,slot,seconds,
+               source,destination,encrypted,mp3,fields FROM calls WHERE recording=?""",
+            (rid,),
+        ):
+            key, utc, hz, mode, status, slot, duration, sender, dest, encrypted, name, fields = row
+            audio = folder / "audio" / Path(name).name if name and not encrypted else None
+            hidden = duration is not None and duration < 0.7
+            if audio and not hidden:
+                hidden = listen_feed._quiet(audio, folder / "audio")
+            cleaned = bool(audio and audio.with_suffix(".listening.mp3").is_file())
+            db.execute(
+                """INSERT INTO calls VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    key,
+                    rec,
+                    utc,
+                    hz,
+                    mode,
+                    status,
+                    slot,
+                    duration,
+                    sender,
+                    dest,
+                    encrypted,
+                    str(audio) if audio else None,
+                    fields,
+                    hidden,
+                    cleaned,
+                ),
+            )
+            stop = (
+                (datetime.fromisoformat(utc) + timedelta(seconds=duration or 0, milliseconds=1))
+                .isoformat(timespec="microseconds")
+                .replace("+00:00", "Z")
+            )
+            for mid, *note in src.execute(
+                """SELECT id,utc,frequency_hz,protocol,passed,encrypted,text,fields
+                    FROM messages INDEXED BY message_frequency WHERE frequency_hz=? AND utc BETWEEN ? AND ?
+                    AND recording=? AND passed=1 AND NOT encrypted AND text IS NOT NULL""",
+                (hz, utc, stop, rid),
+            ):
+                if mid not in seen:
+                    db.execute("INSERT INTO messages VALUES(NULL,?,?,?,?,?,?,?,?)", (rec, *note))
+                    seen.add(mid)
+
+
+def publish(index, output, root, legacy, limit=20):
+    """Use a private copy of the previous page. Publish only complete recordings."""
+    jobs = _jobs(index)
+    if output.is_symlink() or output.parent.stat().st_mode & 0o077 or limit < 1:
+        raise ValueError("expected a private snapshot and positive batch size")
+    root = root.resolve(strict=True)
+    legacy = legacy.resolve(strict=True)
+    if not legacy.is_relative_to(root):
+        raise ValueError("legacy audio outside results")
+    with (
+        output.with_suffix(".shared.lock").open("a") as lock,
+        tempfile.TemporaryDirectory(dir=output.parent) as tmp,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stage = Path(tmp) / "next.db"
+        stage.touch(mode=0o600)
+        shutil.copyfile(output, stage)
+        with closing(sqlite3.connect(stage)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='feed'").fetchone():
+                raise ValueError("expected a browser snapshot")
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted'").fetchone():
+                _seed(db, jobs, legacy)
+            for ordinal, *job in db.execute("SELECT * FROM accepted"):
+                if tuple(job) != jobs.pop(ordinal, None):
+                    raise ValueError("accepted recording changed, rebuild from seed")
+            added = 0
+            for ordinal, (plan, attempt, rid, digest) in jobs.items():
+                if not rid:
+                    if added == limit:
+                        continue
+                    folder = root / plan / str(ordinal) / str(attempt)
+                    if folder.resolve(strict=True) != folder:
+                        raise ValueError("unexpected result link")
+                    _append(db, folder, digest)
+                    added += 1
+                db.execute(
+                    "INSERT INTO accepted VALUES(?,?,?,?,?)", (ordinal, plan, attempt, rid, digest)
+                )
+            if added:
+                listen_conversations.rebuild(db)
+            db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
+            db.commit()
+        os.replace(stage, output)
+    print(f"Added {added} recordings")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("index", "output", "root", "legacy"):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument("--limit", type=int, default=20)
+    args = parser.parse_args()
+    publish(**vars(args))

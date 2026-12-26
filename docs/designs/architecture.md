@@ -90,6 +90,13 @@ transcripts and regroups locally when calls may have changed. An atomic rename p
 the closed file. Requests already reading the old file can finish on that version.
 Start a fresh snapshot if recordings are replaced or decoded again.
 
+For a shared harvest the [shared feed](../web-page.md#browse-a-shared-harvest)
+takes accepted attempts from the job ledger. A sealed folder can survive a lost lease,
+so directory order cannot select the winner. Recording and message IDs are local to
+each result. The feed assigns new IDs and keeps the original event keys unique.
+It groups across recording boundaries locally. Listings use the cached presence of
+listening copies so that an unavailable audio mount affects playback alone on the page.
+
 ### Listening in the browser
 
 Set `conversation_database` under `[web]` to the private SQLite file, or set
