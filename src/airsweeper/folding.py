@@ -23,7 +23,8 @@ type Floats = NDArray[np.float64]
 # repeated bursts
 HEIGHTS = (2, 4, 8, 16, 32)  # rows of the burst map, 2 ms each, over which power is averaged
 WIDTHS = (1, 2, 4, 8)  # its columns, about 5 kHz each
-SHORTEST_S = 0.25
+SHORTEST_S = 0.1
+REPEATING_S = 0.25  # shorter trains can support a hopper, but cannot name a signal on their own
 LEAST = 5  # bursts
 PICKED = 0.015  # the strongest share of the moments of each column
 AROUND_HZ = 490_000
@@ -77,7 +78,7 @@ def _follow(
     return met, last, count
 
 
-def _search(means: NDArray[np.float32], row_s: float, seconds: float, trials: float) -> list[tuple]:
+def _search(means: NDArray[np.float32], row_s: float, trials: int) -> list[tuple]:
     """Trains in a map whose rows are half a box apart: (chance, column, interval, rows of the bursts, expected)."""
     rows, columns = means.shape
     keep = int(np.clip(PICKED * rows, 12, 200))
@@ -119,9 +120,13 @@ def _search(means: NDArray[np.float32], row_s: float, seconds: float, trials: fl
         places = np.maximum(hits, np.floor((rows - 1) / better).astype(int))
         # the first two bursts set the clock, so they prove nothing
         logs = stats.binom.logsf(hits - 3, places - 2, chance[c]) / np.log(10)
+        # Count every possible pair in every box, not just the pairs whose gaps pass the period cut.
         logs = logs + np.log10(len(pairs) * trials)
+        # Closely spaced visits compete for the fixed pool of peaks. A short train can be sparse,
+        # but will only be used if several channels and their slots corroborate it.
+        coverage = np.where(better * row_s < REPEATING_S, 0.25, 0.5)
         for i in np.flatnonzero(
-            (logs < np.log10(FALSE)) & (hits >= LEAST) & (hits >= 0.5 * places)
+            (logs < np.log10(FALSE)) & (hits >= LEAST) & (hits >= coverage * places)
         ):
             out.append(
                 (float(logs[i]), int(c[i]), float(better[i]), float(first[i]), int(places[i]))
@@ -173,10 +178,19 @@ def _even(survey: Survey, low: int, high: int, usable: tuple[int, int]) -> NDArr
 
 def trains(survey: Survey, low: int, high: int) -> list[Train]:
     """All trains between two columns of the burst map, the clearest first."""
-    trials = (high - low) * len(HEIGHTS) * len(WIDTHS)
+    # Count the boxes actually tried at each height, including the overlap between parts.
+    parts = [
+        (start, min(high, start + COLUMNS + WIDTHS[-1])) for start in range(low, high, COLUMNS)
+    ]
+    trials = len(HEIGHTS) * sum(
+        (end - start - wide) // max(1, wide // 2) + 1
+        for start, end in parts
+        for wide in WIDTHS
+        if end - start >= wide
+    )
     found: list[Train] = []
-    for start in range(low, high, COLUMNS):  # in parts, for the sake of memory
-        found += _part(survey, start, min(high, start + COLUMNS + WIDTHS[-1]), (low, high), trials)
+    for start, end in parts:
+        found += _part(survey, start, end, (low, high), trials)
     out: list[Train] = []
     for train in sorted(found, key=lambda t: t.chance):
         if not any(_same(train, other) for other in out):
@@ -184,9 +198,7 @@ def trains(survey: Survey, low: int, high: int) -> list[Train]:
     return out
 
 
-def _part(
-    survey: Survey, low: int, high: int, usable: tuple[int, int], trials: float
-) -> list[Train]:
+def _part(survey: Survey, low: int, high: int, usable: tuple[int, int], trials: int) -> list[Train]:
     """Bursts that repeat at a fixed interval, each perhaps far too weak to be seen alone.
 
     In every column of the burst map the strongest moments are taken, whatever their level. In noise they are scattered
@@ -211,7 +223,7 @@ def _part(
                 break
             step = max(1, wide // 2)
             box = (total[:, wide::step] - total[:, : means.shape[1] - wide + 1 : step]) / wide
-            for logs, c, interval, places, expected in _search(box, row_s, survey.seconds, trials):
+            for logs, c, interval, places, expected in _search(box, row_s, trials):
                 first = low + c * step
                 times = tuple(((places + 1) * row_s).tolist())
                 power = float(box[places, c].mean()) - 1.0
@@ -287,7 +299,7 @@ def cycle(
     for part in range(6, 1, -1):  # with few bursts a multiple may stand out alone, by luck
         about = slice(max(0, round(top / part) - 2), round(top / part) + 3)
         best = about.start + int(np.argmin(logs[about]))
-        if logs[best] - np.log10(size) < np.log10(FALSE) and near[best] >= 0.4 * near[top]:
+        if logs[best] < np.log10(FALSE) and near[best] >= 0.4 * near[top]:
             top = best
             break
     rough = float(np.median(lag[np.abs(lag / width - top - 0.5) <= 1.5]))
@@ -444,6 +456,30 @@ def visits(folded: Folded, burst_s: float, width: int) -> list[Channel]:
         both[(np.arange(row - flank, row + flank + 1)) % bins, reach] = 0
         both[:, max(0, column - width // 2) : column + width // 2 + 1] = 0
     return out
+
+
+def repeated_slots(
+    folded: Folded, channels: Sequence[Channel], length: float, slots: int, least: int
+) -> int:
+    """The shortest block of slots that repeats on the same channels in both halves of the fold."""
+    divisors = [n for n in range(least, slots // 2 + 1) if slots % n == 0]
+    if not divisors:
+        return slots
+    bins, columns = folded.level.shape[1:]
+    shifts = np.arange(slots) * bins / slots
+    tall = max(1, round(0.5 * length / folded.step_s))
+    heard = []
+    for channel in channels:
+        centre = round(channel.column) - folded.low
+        half = channel.width // 2
+        near = slice(max(0, centre - half), min(columns, centre + half + 1))
+        profile = folded.level[:, :, near].mean(axis=2)
+        profile = ndimage.uniform_filter1d(profile, tall, axis=1, mode="wrap")
+        profile -= np.median(profile, axis=1, keepdims=True)
+        middle = (channel.phase_s + length / 2) / folded.step_s - 0.5
+        power = profile[:, np.rint(middle + shifts).astype(int) % bins]
+        heard.append((power > 0.6 * np.maximum(power[:, :1], 0)).all(axis=0))
+    return next((n for n in divisors if np.all(np.asarray(heard)[:, n::n])), slots)
 
 
 def grid(values: Sequence[float], sizes: Floats) -> float | None:
