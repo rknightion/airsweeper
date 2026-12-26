@@ -1,4 +1,4 @@
-"""Step 7: turn the evidence about one candidate into one name. Pure functions; no signal type is mentioned here."""
+"""Step 7: turn the evidence about one candidate into one name."""
 
 from __future__ import annotations
 
@@ -111,10 +111,13 @@ def shown_as(winner: str, ranked: Iterable[str], taxonomy: Taxonomy) -> str:
 
 
 def name(evidence: Iterable[Evidence], taxonomy: Taxonomy, hint: str | None = None) -> Named:
-    """Pick the name: highest certainty, then interference, then child over parent, then score."""
+    """Pick the name: measured image first, then certainty, interference, ancestry and score."""
     best: dict[str, tuple[Certainty, float, bool]] = {}
     decoded: set[str] = set()
     for item in evidence:
+        if item.type == "image" and item.certainty == Certainty.MEASURED:
+            # The receiver copied the waveform, so even a valid decode can be a copy.
+            return Named(item.type, item.certainty, basis=taxonomy[item.type].told_by or None)
         if item.certainty == Certainty.DECODED:
             decoded.add(item.type)
         certainty, capped = item.certainty, False
