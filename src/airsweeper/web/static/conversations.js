@@ -88,14 +88,17 @@ export function conversations(view, el, get, current) {
         el("small", { class: "quiet" }, [p.seconds != null && `${p.seconds.toFixed(2)} s`, p.cleaned && "Cleaned audio"].filter(Boolean).join(" · ")),
         ...(p.encrypted ? "Encrypted · no audio" : p.transcript || "No transcript").split("\n").map((line) => el("p", { class: p.transcript ? "" : "quiet" }, line))));
     });
-    const notes = item.messages.map((m) => el("li", {}, el("div", { class: "speaker" },
-      el("time", { dateTime: m.utc }, time(m.utc)), el("strong", {}, m.mode.toUpperCase())), el("p", {}, m.text)));
+    const message = (m) => el("li", {}, el("div", { class: "speaker" },
+      el("time", { dateTime: m.utc }, time(m.utc)), el("strong", {}, m.mode.toUpperCase())), el("p", {}, m.text));
+    const notes = item.messages.map(message);
     detail.replaceChildren(el("div", { class: "call-heading" }, el("h2", {}, title(first)), el("span", { class: "quiet" }, meta.join(" · "))),
       el("p", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} – ${date(item.end) !== date(item.start) ? date(item.end) + " " : ""}${time(item.end)} UTC`),
       parts.some((p) => p.playable) ? player : el("p", { class: "quiet" }, parts.every(p => p.encrypted) ? "Encrypted · no audio" : "No playable audio"), ...(version ? [version] : []),
       el("div", { class: "call-body" },
         el("section", {}, el("h3", {}, "Transcript"), el("ol", {}, transcript)),
-        el("section", {}, el("h3", {}, "Messages"), notes.length ? el("ol", {}, notes) : el("p", { class: "quiet" }, "No messages during these calls."),
+        el("section", {}, el("h3", {}, "Messages"),
+          item.message_match && el("div", {}, el("h4", {}, "Matching message outside the first 100"), el("ol", {}, message(item.message_match))),
+          notes.length ? el("ol", {}, notes) : el("p", { class: "quiet" }, "No messages during these calls."),
           item.more_messages && el("p", { class: "quiet" }, "Showing the first 100 messages."))),
       el("footer", { class: "quiet" }, `${parts.length} transmission${parts.length === 1 ? "" : "s"} · ${item.uncertain ? "Estimated match" : "Matched"} by ${item.reason}`,
         item.parts.length > parts.length && ` · ${item.parts.length - parts.length} duplicate receptions omitted`));
