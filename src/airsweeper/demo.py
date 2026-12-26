@@ -64,13 +64,25 @@ def run(
     radio = config.radios[0]
     source = Synthetic()
     began = time.monotonic()
+
+    def recorded(number: int, total: int) -> None:
+        print(f"recorded {number} of {total}", flush=True)
+
     print(f"making {len(ranges)} synthetic recordings of {seconds:g} s", flush=True)
     recorder = Recorder(folder, config, radio, [(radio, source.describe())], source)
-    recorder.run(config.passes)
+    recorder.run(config.passes, on_recorded=recorded)
     print("analysing them", flush=True)
     analyser = Analyser(folder, config, preparers=2, examiners=2)
     try:
-        analyser.run(once=True)
+        total = analyser.catalogue.count("ready") + analyser.catalogue.count("prepared")
+        done = 0
+
+        def analysed() -> None:
+            nonlocal done
+            done += 1
+            print(f"analysed {done} of {total}", flush=True)
+
+        analyser.run(once=True, on_analysed=analysed)
     finally:
         analyser.close()
     print(f"finished in {time.monotonic() - began:.0f} s\n", flush=True)
