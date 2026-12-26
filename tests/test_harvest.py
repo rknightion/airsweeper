@@ -1181,18 +1181,16 @@ def test_changed_original_is_not_accepted(tmp_path: Path) -> None:
         ).fetchall() == [(paths[1],)]
 
 
-def test_standalone_packet_modules(monkeypatch) -> None:
+def test_harvest_plan_rejects_missing_packet_reader(monkeypatch) -> None:
     import sys
-    from types import ModuleType
-    from unittest.mock import patch
 
-    from airsweeper.harvest import decode
+    from airsweeper.harvest import parse
 
-    stub = ModuleType("airsweeper.listen_pulses")
-    vars(stub)["MODES"] = ("repeated-ppm",)
-    monkeypatch.setitem(sys.modules, stub.__name__, stub)
-    with patch.object(decode.listen_fields, "PACKET_READERS", {}, create=True):
-        assert decode.packet_modules()["repeated-ppm"] == "listen_pulses"
+    module = "airsweeper.listen_paging"
+    monkeypatch.setitem(sys.modules, module, None)
+    with pytest.raises(ModuleNotFoundError) as error:
+        parse([f"{ACTIVE}:15000:packet-pocsag"])
+    assert error.value.name == module
 
 
 def test_digital_signalling_modes() -> None:
