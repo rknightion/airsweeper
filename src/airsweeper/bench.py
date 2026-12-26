@@ -476,6 +476,8 @@ def table(summary: Summary, title: str) -> str:
         'brackets: the share in which anything was found there at all. "Wrongly given" is the share of trials of other',
         "types in which this name appeared. A dash means that nothing was measured.",
         "",
+        "These figures are a snapshot of the detector and tool versions used for this run. They may differ from later runs.",
+        "",
         "CI pools the trials at both levels for each type. A binomial test fails a floor only if there is less than",
         f"a {FLOOR_LUCK:.0%} chance of getting that count or fewer right names at the floor rate. A short run can",
         "miss a few names by chance without lowering the floor.",
