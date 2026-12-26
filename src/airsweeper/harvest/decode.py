@@ -1034,21 +1034,19 @@ def _scan(
                                 and kind not in reported
                                 and (present or request.reason is None)
                             ):
-                                unknown = [
-                                    event
-                                    for event in events.observations(meta, channel, name, evidence)
-                                    if not present
-                                    or (
-                                        event[1]["timing"] == "energy"
-                                        # A continuous carrier across the entire cut
-                                        # necessarily contains the detected transmission.
-                                        and event[1]["duration_s"] < channel.seconds
+                                # Use only packets already accepted for this request. Other
+                                # readers can fail, and calls and tracks can finish later.
+                                unknown = list(
+                                    events.observations(
+                                        meta,
+                                        channel,
+                                        name,
+                                        evidence,
+                                        present=present,
+                                        owned_first=owned_first,
+                                        checked=accepted if name in PACKETS else [],
                                     )
-                                ]
-                                if owned_first is not None:
-                                    unknown = [
-                                        e for e in unknown if e[1]["sample_offset"] >= owned_first
-                                    ]
+                                )
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
                                 )
