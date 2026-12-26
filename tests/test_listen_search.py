@@ -373,3 +373,25 @@ def test_web_conversation_search(postgres, tmp_path):
             "items"
         ] == [item]
         assert not any(p["playable"] for p in item["parts"])
+
+
+def test_web_conversation_message_match(postgres, tmp_path):
+    from tests.test_web_conversation_message_match import (
+        TRANSCRIPT,
+        check_message_matches,
+        message_store,
+    )
+    from tests.test_web_conversations import _client
+
+    pg, dsn = postgres
+    path = message_store(tmp_path)
+    listen_search.initialise(pg)
+    listen_search.sync(pg, path)
+    pg.execute(
+        """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+        SELECT id,'transcript',t,freq_hz,protocol_id,%s,uid FROM radio.event
+        WHERE kind='call' AND fields->>'source'='beta'""",
+        (TRANSCRIPT,),
+    )
+    with _client(tmp_path, conversation_dsn_file=str(dsn)) as client:
+        check_message_matches(client)
