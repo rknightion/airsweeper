@@ -38,15 +38,19 @@ def initialise(pg):
            recording_id int UNIQUE NOT NULL REFERENCES recording ON DELETE CASCADE,digest text NOT NULL)""")
 
 
-def refresh(pg, plan, *, final=False):
-    """Group live calls during the run and build the hourly summary at the end."""
+def refresh(pg, plan, *, final=False, rollup=False):
+    """Group live calls and refresh hourly counts at finalisation or a move batch boundary."""
     initialise(pg)
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        if final:
-            if not pg.execute(
-                "SELECT bool_and(loaded IS NOT NULL) FROM radio.harvest_job WHERE plan=%s", (plan,)
-            ).fetchone()[0]:
+        if final or rollup:
+            if (
+                final
+                and not pg.execute(
+                    "SELECT bool_and(loaded IS NOT NULL) FROM radio.harvest_job WHERE plan=%s",
+                    (plan,),
+                ).fetchone()[0]
+            ):
                 raise ValueError("finish loading this plan first")
             pg.execute("""DELETE FROM activity_hour;
                  INSERT INTO activity_hour SELECT date_trunc('hour',t),protocol_id,

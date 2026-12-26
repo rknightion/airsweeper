@@ -412,8 +412,11 @@ binary from a source checkout. This example shows the shape of a tools file:
 {"runtime":{"python":"example","libraries":"example","settings":"example"},"readers":{"observe":{},"listen-am":{"ffmpeg":"example"},"packet-sensor-rtl433":{"rtl_433":"example"}}}
 ```
 
-An empty reader object asserts that it needs no external tools. Omit the
-reader if you cannot establish this. Unknown evidence means rerun, not
+An empty reader object asserts that it needs no external tools. It cannot
+waive a known dependency. For example, the tyre, Toyota, Eurochron, X3D and
+sensor readers all need an `rtl_433` version. For digital voice give the
+actual DSD binary name and version alongside `ffmpeg`. Omit a reader if you
+cannot establish its dependencies. Unknown evidence means rerun, not
 compatibility. The planner checks module and data hashes as well as the
 stored reader build, work, intervals and arithmetic. Unclassified changes
 can therefore invalidate more than one reader. A frozen legacy recording
@@ -448,6 +451,11 @@ The command rechecks the sources. If a finished recording has disappeared,
 all its previous results remain in use. An unfinished recording with no
 original and no result needs its input restored before staging.
 
+Rejecting a loaded result leaves that attempt visible until its replacement
+loads. If stage reports a replica mismatch, finish and load the replacement
+on the old queue, drain again and repeat the preview. Do not clear the
+replica source or the old loaded mark by hand.
+
 ```sh
 python -m airsweeper.harvest.cluster OLD_NODE.json drain --all
 python -m airsweeper.harvest.move stage NEW_NODE.json old.json new.json --rerun observe --ordinal 1 --expand
@@ -467,11 +475,12 @@ loader rights. No old job or seal is rewritten.
 
 Run a supervisor on each new worker. Check for errors before accepting.
 Pass the same `--legacy PATH` to `accept` and `revert` when needed.
-Acceptance replaces calls and messages, the winning reader index and the
-loaded mark in one transaction per recording. A new reader with no rows
-still replaces the old reader. A failed recording keeps its old view.
-Earlier transactions can already have committed. Fix the cause and repeat
-`accept`, or revert. Do not export until the switch completes.
+Acceptance and reversion commit bounded batches of whole recordings.
+Calls, messages, the reader index, loaded marks and conversation membership
+switch together. A new reader with no rows still replaces the old reader.
+A failed batch keeps its old view. Earlier batches can already have committed.
+Fix the cause and repeat `accept`, or revert directly. Do not export until
+the switch completes.
 
 ### Publish or go back
 

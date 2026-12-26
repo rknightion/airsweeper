@@ -9,6 +9,8 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
+from airsweeper.listen_devices import FLDIGI
+from airsweeper.listen_sondes import PROGRAMS
 from airsweeper.sigmf import RecordingError
 
 from . import bundles, changeover, cluster, decode, leases, parse, store
@@ -46,18 +48,67 @@ def validate(data, release):
             raise ValueError("invalid tool version")
 
 
+def _required_tools(name):
+    """Minimum evidence for the external programs dispatched by the current readers."""
+    if name in {
+        decode.SENSOR,
+        "sensors",
+        "packet-tyre-rtl433",
+        "packet-toyota-tpms",
+        "packet-eurochron",
+        "packet-x3d",
+    }:
+        return {"rtl_433"}
+    if name == "packet-flex":
+        return {"multimon-ng"}
+    if name.startswith("packet-"):
+        mode = name[7:]
+        if mode in PROGRAMS:
+            return {PROGRAMS[mode][0]}
+        if decode.MODULES.get(mode) == "listen_space":
+            if mode == "iridium":
+                return {"iridium-extractor", "iridium-parser.py"}
+            return {"gr_satellites"} if mode == "sat-telemetry" else {"satdump"}
+    if name.startswith("listen-"):
+        mode = name[7:]
+        if mode in decode.amateur.CALLS:
+            return {"ffmpeg"}
+        if mode in FLDIGI:
+            return {"fldigi-benchmark"}
+        if mode.startswith("js8"):
+            return {"js8", "js8py"}
+        if mode in decode.amateur.PERIOD:
+            return {"wsprd" if mode == "wspr" else "jt9"}
+        if mode.startswith("datv-"):
+            return {"leandvb", "ffmpeg"}
+        if mode.startswith("packet-"):
+            return {"atest"}
+        if mode == "ardop":
+            return {"ardopcf"}
+    detector = decode.registry().get(name)
+    return set(detector.needs) if detector else set()
+
+
 def differences(old, new, name):
     """Require positive evidence, including an explicit empty tool list for pure readers."""
     reasons = set()
+    required = _required_tools(name)
     for item in (old, new):
         tools = item["tools"]
         if not tools["runtime"] or name not in tools["readers"]:
             reasons.add("unknown runtime or reader tools")
-        if name == "listen-am" and "ffmpeg" not in tools["readers"].get(name, {}):
-            reasons.add("missing ffmpeg version")
-        if name in {decode.SENSOR, "sensors"}:
-            if "rtl_433" not in tools["readers"].get(name, {}):
-                reasons.add("missing rtl_433 version")
+        versions = tools["readers"].get(name, {})
+        reasons.update(f"missing {program} version" for program in required - versions.keys())
+        if name.startswith("listen-") and name[7:] in decode.amateur.CALLS - decode.events.ANALOGUE:
+            # The deployed worker, not the inventory host, chooses the available DSD binary.
+            alternatives = {"dsd-fme"}
+            if name != "listen-m17":
+                alternatives.add("dsd-fme-neo")
+            if name == "listen-ysf":
+                alternatives.add("dsd-neo")
+            if not alternatives.intersection(versions):
+                reasons.add("missing DSD version")
+        if "rtl_433" in required:
             for path in ("data/rtl_433.toml", "listen_sensors.py", "detectors/sensors.py"):
                 if path not in item["files"]:
                     reasons.add("missing " + path)
