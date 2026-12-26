@@ -176,6 +176,10 @@ def build(name: str) -> str:
             )
             if module.is_file():
                 files.append(module)
+        if name in {"packet-repeated-ppm", "packet-fsk-30000"}:
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "burst_formats.py")
+        elif name == "packet-fsk-2504":
+            files.append(Path(listen_fields.__file__).parent / "detectors" / "srd.py")
     elif name.startswith("listen-"):
         files.extend(sorted(Path(listen.__file__).parent.glob("*.py")))
         if name[7:] in amateur.AMATEUR:
@@ -186,6 +190,9 @@ def build(name: str) -> str:
                     Path(listen_fields.__file__).with_name("listen_amateur.py"),
                 )
             )
+        if name == "listen-psk31":
+            root = Path(listen_fields.__file__).parent
+            files.extend((root / "detectors" / "amateur.py", root / "varicode.py"))
         if name[7:] in amateur.CALLS:
             files.extend((Path(amateur.__file__), Path(assembly.__file__)))
         if name in {"listen-dmr", "listen-auto"}:
