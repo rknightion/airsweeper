@@ -110,6 +110,14 @@ visible. Conversations checks this metadata without opening the job ledger or
 repeating a search. Only changed results prompt a refresh; listening continues
 until the user chooses to refresh.
 
+The optional [Messages snapshot](../web-page.md#messages) has a separate publication
+step and file. The publisher reads completed harvest runs or the same accepted shared
+sources as the call feed. It joins positions before leaving the source and checks the
+reader, frame, protocol and integrity check together. Only selected numeric values and
+picture references cross that boundary. Rebuilding and replacing this file atomically
+keeps private reports out of the call snapshot and avoids changing the reader builds.
+The page opens no harvest database for Messages. Pictures need a separate private mount.
+
 ### Listening in the browser
 
 Set `conversation_database` under `[web]` to the private SQLite file, or set

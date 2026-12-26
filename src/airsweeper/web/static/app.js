@@ -1,4 +1,5 @@
 import { conversations } from "./conversations.js";
+import { messages } from "./messages.js";
 import { Spectrum, mhz, stretches, waterfall, width } from "./charts.js";
 
 const view = document.getElementById("view");
@@ -426,7 +427,10 @@ async function route(moveFocus = false, prepared) {
     if (here) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
   try {
-    await ({ signal, unknown, recordings, types, conversations: () => conversations(view, el, get, () => mine === turn) }[page] || overview)(mine, id, prepared);
+    await ({ signal, unknown, recordings, types,
+      conversations: () => conversations(view, el, get, () => mine === turn),
+      messages: () => messages(view, el, get, table, () => mine === turn),
+    }[page] || overview)(mine, id, prepared);
   } catch (error) {
     if (mine === turn) view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "This could not be shown"), el("p", {}, error.message)));
   }
@@ -453,6 +457,11 @@ async function pulse() {
   const line = document.getElementById("state"), notice = document.getElementById("notice");
   try {
     const s = await get("status");
+    if (s.messages && !document.querySelector('nav a[href="#/messages"]')) {
+      const link = el("a", { href: "#/messages" }, "Messages");
+      if (location.hash === "#/messages") link.setAttribute("aria-current", "page");
+      document.querySelector("nav").append(link);
+    }
     const busy = s.parts.filter((p) => ["recording", "working", "paused", "retrying"].includes(p.state)).map((p) => (p.part === "analyse" ? `Analysing ${p.detail}` : `${p.part.replace("record:", "")}: ${p.state} ${p.detail}`));
     line.textContent = busy.join("; ") || `version ${s.version}`;
     const says = [];

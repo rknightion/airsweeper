@@ -224,9 +224,13 @@ def create_app(folder: Folder, config: Config) -> Starlette:
             packed, media_type="application/x-tar", filename=packed.name, background=done
         )
 
+    from airsweeper.web import messages
+
+    message_routes, options = messages.routes(folder)
     routes = [
         *conversations.routes(folder, config.web),
-        Route("/api/status", answer(lambda q, _: q.status())),
+        *message_routes,
+        Route("/api/status", answer(lambda q, _: {**q.status(), **options})),
         Route("/api/signals", answer(signals)),
         Route("/api/signals/{id:int}", answer(lambda q, r: q.signal(r.path_params["id"]))),
         Route(
