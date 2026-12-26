@@ -225,6 +225,7 @@ class Work:
     observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
     checkpoint: bool = False
     gate_sensors: bool = False
+    raise_scan_errors: bool = False
 
 
 @dataclass
@@ -1068,6 +1069,10 @@ def _scan(
         job.rows(sum(len(row.output) for row in rows.values()) if work.retain else len(rows))
         job.finish(seconds=elapsed, error=next(iter(errors.values()), None))
         return rows, errors, elapsed, digest.hexdigest() if digest else checksum
-    except Exception as exc:  # noqa: BLE001 - child exceptions can contain message text
+    except Exception as exc:
         job.finish(error=exc)
+        # A local recording worker can keep the original traceback. The
+        # process pool must still return only error classes across IPC.
+        if work.raise_scan_errors:
+            raise
         return {}, {r: type(exc).__name__ for r in work.requests}, 0, None

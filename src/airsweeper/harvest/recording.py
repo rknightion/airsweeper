@@ -64,7 +64,7 @@ def record(cfg, entry, folder, target, *, journal=None):
                 journal.mkdir(mode=0o700, parents=True, exist_ok=True)
                 for name in ("marks", "checks"):
                     (journal / name).mkdir(mode=0o700, exist_ok=True)
-                decoding = replace(work, folder=journal, checkpoint=True)
+                decoding = replace(work, folder=journal, checkpoint=True, raise_scan_errors=True)
             rows, errors, seconds, checksum = processor(decoding, task.token)
             if errors:
                 raise ValueError("reader failed")
@@ -186,6 +186,33 @@ def references(cfg, *, build=False):
         bundles.sync_folder(base)
 
 
+def failure_report(error):
+    """Keep source locations locally. Arbitrary exception text can contain received data."""
+    detail = telemetry._failure(error)
+    message = detail["exception.message"]
+    if (
+        len(error.args) == 1
+        and type(error.args[0]) is str
+        and error.args[0]
+        in {
+            "expected HZ:WIDTH:DETECTOR",
+            "recording has no covered channels",
+            "reader failed",
+            "incomplete reader batch",
+            "incomplete audio batch",
+            "unexpected source passes",
+            "bounded window incomplete",
+            "recording, settings or readers changed since interruption",
+        }
+    ):
+        message = error.args[0]
+    return {
+        "error": type(error).__name__,
+        "message": message,
+        "traceback": detail["exception.stacktrace"],
+    }
+
+
 if __name__ == "__main__":
     oom = Path("/proc/self/oom_score_adj")
     if oom.exists():
@@ -194,6 +221,6 @@ if __name__ == "__main__":
     launch = Path(sys.argv[1])
     try:
         execute(launch)
-    except Exception as error:  # noqa: BLE001 - only the exception class may cross the process boundary
-        progress.write(launch / "error.json", {"error": type(error).__name__})
+    except Exception as error:  # noqa: BLE001 - save sanitised diagnostics locally
+        progress.write(launch / "error.json", failure_report(error))
         sys.exit(1)
