@@ -120,7 +120,7 @@ def find_prefix(
         if rows < 3:
             break
         starts = first + np.rint(np.arange(rows) * period).astype(np.int64)
-        folded = products[starts[:, None] + np.arange(wide)].mean(axis=0)
+        folded = np.lib.stride_tricks.sliding_window_view(products, wide)[starts].mean(axis=0)
         inside = fft.ifft(fft.fft(folded) * against) / weight
         size = np.abs(inside)
         top = int(np.argmax(size))
@@ -426,15 +426,16 @@ def unknown_prefix(x: Samples) -> tuple[Prefix, float, float] | None:
         part[max(0, lag - low - 2) : lag - low + 3] = 0
         products = product(x, lag)
         # the products pulse once a symbol, which gives the length of symbol and prefix together
-        lines = np.abs(fft.fft(products))
+        size = fft.next_fast_len(products.size)
+        lines = np.abs(fft.fft(products, n=size))
         lines = lines[1 : lines.size // 2] + lines[: lines.size // 2 : -1][: lines.size // 2 - 1]
-        first, last = products.size / (1.27 * lag), products.size / (1.004 * lag)
+        first, last = size / (1.27 * lag), size / (1.004 * lag)
         a, b = int(first), min(int(last) + 1, lines.size)
         if b - a < 3:
             continue
         line = a + int(np.argmax(lines[a:b])) + 1
         for fine in np.linspace(-0.5, 0.5, 9):
-            period = products.size / (line + fine)
+            period = size / (line + fine)
             if period - lag < max(2.0, lag / 140):
                 continue
             found = find_prefix(products, power, period, [(0, period - lag)], x.size // 2)
