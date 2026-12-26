@@ -21,24 +21,40 @@ from airsweeper import listen_search, telemetry
 from . import bundles, leases, progress, recording
 
 
-def settings(path):
+def settings(path, *, reference=False):
     cfg = json.loads(path.read_bytes())
+    if not isinstance(cfg, dict):
+        raise leases.PlanError("node settings must be a JSON object")
+    paths = ("spool", "plan", "results", "dsn_file")
+    if reference or cfg.get("reference_plan") or cfg.get("reference_results"):
+        paths += ("reference_plan", "reference_results")
+    minimums = {
+        "workers": 1,
+        "budget_mib": 1,
+        "threads": 1,
+        "copy_slots": 1,
+        "lease_seconds": 5,
+        "floor_bytes": 0,
+        "result_floor_bytes": 0,
+    }
+    for key in ("node", "release", *paths, *minimums):
+        if key not in cfg:
+            raise leases.PlanError(f"missing node setting: {key}")
     leases.node_name(cfg["node"])
-    for key in ("spool", "plan", "results", "dsn_file"):
-        if not Path(cfg[key]).is_absolute():
-            raise ValueError("expected absolute paths")
-    for key in ("workers", "budget_mib", "threads", "copy_slots", "lease_seconds"):
-        if type(cfg[key]) is not int or cfg[key] < 1:
-            raise ValueError("invalid node limits")
-    if (
-        cfg["lease_seconds"] < 5
-        or cfg["workers"] > 64
-        or cfg.get("reserve_bytes", 0) < 0
-        or cfg.get("timeout_seconds", 3600) <= 0
-        or cfg.get("idle_seconds", 1500) <= 0
-        or min(cfg["floor_bytes"], cfg["result_floor_bytes"]) < 0
-    ):
-        raise ValueError("invalid node settings")
+    if not isinstance(cfg["release"], str) or not cfg["release"]:
+        raise leases.PlanError("release must be a non-empty string")
+    for key in paths:
+        if not isinstance(cfg[key], str) or not Path(cfg[key]).is_absolute():
+            raise leases.PlanError(f"{key} must be an absolute path")
+    for key, minimum in {**minimums, "reserve_bytes": 0}.items():
+        value = cfg.get(key, 0)
+        if type(value) is not int or value < minimum:
+            raise leases.PlanError(f"{key} must be an integer of at least {minimum}")
+    if cfg["workers"] > 64:
+        raise leases.PlanError("workers must be at most 64")
+    for key in ("timeout_seconds", "idle_seconds"):
+        if key in cfg and (type(cfg[key]) not in (int, float) or not cfg[key] > 0):
+            raise leases.PlanError(f"{key} must be positive")
     return cfg
 
 
@@ -302,7 +318,7 @@ def run(cfg, plan, entries):
     if cfg.get("reference_plan") and progress.read(spool / "reference.json").get(
         "answer"
     ) != bundles.sha(Path(cfg["reference_results"]) / "answers.json"):
-        raise ValueError("run reference-check before joining")
+        raise leases.PlanError("run reference-check before joining")
     connected = last = time.monotonic()
     with (spool / "node.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -384,19 +400,19 @@ def audit(cfg, plan, entries, ordinal, pg, legacy=None):
             (plan, ordinal),
         ).fetchone()
         if not found or not found[1] or found[0] == cfg["node"]:
-            raise ValueError("need a completed recording from another node")
-        owner = found[0]
+            raise leases.PlanError("need a completed recording from another node")
+        owner = leases.node_name(found[0])
         target = Path(cfg["results"]) / plan / str(ordinal) / str(found[1])
         bundles.verify(target, found[2])
         expected = bundles.audit_hash(target)
     if not leases.capacity(entry, {cfg["node"]: cfg}):
-        raise ValueError("incompatible recording")
+        raise leases.PlanError("incompatible recording")
     spool = Path(cfg["spool"]) / plan
     spool.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (spool / "node.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=spool) as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if shutil.disk_usage(spool).free <= cfg["floor_bytes"] + cfg.get("reserve_bytes", 0):
-            raise ValueError("audit disk floor")
+            raise leases.PlanError("audit disk floor")
         folder = Path(tmp) / "result"
         progress.write(folder.parent / "input.jsonl", entry)
         with recording.prepare(cfg, entry, folder):
@@ -406,50 +422,65 @@ def audit(cfg, plan, entries, ordinal, pg, legacy=None):
                 with pg.transaction():
                     leases.control(pg, plan, owner, "drain")
                     leases.hold(pg, plan, owner, True)
-            raise ValueError("recording audit mismatch")
+                raise leases.PlanError(
+                    f"recording audit mismatch: drained and held node {owner}; after investigation, "
+                    f"use resume --node {owner} and allow-load --node {owner}"
+                )
+            raise leases.PlanError("recording audit mismatch")
         print("audit matched")
 
 
+def node_argument(value):
+    try:
+        return leases.node_name(value)
+    except leases.PlanError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def command(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("settings", type=Path)
-    parser.add_argument(
-        "action",
-        choices=(
-            "seed",
-            "adopt",
-            "run",
-            "status",
-            "resume",
-            "pause",
-            "drain",
-            "stop",
-            "load",
-            "conversations",
-            "audit",
-            "verify",
-            "retry",
-            "release",
-            "reject",
-            "hold-load",
-            "allow-load",
-            "reference-build",
-            "reference-check",
-            "finalise",
-        ),
+    actions = {
+        "reference-build": "Publish reference answers from an idle node.",
+        "reference-check": "Check reference answers and record the receipt needed to join.",
+        "seed": "Validate node capacity and install a new plan paused.",
+        "adopt": "Adopt completed work from a closed store and release kept rows.",
+        "status": "Print JSON totals, controls, errors and node counts.",
+        "run": "Recover and supervise work until stopped, drained or complete.",
+        "pause": "Freeze children while renewing leases.",
+        "resume": "Clear the control at the selected scope.",
+        "drain": "Finish open jobs without claiming more, then exit.",
+        "stop": "End children and reserve their unfinished jobs for the node.",
+        "release": "Fence attempts and free stopped work from a dead node.",
+        "retry": "Queue a failed recording again.",
+        "reject": "Keep completed non-legacy results and queue replacements.",
+        "hold-load": "Withhold future loads from a producer.",
+        "allow-load": "Remove the load hold from a producer.",
+        "audit": "Replay another node's result or compare a closed store offline.",
+        "verify": "Check the digests of accepted results.",
+        "load": "Load eligible results or import a closed clip store.",
+        "conversations": "Rebuild call groups on the partial replica.",
+        "finalise": "Check loaded totals, build hourly counts and regroup calls.",
+    }
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="actions:\n" + "\n".join(f"  {name:<16} {help}" for name, help in actions.items()),
     )
-    parser.add_argument("--kept", type=Path)
-    parser.add_argument("--all", action="store_true")
-    parser.add_argument("--legacy", type=Path)
-    parser.add_argument("--ordinal", type=int)
-    parser.add_argument("--node", type=leases.node_name)
-    parser.add_argument("--memory-mib", type=int)
-    parser.add_argument("--clips", type=Path)
+    parser.add_argument("settings", type=Path, help="Path to the node settings JSON file.")
+    parser.add_argument("action", choices=actions, metavar="ACTION", help="Action listed below.")
+    parser.add_argument("--kept", type=Path, help="Plan and ordinals to reserve when seeding.")
+    parser.add_argument("--all", action="store_true", help="Apply a control to the whole plan.")
+    parser.add_argument("--legacy", type=Path, help="Path to a frozen legacy harvest database.")
+    parser.add_argument("--ordinal", type=int, help="Select a recording by its one-based ordinal.")
+    parser.add_argument("--node", type=node_argument, help="Select a node by its operator label.")
+    parser.add_argument("--memory-mib", type=int, help="Set a new memory estimate for retry.")
+    parser.add_argument("--clips", type=Path, help="Path to a closed single-machine clip store.")
     args = parser.parse_args(argv)
-    if (args.node and args.all) or (
-        args.legacy and (args.kept or (args.clips and args.action != "finalise"))
-    ):
-        parser.error("conflicting arguments")
+    if args.node and args.all:
+        parser.error("--node conflicts with --all")
+    if args.legacy and args.kept:
+        parser.error("--legacy conflicts with --kept")
+    if args.legacy and args.clips and args.action != "finalise":
+        parser.error("--legacy conflicts with --clips")
     controls = ("pause", "resume", "drain", "stop")
     allowed = {
         "all": controls,
@@ -466,10 +497,13 @@ def command(argv=None):
             and getattr(args, name) is not False
             and args.action not in actions
         ):
-            parser.error("unsupported option for action")
-    if args.ordinal is not None and (args.ordinal < 1 or (args.clips and args.action == "load")):
-        parser.error("invalid ordinal")
-    cfg = settings(args.settings)
+            parser.error(f"--{name.replace('_', '-')} is not supported for {args.action}")
+    if args.ordinal is not None:
+        if args.ordinal < 1:
+            parser.error("--ordinal must be at least 1")
+        if args.clips and args.action == "load":
+            parser.error("--ordinal conflicts with --clips")
+    cfg = settings(args.settings, reference=args.action in ("reference-build", "reference-check"))
     plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
     nodes = cfg.get("nodes", {cfg["node"]: cfg})
     if args.action in ("reference-build", "reference-check"):
@@ -488,7 +522,7 @@ def command(argv=None):
         return
     if args.action == "audit" and args.legacy:
         if not args.ordinal or not 1 <= args.ordinal <= len(entries):
-            parser.error("need an ordinal")
+            parser.error("provide --ordinal in the plan")
         audit(cfg, plan, entries, args.ordinal, None, args.legacy.absolute())
         return
     if args.action == "run":
@@ -505,15 +539,15 @@ def command(argv=None):
                 data = json.loads(args.kept.read_bytes())
                 kept = data["ordinals"]
                 if data["plan"] != plan or len(set(kept)) != len(kept):
-                    raise ValueError("wrong kept list")
+                    raise leases.PlanError("wrong kept list")
             leases.seed(pg, plan, entries, prior, nodes=nodes, kept=kept)
         elif args.action == "adopt":
             if not args.legacy:
-                parser.error("provide the closed snapshot")
+                parser.error("provide the closed snapshot with --legacy")
             leases.adopt(pg, plan, bundles.carry_over(args.legacy.absolute(), entries))
         elif args.action == "audit":
             if not args.ordinal or not 1 <= args.ordinal <= len(entries):
-                parser.error("provide an ordinal in the plan")
+                parser.error("provide --ordinal in the plan")
             audit(cfg, plan, entries, args.ordinal, pg)
         elif args.action in ("load", "verify"):
             from . import replica
@@ -530,7 +564,7 @@ def command(argv=None):
             replica.refresh(pg, plan, final=args.action == "finalise")
         elif args.action == "release":
             if not args.node:
-                parser.error("name the dead node")
+                parser.error("name the dead node with --node")
             print("released", leases.release(pg, plan, args.node))
         elif args.action == "reject":
             print("rejected", leases.reject(pg, plan, args.node, args.ordinal))

@@ -81,12 +81,18 @@ def _rows(starts: NDArray, ends: NDArray, fs: int, fmt: _Format) -> Iterator[tup
             yield starts[first], ends[j]
 
 
-def _ppm(x: IQ, fs: int) -> Iterator[str]:
-    if fs < 20_000 or x.size < 0.035 * fs:
-        return
-    taps = signal.firwin(max(9, round(fs / 4000)) | 1, min(24_000, 0.44 * fs), fs=fs).astype(
+def _ppm_taps(fs: int) -> NDArray[np.float32]:
+    return signal.firwin(max(9, round(fs / 4000)) | 1, min(24_000, 0.44 * fs), fs=fs).astype(
         np.float32
     )
+
+
+def _ppm_bursts(
+    x: IQ, fs: int, taps: NDArray[np.float32], *, first_per_format: bool = False
+) -> Iterator[tuple[int, int, int]]:
+    """Yield sample starts, row sizes and carrier offsets in Hz, grouped by format."""
+    if x.size < 0.035 * fs:
+        return
     y = signal.fftconvolve(x, taps, mode="same")
     power = ndimage.uniform_filter1d(abs(y) ** 2, max(1, round(52e-6 * fs)))
     low, high = np.percentile(power, [8, 99.6])
@@ -100,18 +106,22 @@ def _ppm(x: IQ, fs: int) -> Iterator[str]:
     for fmt in _FORMATS:
         for a, b in _rows(starts, ends, fs, fmt):
             # Reject traces that survive the filter only through leakage.
-            if np.vdot(y[a:b], y[a:b]).real < 0.10 * np.vdot(x[a:b], x[a:b]).real:
+            z = y[a:b]
+            if np.vdot(z, z).real < 0.10 * np.vdot(x[a:b], x[a:b]).real:
                 continue
-            yield f"ppm-{fmt.bits}"
-            break
+            offset = np.angle(np.vdot(z[:-1], z[1:])) * fs / (2 * np.pi)
+            yield int(a), fmt.bits, round(float(offset))
+            if first_per_format:
+                break
 
 
 _SYNC = np.unpackbits(np.array([0x2D, 0xD4], dtype="u1")).tobytes()
 _BAUD = 30_000
 
 
-def _framed(x: IQ, fs: int) -> Iterator[str]:
-    if fs < 100_000 or len(x) < 0.009 * fs:
+def _fsk_bursts(x: IQ, fs: int) -> Iterator[tuple[int, float, int]]:
+    """Yield sample starts, carrier offsets in Hz and byte lengths for 30 kbaud bursts."""
+    if len(x) < 0.009 * fs:
         return
     step = fs / _BAUD
     taps = signal.firwin(round(fs / 7500) | 1, 45_000, fs=fs).astype("f4")
@@ -147,8 +157,7 @@ def _framed(x: IQ, fs: int) -> Iterator[str]:
             continue
         length = int(np.packbits(bits[sync + 16 : sync + 24])[0])
         if length in (25, 28) and abs(len(bits) - sync - 24 - length * 8) <= 6:
-            yield "fsk-length-30k"
-            return
+            yield int(a), offset, length
 
 
 RATE = 25000
@@ -222,6 +231,7 @@ class BurstFormats:
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         rate = subject.rate_hz
+        taps = _ppm_taps(rate) if rate >= 20_000 and subject.candidate.width_hz <= 50_000 else None
         found: set[str] = set()
         bursts: list[tuple[int, int]] = []
         for piece, span in zip(subject.pieces, subject.times, strict=True):
@@ -231,10 +241,11 @@ class BurstFormats:
                 bursts.extend((origin + t, duration) for t, duration in _bursts(x, rate))
             for start in range(0, len(x), rate):
                 window = x[start : start + round(rate * 1.32)]
-                if subject.candidate.width_hz <= 50_000:
-                    found.update(_ppm(window, rate))
-                if rate >= 100_000:
-                    found.update(_framed(window, rate))
+                if taps is not None:
+                    for _, bits, _ in _ppm_bursts(window, rate, taps, first_per_format=True):
+                        found.add(f"ppm-{bits}")
+                if rate >= 100_000 and next(_fsk_bursts(window, rate), None) is not None:
+                    found.add("fsk-length-30k")
         found.update(_pairs(bursts))
         for key in sorted(found):
             yield Evidence(key, Certainty.MEASURED, 0.8, {})

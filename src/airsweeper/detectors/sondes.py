@@ -143,7 +143,7 @@ class Chips:
         self.sums = np.concatenate([[0.0], np.cumsum(self.values, dtype=np.float64)])
         self.squares = np.concatenate([[0.0], np.cumsum(self.values.astype(np.float64) ** 2)])
 
-    def find(self, sync: Sync, times: NDArray[np.float64], rate: float) -> list[Hit]:
+    def find(self, sync: Sync, times: NDArray[np.float64]) -> list[Hit]:
         word = np.array([1.0 if chip == "1" else -1.0 for chip in sync.chips])
         lean = float(word.mean())
         shape = np.repeat(word - lean, FINE).astype(np.float32)
@@ -333,18 +333,16 @@ class Sondes:
             times[piece] += span.start - piece.start / rate
         made: dict[float, Chips] = {}
         found: dict[str, list[Frame]] = {}
-        needed: dict[str, Sync] = {}
         for sync in SYNCS:
             if sync.baud not in made:
                 made[sync.baud] = Chips(hz, rate, sync.baud)
             chips = made[sync.baud]
             by_kind: dict[str, list[Frame]] = {}
-            for hit in chips.find(sync, times, rate):
+            for hit in chips.find(sync, times):
                 frame = follow(sync, chips, hit)
                 if frame:
                     by_kind.setdefault(frame.kind, []).append(frame)
             for kind, frames in by_kind.items():
-                needed[kind] = sync
                 stepped = in_step(frames, sync.every_s, 1 / sync.baud)
                 if stepped >= 2 or any(frame.good for frame in frames):
                     found.setdefault(kind, []).extend(frames)

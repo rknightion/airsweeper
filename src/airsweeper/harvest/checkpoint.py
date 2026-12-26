@@ -121,10 +121,15 @@ def capture(channel, mode, run, *, extra=None):
             )
         ).encode()
     )
-    key.update(memoryview(channel.iq).cast("B"))
-    if extra is not None:
-        key.update(memoryview(extra.iq).cast("B"))
-    name = key.hexdigest()
+    iq = channel.iq
+    key.update(memoryview(iq).cast("B"))
+    extra_iq = extra.iq if extra is not None else None
+    shared = extra_iq is iq
+    if extra_iq is not None and not shared:
+        key.update(memoryview(extra_iq).cast("B"))
+    # A shared buffer gets a new key, not the old key for absent context.
+    # Old shared-buffer windows are decoded again; other keys are unchanged.
+    name = ("shared:" if shared else "") + key.hexdigest()
     previous = db.execute("select result from batches where key=?", (name,)).fetchone()
     if previous:
         rows, media = json.loads(previous[0])

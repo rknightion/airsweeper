@@ -20,10 +20,11 @@ This page records the design of airsweeper. It is updated in the same change whe
 It indexes SigMF headers, streams a shared overlap-save channel bank and uses the voice detectors'
 sync readers to choose a process. The process interface in `listen/decoder.py` declares IQ or FM
 and a rate, builds an argument list and reads call files and checked reports from a private folder.
-By default it starts a decoder per stretch. A standalone DMR decoder that times out gets one
-fresh attempt, as described in [what listen saves](../listen.md#what-it-saves). The optional Linux
-pool keeps a loaded parent per busy channel thread. It passes the same arguments and a private directory descriptor over a
-Unix socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
+By default it starts a decoder per stretch. The optional Linux pool keeps a loaded parent per
+busy channel thread. It passes the same arguments and a private directory descriptor over a Unix
+socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
+A DMR decoder that times out gets one fresh attempt on either path, as described in
+[what listen saves](../listen.md#what-it-saves).
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous array at that same rate, except for mono
@@ -821,9 +822,9 @@ says so. If it was a core step, that is a failure; after three, the recording is
 
 A source is a small class with two methods: `describe()` (tuning range, sample rates, usable width, gain steps, sample
 format) and `capture(centre_hz, rate_hz, seconds, gain, path)`, which returns the sample count, the dropped-sample count
-(or "unknown") and the start time. The sample count is also compared with the time that passed. A capture that is more
-than 1% short, or that dropped samples, is retried up to three times. After that the best attempt is kept and marked as
-having gaps.
+(or "unknown") and the start time. The sample count is also compared with the time that passed. If the shortfall
+plus counted drops exceeds 0.1% of the requested samples, the recorder makes up to three attempts and keeps the best.
+It reports known gaps even when the loss is too small to cause a retry.
 
 | Source | How it reads the radio | Why | Proof planned for version 1 |
 | --- | --- | --- | --- |
@@ -1175,11 +1176,11 @@ in a negative scene. A type that misses the bar is **experimental**. That status
 limit for each type live in `data/quality/<family>.toml`, which ships with the program. The naming step reads it and
 caps evidence for an experimental type at `likely`; the page says when a cap was applied.
 
-*   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB), six trials for each type
-    and ratio, fixed random seeds so that a result changes only when code does, about five minutes. Types that need more
-    than 10 seconds of signal, such as FT8, run in the full profile only. CI fails in four cases: a type is named
-    correctly less often than its floor in its quality file; a type is given to other signals more often than its
-    false-name limit in the same file; any negative scene yields a `decoded` or `measured` signal name; or `likely`
+*   **CI profile**: small slices at 2.4 million samples a second, two ratios (10 and 20 dB) and fixed random seeds.
+    CI runs four trials per type and ratio, or eight for types with a positive floor below 90%. Types that need more
+    than 10 seconds of signal, such as FT8, run in the full profile only. CI uses the [benchmark floor rule](../benchmark.md)
+    to reject too few right names. It also fails if wrong names are too frequent for the false-name limit in the quality
+    file, any negative scene yields a `decoded` or `measured` signal name, or `likely`
     signal names in negative scenes exceed 1 in 20 candidates. `bench --update-quality` writes both numbers for a new
     type from a measured run; the file is reviewed like code. A type without an entry fails.
 *   **Local profile**: `bench --background FOLDER` adds generated signals to the user's own recordings, so that real

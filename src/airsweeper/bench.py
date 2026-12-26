@@ -9,7 +9,7 @@ import sys
 import time
 import tomllib
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from itertools import groupby
@@ -35,6 +35,9 @@ BAR = 0.9
 FALSE_BAR = 0.01
 MARGIN = 0.1  # how far below a measured result the CI floor is set
 CI_LONGEST_S = 10.0
+CI_LOW_FLOOR = 0.9
+CI_LOW_FLOOR_TRIALS = 8
+FLOOR_LUCK = 0.01
 BUSY_HZ = (127_000_000, 162_000_000, 433_900_000, 868_500_000)
 NEGATIVE = ("noise", "comb-steady", "comb-pulsed", "pulses", "carriers", "strong")
 LIKELY_LIMIT = 0.05
@@ -290,13 +293,16 @@ def recognised() -> list[str]:
 
 
 def tasks_for(
-    types: Sequence[str], levels: Sequence[float], trials: int, negative: int
+    types: Sequence[str],
+    levels: Sequence[float],
+    trials: int | Mapping[str, int],
+    negative: int,
 ) -> list[Task]:
     out = [
         Task("type", name, level, 1000 * round(level) + seed + 1)
         for name in types
         for level in levels
-        for seed in range(trials)
+        for seed in range(trials if isinstance(trials, int) else trials[name])
     ]
     return out + [Task("negative", n, 0, s) for n in NEGATIVE for s in range(negative)]
 
@@ -398,9 +404,12 @@ def judge(summary: Summary) -> list[str]:
             problems.append(f"{type_id} has no entry in data/quality; run bench --update-quality")
             continue
         if quality.floor >= 0:
-            share = _share(summary, type_id)
-            if share < quality.floor:
-                problems.append(f"{type_id}: named rightly {share:.0%}, floor {quality.floor:.0%}")
+            right, trials = _right_trials(summary, type_id)
+            chance = float(stats.binom.cdf(right, trials, quality.floor))
+            if chance < FLOOR_LUCK:
+                problems.append(
+                    f"{type_id}: named rightly {right} of {trials}, floor {quality.floor:.0%}"
+                )
     for type_id, share in summary.false_names.items():
         limit = known.quality.get(type_id, Quality()).false_limit
         count = round(share * summary.false_trials[type_id])
@@ -410,9 +419,9 @@ def judge(summary: Summary) -> list[str]:
     return problems
 
 
-def _share(summary: Summary, type_id: str) -> float:
+def _right_trials(summary: Summary, type_id: str) -> tuple[int, int]:
     mine = [s for (name, _), s in summary.scores.items() if name == type_id]
-    return sum(s.right for s in mine) / max(1, sum(s.trials for s in mine))
+    return sum(s.right for s in mine), sum(s.trials for s in mine)
 
 
 def update_quality(full: Summary, ci: Summary) -> None:
@@ -426,12 +435,12 @@ def update_quality(full: Summary, ci: Summary) -> None:
             score = full.scores.get((name, BAR_DB))
             right = score.right / score.trials if score else 0.0
             false = full.false_names[name]
-            had_ci = any(n == name for n, _ in ci.scores)
+            ci_right, ci_trials = _right_trials(ci, name)
             before = kept.get(name, {})
             made = Quality(
                 experimental=false > FALSE_BAR,
                 weak=right < BAR,
-                floor=max(0.0, round(_share(ci, name) - MARGIN, 2)) if had_ci else -1.0,
+                floor=max(0.0, round(ci_right / ci_trials - MARGIN, 2)) if ci_trials else -1.0,
                 false_limit=max(FALSE_BAR, round(1.5 * false + 0.005, 3)),
                 tested=before.get("tested", "synthetic"),
                 crosscheck=before.get("crosscheck", ""),
@@ -466,6 +475,15 @@ def table(summary: Summary, title: str) -> str:
         "of trials in which the type was named rightly, at that signal-to-noise ratio in the signal's own width. In",
         'brackets: the share in which anything was found there at all. "Wrongly given" is the share of trials of other',
         "types in which this name appeared. A dash means that nothing was measured.",
+        "",
+        "CI pools the trials at both levels for each type. A binomial test fails a floor only if there is less than",
+        f"a {FLOOR_LUCK:.0%} chance of getting that count or fewer right names at the floor rate. A short run can",
+        "miss a few names by chance without lowering the floor.",
+        "",
+        f"The CI workflow asks for four trials per level. Types with a positive floor below {CI_LOW_FLOOR:.0%}",
+        f"get at least {CI_LOW_FLOOR_TRIALS} per level. With eight trials in total, zero right names has a 4.6% chance at a",
+        "32% floor and a 1.7% chance at a 40% floor. With sixteen trials, both chances are below 1%, so a total",
+        "loss fails for either floor.",
         "",
     ]
     for family, members in groupby(names, key=lambda n: known[n].family):
@@ -579,9 +597,16 @@ def run(
             ci = summarise(execute(tasks_for(quick, CI_LEVELS, 6, 0), jobs))
             update_quality(summary, ci)
     else:
-        tasks = tasks_for(quick, CI_LEVELS, trials or 6, 8)
+        requested_trials = trials or 6
+        type_trials = {
+            t: max(requested_trials, CI_LOW_FLOOR_TRIALS)
+            if (quality := known.quality.get(t)) is not None and 0 < quality.floor < CI_LOW_FLOOR
+            else requested_trials
+            for t in quick
+        }
+        tasks = tasks_for(quick, CI_LEVELS, type_trials, 8)
         if hunting:
-            tasks += hunts_for(part, parts, (0.0,), trials or 6)
+            tasks += hunts_for(part, parts, (0.0,), requested_trials)
         summary = summarise(execute(tasks, jobs))
         title = "Benchmark, short profile"
     text = table(summary, title)

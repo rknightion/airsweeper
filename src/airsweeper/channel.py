@@ -329,9 +329,7 @@ class Channeliser:
         self.survey = survey
         self.rate = reader.meta.rate_hz
         self.quantum = self.rate // math.gcd(self.rate, BASE)
-        self.count = max(
-            20, 10 * round(100_000 / self.quantum)
-        )  # quanta in a block; a multiple of 10
+        self.count = 20 * fft.next_fast_len(max(1, round(50_000 / self.quantum)))
         self.size = self.quantum * self.count
         self.guard = self.count // 20  # quanta dropped at each end
         self.centre = reader.meta.centre_hz

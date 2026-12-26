@@ -6,7 +6,6 @@ import subprocess
 import time
 from dataclasses import dataclass
 from http.client import HTTPException
-from pathlib import Path
 
 import numpy as np
 
@@ -138,7 +137,7 @@ def _decode(config, samples, gpu):
 
 
 def _batch(config, rows, gpu):
-    from airsweeper.listen_transcribe import RequestFailure, _pcm
+    from airsweeper.listen_transcribe import EmptyAudio, RequestFailure, _pcm, _read_mp3
 
     pending = []
     for row in rows:
@@ -147,13 +146,9 @@ def _batch(config, rows, gpu):
         if pending and sum(len(a) for _, a in pending) >= 240 * 16000:
             yield from _cohere(config, pending, gpu)
             pending.clear()
-        try:
-            mp3 = Path(row["mp3"]).read_bytes()
-        except FileNotFoundError:
-            yield row, "missing_audio"
-            continue
-        except OSError, ValueError:
-            yield row, "unreadable_audio"
+        mp3 = _read_mp3(row["mp3"])
+        if isinstance(mp3, str):
+            yield row, mp3
             continue
         try:
             if isinstance(config, Airband):
@@ -165,7 +160,7 @@ def _batch(config, rows, gpu):
             raise
         except TimeoutError, subprocess.TimeoutExpired:
             yield row, "timeout"
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError, EmptyAudio:
             yield row, "invalid_audio"
         except RequestFailure as exc:
             yield row, f"http_{exc.args[0]}"

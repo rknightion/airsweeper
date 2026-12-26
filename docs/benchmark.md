@@ -11,6 +11,15 @@ of trials in which the type was named rightly, at that signal-to-noise ratio in 
 brackets: the share in which anything was found there at all. "Wrongly given" is the share of trials of other
 types in which this name appeared. A dash means that nothing was measured.
 
+CI pools the trials at both levels for each type. A binomial test fails a floor only if there is less than
+a 1% chance of getting that count or fewer right names at the floor rate. A short run can
+miss a few names by chance without lowering the floor.
+
+The CI workflow asks for four trials per level. Types with a positive floor below 90%
+get at least 8 per level. With eight trials in total, zero right names has a 4.6% chance at a
+32% floor and a 1.7% chance at a 40% floor. With sixteen trials, both chances are below 1%, so a total
+loss fails for either floor.
+
 ## amateur
 
 | Type | 0 dB | 5 dB | 10 dB | 15 dB | 20 dB | 30 dB | Best level reached | Wrongly given |

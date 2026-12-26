@@ -37,6 +37,13 @@ test:
     OPENBLAS_NUM_THREADS=1 uv run --locked python -m pytest -q -n auto
     python3 -m unittest discover -s bin -p 'test_leak_scan.py'
 
+# Run the ParadeDB tests with Docker and FFmpeg
+[group('check')]
+test-search:
+    TEST_PARADEDB=1 OPENBLAS_NUM_THREADS=1 uv run --locked --extra search python -m pytest -q -n 0 \
+        tests/test_listen_search.py tests/test_leases.py \
+        tests/test_harvest_cluster.py tests/test_listen_automatic.py
+
 # Everything that must pass before a commit
 [group('check')]
 check: fmt-check lint typecheck test leak
@@ -82,8 +89,16 @@ image-demo tag="airsweeper:dev":
 image-test tag="airsweeper:dev":
     #!/usr/bin/env bash
     set -euo pipefail
-    docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -c \
-        '/usr/local/bin/python -m ensurepip >/dev/null && /usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0 && PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider tests/detectors/test_sensors.py'
+    docker run --rm --user root --volume "$PWD/tests:/work/tests:ro" --workdir /work --entrypoint bash {{ tag }} -ec '
+        if ! command -v rtl_433 >/dev/null; then
+            echo "image-test: rtl_433 is not on PATH in the image" >&2
+            exit 1
+        fi
+        /usr/local/bin/python -m ensurepip >/dev/null
+        /usr/local/bin/python -m pip install --quiet --root-user-action=ignore --target /tmp/dev pytest==9.2.0
+        PYTHONPATH=/tmp/dev:/opt/airsweeper/lib/python3.15/site-packages:/work python -m pytest -q -p no:cacheprovider \
+            tests/detectors/test_sensors.py tests/test_listen_home.py tests/test_listen_sensors.py tests/test_listen_devices.py
+    '
 
 # Fetch the Debian source packages of the programs in an image, for a release
 [group('release')]

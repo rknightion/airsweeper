@@ -22,6 +22,7 @@ from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
 from airsweeper.storage import Folder, lacks_room, remove_oldest
 
 TRIES = 3
+MAX_LOSS_SHARE = 0.001
 GAIN_TEST_S = 0.4
 CLIPPED = 1e-4
 
@@ -177,7 +178,8 @@ class Recorder:
                 diagnostics.log("retry", error)
                 time.sleep(2.0 * (attempt + 1))
                 continue
-            if best is None or _missing(got, wanted) < _missing(best[0], wanted):
+            missing = _missing(got, wanted)
+            if best is None or missing < _missing(best[0], wanted):
                 if best:
                     best[1].unlink(missing_ok=True)
                 best = (got, path)
@@ -185,7 +187,7 @@ class Recorder:
                 path.unlink(missing_ok=True)
             # time alone proves nothing: the last samples can come late without any loss
             slow = got.dropped is None and got.elapsed > 1.02 * seconds + 0.5
-            if got.samples >= 0.99 * wanted and not got.dropped and not slow:
+            if missing <= MAX_LOSS_SHARE * wanted and not slow:
                 break
         assert best is not None
         got, path = best

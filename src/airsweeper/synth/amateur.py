@@ -1,9 +1,9 @@
 """Modes used mostly by radio amateurs: CW, RTTY, PSK31, FT8 and SSTV.
 
 Sources: ITU-R M.1677 (Morse timing), ITU-T S.1 (ITA2 alphabet, 7.5-unit start-stop characters), the
-ARRL publication of the PSK31 specification (G3PLX), "The FT4 and FT8 Communication Protocols"
-(Franke, Somerville and Taylor, QEX 2020; the parity matrix as listed in ft8_lib, MIT licence) and
-the SSTV Handbook (Martin and Scottie timing, VIS header).
+ARRL article "PSK31: A New Radio-Teletype Mode" (see `airsweeper.varicode`), "The FT4 and FT8
+Communication Protocols" (QEX 2020; the parity matrix as listed in ft8_lib, MIT licence) and the
+SSTV Handbook (Martin and Scottie timing, VIS header).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from scipy import signal, special
 
 from airsweeper.synth.base import IQ, Generator, bits_of, crc, fm, unit
+from airsweeper.varicode import VARICODE
 
 RATE = 12_000.0
 TEXT = "CQ CQ DE TEST1 TEST1 K "
@@ -92,19 +93,6 @@ def teletype(
     count = round(seconds * RATE)
     index = (np.arange(count) / RATE * 2 * baud).astype(int)
     return fm((np.array(halves)[index] - 0.5) * shift_hz, RATE)
-
-
-VARICODE = {
-    " ": "1",
-    "1": "10111101",
-    "C": "10101101",
-    "D": "10110101",
-    "E": "1110111",
-    "K": "101111101",
-    "Q": "111011101",
-    "S": "1101111",
-    "T": "1101101",
-}
 
 
 def psk31(rng: np.random.Generator, seconds: float) -> IQ:

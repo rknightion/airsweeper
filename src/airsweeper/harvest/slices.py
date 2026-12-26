@@ -113,8 +113,8 @@ def load(root: Path, packed: dict):
         return source.read(0, meta.samples)
 
 
-def external(root: Path, meta: Meta, cut: dict) -> tuple[Path, Meta] | None:
-    """Find a whole-parent SigMF slice. Require the entire passband and exact time origin."""
+def external(root: Path, meta: Meta, cut: dict, minimum_rate: int) -> tuple[Path, Meta] | None:
+    """Find a whole-parent slice with enough rate, the passband and the exact time origin."""
     import json
     from dataclasses import replace
 
@@ -138,7 +138,11 @@ def external(root: Path, meta: Meta, cut: dict) -> tuple[Path, Meta] | None:
         data = read_meta(document, sequential=True)
         if datetime.fromisoformat(data.start) != datetime.fromisoformat(meta.start):
             continue
-        if data.rate_hz * extra.get("step", 0) != meta.rate_hz or data.format != "ci16_le":
+        if (
+            data.rate_hz < minimum_rate
+            or data.rate_hz * extra.get("step", 0) != meta.rate_hz
+            or data.format != "ci16_le"
+        ):
             continue
         width = extra.get("flat_width_hz", 0)
         if 2 * abs(cut["hz"] - data.centre_hz) + cut["width"] > width:
@@ -172,6 +176,9 @@ def recut(path: Path, packed: dict) -> Channel:
     from .stream import Tuning, windows
 
     src = Meta(**packed["input_meta"])
+    minimum_rate = max(packed["rate"], packed.get("minimum_rate", 0))
+    if src.rate_hz < minimum_rate:
+        raise ValueError("insufficient sample rate for cut")
     data = path.parent / src.file
     first = round(packed["start"] * src.rate_hz)
     stop = round(packed["stop"] * src.rate_hz)
@@ -194,7 +201,7 @@ def recut(path: Path, packed: dict) -> Channel:
 
     tune = Tuning(packed["hz"], packed["width"])
     parts = []
-    for _, _, ch, _ in windows(path, src, {tune}, blocks=blocks()):
+    for _, _, ch, _ in windows(path, src, {tune}, blocks=blocks(), minimum={tune: minimum_rate}):
         skip = max(0, sum(len(v) for v in parts) - round(ch.times[0].start * ch.rate_hz))
         parts.append(ch.iq[skip:])
     if not parts:

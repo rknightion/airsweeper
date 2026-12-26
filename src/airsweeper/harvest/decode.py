@@ -310,19 +310,21 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
     return int.from_bytes(hashlib.sha256(key).digest()[:8]) * 100 < work.audit * 2**64
 
 
+def reader_minimum_rate(name: str, original_rate: int) -> int:
+    """The rate needed by the reader in addition to its requested passband."""
+    if name in {"packet-dme", "gen2-query"}:
+        return 2_000_000
+    if name == "dvbt-tps":
+        return original_rate
+    return satellite.RATES.get(name[7:], 0)
+
+
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
-        minimum = {
-            r.tuning: 2_000_000 for r in work.requests if r.decoder in {"packet-dme", "gen2-query"}
-        }
-        minimum.update(
-            {r.tuning: work.meta.rate_hz for r in work.requests if r.decoder == "dvbt-tps"}
-        )
+        minimum: dict[Tuning, int] = {}
         for req in work.requests:
-            if req.decoder[7:] in satellite.RATES:
-                minimum[req.tuning] = max(
-                    minimum.get(req.tuning, 0), satellite.RATES[req.decoder[7:]]
-                )
+            if rate := reader_minimum_rate(req.decoder, work.meta.rate_hz):
+                minimum[req.tuning] = max(minimum.get(req.tuning, 0), rate)
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
 
             def observed(block):

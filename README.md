@@ -41,14 +41,22 @@ This takes a few minutes. When it says so, open <http://localhost:8080>. Press C
 
 ## Use your radio
 
+On a fresh data volume, save `country = "uk"` so `plan` and `up` use the same country pack. The `printf` command replaces any existing `/data/config.toml` in the volume. To keep other settings, edit your config file and follow [Choose the settings](docs/getting-started.md#choose-the-settings) instead.
+
 ```sh
 curl -O https://raw.githubusercontent.com/rknightion/airsweeper/main/compose.yml
 docker compose run --rm airsweeper doctor
-docker compose run --rm airsweeper plan --country uk
+printf '%s\n' 'country = "uk"' | docker compose run --rm --no-deps -T --entrypoint sh airsweeper -c 'cat > /data/config.toml'
+docker compose run --rm airsweeper plan
+```
+
+`doctor` says which radios it can see. `plan` estimates the time and disk space without recording. Choosing a country pack does not narrow the default sweep. Check the estimates before starting:
+
+```sh
 docker compose up -d
 ```
 
-`doctor` says which radios it can see. `plan` says how long the sweep takes and what it writes to disk, before anything is recorded. [Getting started](docs/getting-started.md) explains each step, and what to do when a radio is not found.
+[Getting started](docs/getting-started.md) explains each step and what to do if no radio is found.
 
 | Radio | State |
 | --- | --- |
