@@ -1160,11 +1160,12 @@ licence notice, date and attribution, and is not covered by MIT.
 
 Python serves it with Starlette and uvicorn. The front end is plain JavaScript modules and canvas, with no build step
 and nothing loaded from other sites. The JSON interface is read-only: `/api/status`, `/api/signals`,
-`/api/signals/{id}`, `/api/groups`, `/api/recordings`, `/api/bands`, `/api/slices`, `/api/quiet/{recording}`, `/api/spectrum`,
-`/api/waterfall/{recording}`, `/api/detectors` and `/api/cut`. Views: progress and disk, the whole spectrum with signals
-marked, a sortable and filterable signal list, every recording with its gain, gaps and waterfall even when nothing was
-found in it, one signal with every measurement, all its evidence and its history, what the country pack says about its
-band and channel, groups of unknowns, and the detector list with test status.
+`/api/signals/{id}`, `/api/groups`, `/api/recordings`, `/api/recordings/{id}`, `/api/bands`, `/api/slices`,
+`/api/quiet/{recording}`, `/api/spectrum`, `/api/waterfall/{recording}`, `/api/detectors` and `/api/cut`.
+Views: progress and disk, the whole spectrum with signals marked, a sortable and filterable signal list, recordings
+with gain, gaps and waterfall even when nothing was found in them, one signal with every measurement, all its evidence
+and its history, what the country pack says about its band and channel, groups of unknowns, and the detector list with
+test status.
 
 It has no login. The documentation publishes the port on 127.0.0.1 and explains how to open it to a home network. The
 `Host` header must be `localhost`, an IP address or a name listed in the configuration; this stops a hostile web site
@@ -1566,7 +1567,8 @@ unknown id and 409 while another cut runs.
 | `/api/signals` | `low`, `high`, `type`, `certainty`, `kind`, `group`, `found`, `basis`, `sort`, `limit` (500, at most 5,000), `offset` | total, and rows of `signal` with label, family, kind, band and "also heard as" |
 | `/api/signals/{id}` | | the signal, its observations with measurements and evidence, covering recordings, neighbours, band and channel, possible users, and content for the types switched on |
 | `/api/groups` | `limit`, `offset` | unknown groups with size, signature and signal ids |
-| `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | every recording: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
+| `/api/recordings` | `state`, `low`, `high`, `limit`, `offset` | total and a page of recordings: times, gain, scale, dropped samples, state, counts, whether samples are still kept |
+| `/api/recordings/{id}` | | one recording with the same fields as a list entry, even when it is outside the first page |
 | `/api/bands` | `low`, `high` | the pack's bands, allocations and channel names |
 | `/api/slices` | | per centre and radio: visits, seconds, floor, gain, clipping, not examined, detectors turned off |
 | `/api/quiet/{recording}` | | the slice of that recording: how many recordings were averaged, what was found, and the levels above which nothing else was |

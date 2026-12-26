@@ -353,15 +353,9 @@ class Queries:
             ],
         }
 
-    def recordings(
-        self, low: int = 0, high: int = 0, state: str = "", limit: int = 500, offset: int = 0
-    ) -> dict[str, Any]:
-        where = (
-            "(? = 0 OR r.centre_hz + r.usable_hz / 2 >= ?) AND (? = 0 OR r.centre_hz - r.usable_hz / 2 <= ?)"
-            " AND (? = '' OR r.state = ?)"
-        )
-        values = (low, low, high, high, state, state)
-        total = self._rows(f"SELECT count(*) AS count FROM recording r WHERE {where}", values)
+    def _recording_rows(
+        self, where: str, values: tuple[int | str, ...], *, limit: int, offset: int = 0
+    ) -> list[dict[str, Any]]:
         rows = self._rows(
             "SELECT r.id, r.name, q.label AS radio, p.name AS pass, r.centre_hz, r.rate_hz, r.usable_hz,"
             " r.start, r.seconds, r.format, r.scale, r.gain, r.dropped, r.state, r.error, r.bytes,"
@@ -378,7 +372,27 @@ class Queries:
             row["turned_off"] = json.loads(row["turned_off"] or "[]")
             row["errors"] = json.loads(row["errors"] or "[]")
             row["samples_kept"] = row["state"] != "removed"
+        return rows
+
+    def recordings(
+        self, low: int = 0, high: int = 0, state: str = "", limit: int = 500, offset: int = 0
+    ) -> dict[str, Any]:
+        where = (
+            "(? = 0 OR r.centre_hz + r.usable_hz / 2 >= ?) AND (? = 0 OR r.centre_hz - r.usable_hz / 2 <= ?)"
+            " AND (? = '' OR r.state = ?)"
+        )
+        values = (low, low, high, high, state, state)
+        total = self._rows(f"SELECT count(*) AS count FROM recording r WHERE {where}", values)
+        rows = self._recording_rows(where, values, limit=limit, offset=offset)
         return {"total": total[0]["count"], "recordings": rows}
+
+    def recording(self, recording_id: int) -> dict[str, Any]:
+        """Find one catalogue entry regardless of its place in the list."""
+        if 0 < recording_id < 2**63:  # SQLite binds signed 64-bit integers.
+            rows = self._recording_rows("r.id = ?", (recording_id,), limit=1)
+            if rows:
+                return rows[0]
+        raise NotFound("no such recording")
 
     def bands(self, low: int, high: int) -> dict[str, Any]:
         return {

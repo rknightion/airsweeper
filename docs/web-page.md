@@ -21,12 +21,14 @@ Below the chart, every signal is listed with its frequency, name, certainty, wid
 ## One signal
 
 Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
+Each observation links to its recording.
 
 ![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
 
 ## Recordings
 
-Every recording is listed, also when nothing was found in it.
+The list includes recordings even when nothing was found in them. If the list is cut off, it tells you how many
+recordings it shows and how many there are in total. Links from observations still open recordings outside the list.
 
 ![The list of recordings with their ranges, lengths and counts of signals](images/recordings.png)
 
