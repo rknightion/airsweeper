@@ -1,6 +1,6 @@
 import { conversations } from "./conversations.js";
 import { messages } from "./messages.js";
-import { Spectrum, mhz, stretches, waterfall, width } from "./charts.js";
+import { Spectrum, mhz, signalCategory, stretches, waterfall, width } from "./charts.js";
 
 const view = document.getElementById("view");
 let repaint = () => {};
@@ -55,10 +55,14 @@ function level(name, disputed) {
   return el("span", { class: "level", title: MEANING[name] }, [1, 2, 3].map((i) => el("i", { class: i <= n ? "on" : "" })), " ", name, disputed ? " (disputed)" : "");
 }
 
+function categoryMark(kind, name) {
+  return el("span", { class: `signal-mark ${kind}`, ...(name ? { role: "img", "aria-label": name } : { "aria-hidden": "true" }) });
+}
+
 function label(s) {
-  const kind = !s.type ? "unknown" : s.type.kind === "signal" ? "named" : "";
+  const { kind, name } = signalCategory(s);
   const text = s.type ? s.type.label : s.hint ? `Unknown, perhaps ${s.hint.label}` : "Unknown";
-  return [el("span", { class: `dot ${kind}` }), text, s.suspect ? el("span", { class: "quiet", title: s.suspect }, " (perhaps made in or near the receiver)") : ""];
+  return [categoryMark(kind, name), text, s.suspect ? el("span", { class: "quiet", title: s.suspect }, " (perhaps made in or near the receiver)") : ""];
 }
 
 function table(head, rows, sort) {
@@ -154,7 +158,7 @@ async function overview(mine, _id, prepared) {
   view.replaceChildren(
     tiles(status),
     el("section", { class: "panel" }, heading, el("p", { class: "quiet" }, "Highest level heard, in dB over the noise. Drag across the chart to look closer. Frequencies that were not recorded are left out."), controls, refreshError, chart,
-      el("ul", { class: "legend" }, el("li", {}, el("span", { class: "dot named" }), "Named signal"), el("li", {}, el("span", { class: "dot unknown" }), "Unknown"), el("li", {}, el("span", { class: "dot" }), "Interference and receiver artefacts"))),
+      el("ul", { class: "legend" }, el("li", {}, categoryMark("named"), "Named signal"), el("li", {}, categoryMark("unknown"), "Unknown"), el("li", {}, categoryMark("interference"), "Interference and receiver artefacts"))),
     el("section", { class: "panel" }, list));
 
   async function fill(target = shown.limit, previous) {

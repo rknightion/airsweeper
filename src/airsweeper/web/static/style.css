@@ -5,10 +5,11 @@
   --ink: #191919;
   --ink-2: #666666;
   --grid: #e7e7e7;
-  --axis: #c2c2c2;
+  --axis: #8a8a8a;
   --named: #257de0;
-  --unknown: #f47230;
-  --interference: #00b894;
+  --unknown: #d45210;
+  --interference: #00876b;
+  --speaker: #00b894;
   --link: #1b64be;
   --wash: #257de018;
   --warn: #fbb315;
@@ -20,10 +21,11 @@
     --ink: #efefef;
     --ink-2: #9c9c9c;
     --grid: #303030;
-    --axis: #474747;
+    --axis: #757575;
     --named: #338ced;
     --unknown: #e76624;
     --interference: #00a888;
+    --speaker: #00a888;
     --link: #6aabf1;
     --wash: #338ced2b;
   }
@@ -52,9 +54,12 @@ button { cursor: pointer; }
 button:hover, a.button:hover { background: var(--wash); }
 :focus-visible { outline: 2px solid var(--named); outline-offset: 2px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin: 6px 0 0; padding: 0; list-style: none; }
-.dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; background: var(--interference); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; background: var(--speaker); }
 .dot.named { background: var(--named); }
-.dot.unknown { background: var(--unknown); }
+.signal-mark { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: baseline; }
+.signal-mark.named { border-radius: 3px; background: var(--named); }
+.signal-mark.unknown { border: 2px solid var(--unknown); border-radius: 3px; }
+.signal-mark.interference { background: linear-gradient(var(--interference), var(--interference)) center / 100% 3px no-repeat; }
 .chart { position: relative; }
 .chart canvas:not([hidden]) { display: block; width: 100%; touch-action: pan-y; }
 .chart .select { position: absolute; top: 0; bottom: 0; background: var(--wash); border-inline: 1px solid var(--named); pointer-events: none; }
