@@ -54,6 +54,42 @@ conversation_audio = "calls"   # optional: the folder that holds the MP3 files
 
 Read [law and privacy](law-and-privacy.md) first. The page has no login, so keep it inside your own network.
 
+## Messages
+
+Messages is off by default, even if you use Conversations. Read [law and privacy](law-and-privacy.md)
+first. The page has no login. Anyone who can reach it can see the enabled reports, including
+positions. Keep the server on loopback. Use only your own trusted harvest and pictures that
+you may lawfully read.
+
+Choose a separate output in a private folder outside the results. After a local harvest
+with retained data finishes, publish its Messages snapshot:
+
+```sh
+python -m airsweeper.web.message_feed local /private/export/harvest.db /private/page/messages.db
+```
+
+For a [shared harvest](#browse-a-shared-harvest), use the complete accepted list and result
+folders instead. Keep the frozen `harvest.db` in `LEGACY` for carried recordings. After a
+release move, substitute the reader index `INDEX.json` for `INDEX.csv`.
+
+```sh
+python -m airsweeper.web.message_feed shared INDEX.csv /private/page/messages.db ROOT LEGACY
+```
+
+Each run replaces the whole snapshot. Keep one publisher per file. Set `AIRSWEEPER_MESSAGES`
+to the output path in the environment of `airsweeper web`, then restart the server. Never
+point it at a live database. An older calls-only snapshot shows no reports. To enable the
+gallery, also set `AIRSWEEPER_PICTURES` to the private folder of saved satellite PNGs.
+Use real paths without links. The server user must own the folders and files. Give only
+that user access (folders `0700`, files `0600`). Missing pictures leave the readings available.
+Unset both variables and restart to turn the view off.
+
+Filter by exact protocol, UTC time (from inclusive, until exclusive) and frequency in Hz.
+Messages shows up to 50 checked, clear reports and eight pictures, newest first. It includes
+selected readings from radiosondes, GEOSCAN satellite telemetry, ORBCOMM and Inmarsat-C
+signalling and LRPT or HRPT weather images. It omits free text, raw frames and reports
+without a recognised reader and check. Tests used generated reports and pictures only.
+
 ## What it knows
 
 This view lists every signal type, how well it is recognised, what it was tested against and how often it was heard.

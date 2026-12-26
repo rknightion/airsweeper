@@ -18,6 +18,7 @@ from airsweeper import listen_feed, listen_sondes, listen_space, listen_store
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config, Web
 from airsweeper.harvest import bundles, decode, store
+from airsweeper.harvest.leases import PlanError
 from airsweeper.storage import Folder
 from airsweeper.synth import satellite, sondes
 from airsweeper.web import create_app
@@ -108,6 +109,7 @@ def _app(root, case):
             if case == "unsafe":
                 image.symlink_to(outside)
     folder = Folder(root)
+    folder.make()
     Catalogue(folder.catalogue).close()
     return create_app(folder, Config(web=Web(conversation_database=str(calls)))), image
 
@@ -196,7 +198,8 @@ def test_publish_and_filter(tmp_path, monkeypatch):
         "fields=json_set(fields,'$.decoded.protected',1)",
         "fields=json_set(fields,'$.decoded.system','AIS')",
         "fields=json_set(fields,'$.passed',0)",
-        "fields='{'",
+        # SQLite's generated sample_offset accepts JSON5. It is not a writer JSON record.
+        "fields='{unquoted:1}'",
         "fields=replace(fields,'{','{\"encrypted\":true,\"encrypted\":false,')",
     ),
 )
@@ -216,6 +219,62 @@ def test_untrusted_rows(tmp_path, monkeypatch, change):
     message_feed.local(dbfile, feed)
     with _client(tmp_path) as client:
         assert client.get(API).json() == {"items": [], "pictures": []}, change
+
+
+def test_position_only_and_publication_guards(tmp_path, monkeypatch):
+    from airsweeper.web import message_feed
+
+    root = tmp_path / "source"
+    image = _generate(tmp_path, root)
+    source = root / "harvest.db"
+    feed = tmp_path / "messages.db"
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(feed))
+    monkeypatch.delenv("AIRSWEEPER_PICTURES", raising=False)
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("""UPDATE messages SET fields=json_remove(fields,'$.decoded.telemetry')
+            WHERE protocol='rs41'""")
+        db.commit()
+    message_feed.local(source, feed)
+    with _client(tmp_path) as client:
+        page = client.get(API).json()
+        assert page["items"][1]["fields"] == {"latitude": 1, "longitude": 0}
+        assert not page["pictures"]
+        assert client.get(API + "/pictures/" + image.name).status_code == 404
+        feed.chmod(0o644)
+        assert client.get(API).status_code == 503
+        feed.chmod(0o600)
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(source))
+    with _client(tmp_path) as client:
+        assert client.get(API).status_code == 503
+    with pytest.raises(ValueError, match="separate"):
+        message_feed.local(source, source)
+
+
+def test_bounded_gallery_and_list(tmp_path, monkeypatch):
+    from airsweeper.web import message_feed
+
+    source = tmp_path / "source"
+    image = _generate(tmp_path, source)
+    with closing(sqlite3.connect(source / "harvest.db")) as db:
+        row = db.execute("SELECT fields FROM messages WHERE protocol='lrpt'").fetchone()
+        db.execute("DELETE FROM messages WHERE protocol='lrpt'")
+        db.commit()
+        reports = []
+        for n in range(55):
+            report = json.loads(row[0])
+            report["utc"] = f"2025-01-01T00:01:{n:02d}Z"
+            reports.append(("messages", report))
+        listen_store.write(db, 1, source, reports)
+    feed = tmp_path / "messages.db"
+    message_feed.local(source / "harvest.db", feed)
+    monkeypatch.setenv("AIRSWEEPER_MESSAGES", str(feed))
+    monkeypatch.setenv("AIRSWEEPER_PICTURES", str(image.parent))
+    with _client(tmp_path) as client:
+        page = client.get(API).json()
+        assert [row["utc"] for row in page["items"]] == [
+            f"2025-01-01T00:01:{n:02d}.000000Z" for n in range(54, 4, -1)
+        ]
+        assert page["pictures"] == [dict(row, picture=image.name) for row in page["items"][:8]]
 
 
 def test_shared(tmp_path, monkeypatch):
@@ -251,6 +310,11 @@ def test_shared(tmp_path, monkeypatch):
         assert [row["mode"] for row in client.get(API).json()["items"]] == ["rs41"]
         assert not client.get(API).json()["pictures"]
         bundles.verify(folder, digest)
+        # A stale index must not replace the last authenticated snapshot.
+        index.write_text(f"{plan},1,2,,{'0' * 64}\n")
+        with pytest.raises(PlanError, match="digest mismatch"):
+            message_feed.shared(index, feed, root, root)
+        assert [row["mode"] for row in client.get(API).json()["items"]] == ["rs41"]
 
 
 if __name__ == "__main__":
