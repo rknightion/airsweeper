@@ -800,7 +800,10 @@ def _scan(
                                     extra=extra,
                                 )
                             )
-                            if counts is not None:
+                            # DMR warm-up cuts supply context, not independent checks.
+                            if counts is not None and not (
+                                name == "packet-dmr" and saved and saved.get("warm_up")
+                            ):
                                 row.checked_words += counts[0]
                                 row.failures = (row.failures or 0) + counts[1]
                         elif name.startswith("listen-"):
