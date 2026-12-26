@@ -21,7 +21,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_amateur"
-VERSION = 2
+VERSION = 3
 SSTV_LOOKAHEAD_S = 296
 _TEXT = {"cw": amateur.Cw, "rtty": amateur.Rtty, "psk31": amateur.Psk31}
 _WSJT = {

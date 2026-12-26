@@ -1,9 +1,9 @@
 """CW, RTTY, PSK31, FT8 and SSTV, received directly or, for SSTV, as the sound of an FM channel.
 
 Sources: ITU-R M.1677 (Morse code and its 1:3:7 timing), ITU-T S.1 (ITA2 start-stop characters), the
-ARRL publication of the PSK31 specification (31.25 baud, varicode), "The FT4 and FT8 Communication
-Protocols" (QEX 2020: 6.25 baud, 8 tones, Costas arrays at symbols 0, 36 and 72) and the SSTV
-Handbook (line times, 1,200 Hz sync, VIS header).
+ARRL article "PSK31: A New Radio-Teletype Mode" (31.25 baud, see `airsweeper.varicode`),
+"The FT4 and FT8 Communication Protocols" (QEX 2020: 6.25 baud, 8 tones, Costas arrays at
+symbols 0, 36 and 72) and the SSTV Handbook (line times, 1,200 Hz sync, VIS header).
 
 These signals are far narrower than the channel they arrive in, so each detector first cuts out its
 own narrow band. None of the modes is checked by its code here, so nothing is reported above
@@ -23,6 +23,7 @@ from scipy import fft, ndimage
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count, score_db
+from airsweeper.varicode import VARICODE_BY_CODE
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,27 +302,11 @@ class Rtty:
         return "".join(max(c, " ") for c in out).strip()
 
 
-VARICODE = {
-    " ": "1", "e": "11", "t": "101", "a": "1011", "o": "111", "i": "1101", "n": "1111",
-    "s": "10111", "r": "10101", "l": "11011", "h": "101011", "d": "101101", "c": "101111",
-    "u": "110111", "p": "1111111", "m": "111011", "f": "111101", "g": "1011011", "y": "1011101",
-    "b": "1011111", "w": "1101011", "v": "1111011", "k": "10111111", ",": "1110101",
-    ".": "1010111", "0": "10110111", "1": "10111101", "2": "11101101", "3": "11111111",
-    "4": "101110111", "5": "101011011", "6": "101101011", "7": "110101101", "8": "110101011",
-    "9": "110110111", "-": "110101", "A": "1111101", "C": "10101101", "D": "10110101",
-    "E": "1110111", "F": "11011011", "G": "11111101", "H": "101010101", "I": "1111111",
-    "K": "101111101", "L": "11010111", "M": "10111011", "N": "11011101", "O": "10101011",
-    "P": "11010101", "Q": "111011101", "R": "10101111", "S": "1101111", "T": "1101101",
-    "U": "101010111", "V": "110110101", "W": "101011101", "X": "101110101", "Y": "101111011",
-    "Z": "1010101101", "B": "11101011", "?": "1010101111", "/": "110101111", "=": "1010101",
-}  # fmt: skip
-
-
 class Psk31:
     """Phase reversals at 31.25 baud, with the envelope dipping to nothing at each."""
 
     name = "psk31"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("psk31",)
     needs: tuple[str, ...] = ()
@@ -403,8 +388,9 @@ class Psk31:
             return ""
         if np.mean([len(part) <= 10 for part in letters]) < 0.85:
             return None
-        table = {code: letter for letter, code in VARICODE.items()}
-        return "".join(table.get(part, "?") for part in letters).strip()
+        text = (VARICODE_BY_CODE.get(part, "?") for part in letters)
+        # Keep control characters out of stored text, as with unrecognised codes.
+        return "".join(letter if letter.isprintable() else "?" for letter in text).strip()
 
 
 COSTAS = (3, 1, 4, 0, 6, 5, 2)
