@@ -138,6 +138,8 @@ FAMILIES = {
 DEVICES = {
     mode: (family, rate) for family, rates in FAMILIES.items() for mode, rate in rates.items()
 }
+PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3}
+PACKET_LEAD_DIVISOR = 20
 
 
 def packets(iq, rate, mode, **context):
@@ -152,10 +154,9 @@ def packets(iq, rate, mode, **context):
         return
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
-    slow = family in ("mesh", "sigfox")
-    step = rate * (8 if slow else 1)
-    pad = rate * {"mesh": 10, "sigfox": 3}.get(family, 1)
-    lead = rate // 20
+    step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
+    pad = rate * PACKET_LOOKAHEAD.get(family, 1)
+    lead = rate // PACKET_LEAD_DIVISOR
     if mode in ("e9ca", "x3d", "toyota-tpms"):
         # Burst readers set gain and timing locally. Bound the worst case
         # (an uninterrupted carrier) without restarting every second.

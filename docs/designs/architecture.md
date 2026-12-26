@@ -741,6 +741,10 @@ A DMR data packet belongs to the cut containing its header sync. That cut can
 read a bounded stretch of contiguous samples beyond its end to finish checking
 the body. Adjacent saved cuts supply the same context without owning the result.
 A gap cannot complete a packet.
+For the LoRa and Sigfox packet readers, the onset owns the result even when
+its checksum needs samples from a later cut. The bank queues this extra context
+only on the requested tunings. Other readers keep their original window sizes,
+and a saved-cut replay uses its neighbours as context without replacing them.
 
 The catalogue tracks analysis of a recording as a whole. Harvest needs a separate
 claim for each requested passband and detector. Its private SQLite file

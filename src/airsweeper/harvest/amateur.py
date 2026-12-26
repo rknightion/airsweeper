@@ -135,6 +135,28 @@ def context(parts: deque[Window], seconds: float) -> Channel:
     )
 
 
+def lookahead(core: Channel, seconds: float, adjacent: bool) -> float:
+    times = core.times[0]
+    if adjacent and times.start % 60 == 0:
+        return max(seconds, times.start + 61 - times.stop)
+    return seconds
+
+
+def limit_context(core: Channel, extra: Channel, seconds: float) -> Channel:
+    """Share a wider buffer without giving other readers a longer window."""
+    if not seconds:
+        return core
+    rate = core.rate_hz
+    size = core.iq.size + round(seconds * rate)
+    if extra.iq.size <= size:
+        return extra
+    start = core.times[0].start
+    times = (Span(start, start + size / rate),)
+    return Channel(
+        replace(core.candidate, spans=times), rate, extra.iq[:size], times, core.noise_power
+    )
+
+
 RESIDENT_LIMIT = 128 * 1024**2
 
 
@@ -148,20 +170,15 @@ def extended(
     pending: dict[Tuning, deque[Window]] = {}
     resident = 0
 
-    def lookahead(tune: Tuning, parts: deque[Window]) -> float:
-        core = parts[0][2]
-        times = core.times[0]
-        if calls and tune in calls and times.start % 60 == 0:
-            return max(needed[tune], times.start + 61 - times.stop)
-        return needed[tune]
+    def ahead_for(tune: Tuning, core: Channel) -> float:
+        return lookahead(core, needed[tune], calls is not None and tune in calls)
 
     def ready(tune: Tuning, parts: deque[Window]) -> tuple[Window, Channel]:
         nonlocal resident
         first = parts[0][2]
         if not isinstance(first.iq, np.memmap) and not isinstance(first.iq.base, mmap.mmap):
             resident -= first.iq.nbytes
-        ahead = lookahead(tune, parts)
-        extra = context(parts, ahead)
+        extra = context(parts, ahead_for(tune, first))
         return parts.popleft(), extra
 
     for frame in stream:
@@ -187,8 +204,8 @@ def extended(
         elif not isinstance(channel.iq, np.memmap) and not isinstance(channel.iq.base, mmap.mmap):
             resident += channel.iq.nbytes
         parts.append(frame)
-        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + lookahead(
-            tune, parts
+        while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + ahead_for(
+            tune, parts[0][2]
         ):
             yield ready(tune, parts)
     for tune, parts in pending.items():

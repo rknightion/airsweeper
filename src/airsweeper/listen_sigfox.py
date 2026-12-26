@@ -15,6 +15,8 @@ from airsweeper.detectors.srd import SIGFOX_STARTS
 NAME = "listen_sigfox"
 VERSION = 2
 _LIMIT = 128
+SAME_PACKET_SECONDS = 0.03
+SAME_CARRIER_HZ = 90
 MODES = ("sigfox",)
 _STARTS = {start.tobytes(): i for i, start in enumerate(SIGFOX_STARTS)}
 
@@ -120,7 +122,10 @@ def read(iq, rate, mode, *, stats=None):
         for delay, offset, fields in _decode(x):
             at = max(0, start * 0.04 + delay)
             carrier = round(hz + offset)
-            if any(abs(t - at) < 0.03 and abs(f - carrier) < 90 for t, f, _ in found):
+            if any(
+                abs(t - at) < SAME_PACKET_SECONDS and abs(f - carrier) < SAME_CARRIER_HZ
+                for t, f, _ in found
+            ):
                 continue
             fields.update(
                 offset_hz=carrier,

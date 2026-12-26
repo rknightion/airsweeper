@@ -133,6 +133,9 @@ def reader_context(name: str) -> ReaderContext:
         from airsweeper.listen_dmr import DATA_LOOKAHEAD
 
         return ReaderContext(1, DATA_LOOKAHEAD, events.DmrJoin)
+    if ahead := events.LONG_PACKET_LOOKAHEAD.get(name):
+        # The planner loads whole cuts; the join keeps only its short lead.
+        return ReaderContext(1, ahead, events.LongPacketJoin)
     if name in ("packet-pocsag", "packet-flex"):
         seconds = events.PageJoin.HISTORY_SECONDS
         return ReaderContext(seconds, seconds, events.PageJoin)
@@ -602,6 +605,7 @@ def _scan(
         histories = {}
         frames_before = {}
         future = {}
+        long_future = {}
         calls = set()
         for req in work.requests:
             ctx = reader_context(req.decoder)
@@ -612,7 +616,8 @@ def _scan(
             if ctx.adjacent:
                 calls.add(req.tuning)
             if ctx.ahead:
-                future[req.tuning] = max(future.get(req.tuning, 0.0), ctx.ahead)
+                needs = long_future if ctx.packet_history is events.LongPacketJoin else future
+                needs[req.tuning] = max(needs.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
         tracks = {
             req: [satellite.Track(link, staging) for link in links]
@@ -681,10 +686,18 @@ def _scan(
             if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
         }
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
-        stream = amateur.extended(frames, future, calls, staging)
+        needed = future | {
+            tune: max(seconds, future.get(tune, 0.0)) for tune, seconds in long_future.items()
+        }
+        stream = amateur.extended(frames, needed, calls, staging)
         for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
             stream, work, by_tune, protected, pool, width, errors, job
         ):
+            long_extra = extra
+            if tune in long_future:
+                extra = amateur.limit_context(
+                    channel, extra, amateur.lookahead(channel, future.get(tune, 0.0), tune in calls)
+                )
             widened = {
                 req: frames_before[req].feed(channel, extra)
                 for req in by_tune[tune]
@@ -733,6 +746,12 @@ def _scan(
             for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
                 if request in errors:
                     continue
+                packet_history = histories.get(request)
+                if isinstance(packet_history, events.LongPacketJoin):
+                    packet_history.feed(channel)
+                    # Sigfox also needs the preceding cut's onset estimate.
+                    if saved and saved.get("warm_up") and request.decoder != "packet-sigfox":
+                        continue
                 row = rows.setdefault((request, minute), Result(sampled=audit))
                 row.peak_db = max(row.peak_db, candidate.peak_db)
                 if forced:
@@ -812,8 +831,10 @@ def _scan(
                                     channel,
                                     name,
                                     work.retain,
-                                    history=histories.get(request),
-                                    extra=extra,
+                                    history=packet_history,
+                                    extra=long_extra
+                                    if isinstance(packet_history, events.LongPacketJoin)
+                                    else extra,
                                 )
                             )
                             # DMR warm-up cuts supply context, not independent checks.
@@ -919,10 +940,12 @@ def _scan(
                     # Selective DMR replay replaces only the owned part of a cut.
                     # Neither another checked burst nor fallback energy in the
                     # bank overlap belongs to that replacement.
-                    replay_first = None
+                    owned_first = None
                     if name == "packet-dmr" and saved:
-                        replay_first = round(histories[request].owned_since * meta.rate_hz)
-                        out = [event for event in out if event[1]["sample_offset"] >= replay_first]
+                        owned_first = round(histories[request].owned_since * meta.rate_hz)
+                        out = [event for event in out if event[1]["sample_offset"] >= owned_first]
+                    elif isinstance(packet_history, events.LongPacketJoin):
+                        owned_first = round(packet_history.owned_since * meta.rate_hz)
                     # Uncertain pages stay local and cannot certify a find.
                     found = (
                         sum(bool(r.get("passed")) for _, r in out)
@@ -1011,9 +1034,9 @@ def _scan(
                                         and event[1]["duration_s"] < channel.seconds
                                     )
                                 ]
-                                if replay_first is not None:
+                                if owned_first is not None:
                                     unknown = [
-                                        e for e in unknown if e[1]["sample_offset"] >= replay_first
+                                        e for e in unknown if e[1]["sample_offset"] >= owned_first
                                     ]
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
