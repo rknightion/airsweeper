@@ -6,7 +6,9 @@ import hashlib
 import math
 import os
 import tempfile
+from collections.abc import Iterator
 from compression import zstd
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -166,8 +168,62 @@ def bytes_needed(path: Path, meta: Meta, cut: dict) -> int:
     ) * meta.sample_bytes
 
 
-def recut(path: Path, packed: dict) -> Channel:
-    """Stream a bounded time range. Unindexed zstd must still decode its prefix."""
+class ReplayReads:
+    """Keep one forward zstd stream and at most half a second of raw overlap."""
+
+    def __init__(self) -> None:
+        self._source: tuple[Path, Meta] | None = None
+        self._stream: zstd.ZstdFile | None = None
+        self._tail = b""
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._stream.close()
+        self._source = None
+        self._stream = None
+        self._tail = b""
+
+    def blocks(self, data: Path, meta: Meta, first: int, stop: int, hop: int) -> Iterator[bytes]:
+        size = meta.sample_bytes
+        start, end = first * size, stop * size
+        if start < 0:
+            raise ValueError("negative cut start")
+        stream = self._stream
+        if (
+            stream is None
+            or self._source != (data, meta)
+            or start < stream.tell() - len(self._tail)
+        ):
+            self.close()
+            self._stream = stream = zstd.ZstdFile(data, "rb")
+            self._source = (data, meta)
+        pos = stream.tell()
+        if start > pos:
+            pos = stream.seek(start)
+            self._tail = b""
+            if pos != start:
+                raise ValueError("incomplete compressed cut")
+        cached_from = pos - len(self._tail)
+        keep_from = max(start, end - (meta.rate_hz // 2) * size)
+        tail = bytearray()
+        step = hop * size
+        for i in range(start, end, step):
+            j = min(i + step, end)
+            # Stitch cached bytes at the cursor without changing the cut's block boundaries.
+            raw = self._tail[i - cached_from : min(j, pos) - cached_from] if i < pos else b""
+            if j > pos:
+                raw += stream.read(j - max(i, pos))
+            if len(raw) != j - i:
+                raise ValueError("incomplete compressed cut")
+            if end > pos and j > keep_from:
+                tail.extend(raw[max(0, keep_from - i) :])
+            yield raw
+        if end > pos:
+            self._tail = bytes(tail)
+
+
+def recut(path: Path, packed: dict, replay: ReplayReads | None = None) -> Channel:
+    """Restore one cut with its own filter, optionally sharing raw prefix reads."""
     from dataclasses import replace
 
     from airsweeper.model import Span
@@ -175,6 +231,9 @@ def recut(path: Path, packed: dict) -> Channel:
 
     from .stream import Tuning, windows
 
+    name = packed["name"]
+    if len(name) != 64 or any(c not in "0123456789abcdef" for c in name):
+        raise ValueError("invalid interval")
     src = Meta(**packed["input_meta"])
     minimum_rate = max(packed["rate"], packed.get("minimum_rate", 0))
     if src.rate_hz < minimum_rate:
@@ -186,13 +245,8 @@ def recut(path: Path, packed: dict) -> Channel:
     def blocks():
         hop = src.rate_hz // 10
         if data.suffix == ".zst" and not src.frames:
-            with zstd.open(data, "rb") as stream:
-                stream.seek(first * src.sample_bytes)
-                for i in range(first, stop, hop):
-                    need = min(stop - i, hop)
-                    raw = stream.read(need * src.sample_bytes)
-                    if len(raw) != need * src.sample_bytes:
-                        raise ValueError("incomplete compressed cut")
+            with closing(ReplayReads()) if replay is None else nullcontext(replay) as reader:
+                for raw in reader.blocks(data, src, first, stop, hop):
                     yield _normalise(np.frombuffer(raw, DTYPES[src.format]).astype(np.float32), src)
         else:
             with Reader(path.parent, src) as reader:

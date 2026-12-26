@@ -343,17 +343,23 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
                 job=job,
             )
         return
-    for saved in work.saved:
-        tune = Tuning(saved["hz"], saved["width"])
-        if tune in tunings:
-            with job.input_read() if job is not None else nullcontext():
-                restored = events.restore(work.folder, saved)
-            yield (
-                int(saved["start"] // 60),
-                tune,
-                restored,
-                round(saved["stop"] * work.meta.rate_hz),
-            )
+    from contextlib import closing
+
+    with closing(slices.ReplayReads()) as replay:
+        for saved in work.saved:
+            tune = Tuning(saved["hz"], saved["width"])
+            if tune in tunings:
+                with job.input_read() if job is not None else nullcontext():
+                    if "source_path" in saved:
+                        restored = slices.recut(Path(saved["source_path"]), saved, replay)
+                    else:
+                        restored = events.restore(work.folder, saved)
+                yield (
+                    int(saved["start"] // 60),
+                    tune,
+                    restored,
+                    round(saved["stop"] * work.meta.rate_hz),
+                )
 
 
 SENSOR = "packet-sensor-rtl433"
