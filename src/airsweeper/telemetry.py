@@ -47,6 +47,15 @@ _GAUGES = {
     "oldest": ("queue.oldest", "s"),
     "files_done": ("files.done", "{file}"),
     "files_open": ("files.open", "{file}"),
+    "seconds_total": ("seconds.total", "s"),
+    "errors": ("files.errors", "{file}"),
+    "crashes": ("crashes", "{crash}"),
+    "expired": ("claims.expired", "{file}"),
+    "heartbeat_age": ("heartbeat.age", "s"),
+    "fetched": ("fetch.bytes", "By"),
+    "published": ("publish.bytes", "By"),
+    "free_bytes": ("disk.free", "By"),
+    "load_delay": ("load.delay", "s"),
     "files_waiting": ("files.waiting", "{file}"),
     "seconds_done": ("seconds.done", "s"),
     "seconds_waiting": ("seconds.waiting", "s"),
@@ -303,6 +312,7 @@ class Job:
             "multimon-ng",
             "dsd-fme",
             "rtl_433",
+            "satdump",
             "airspy_rx",
             "lame",
         ):
@@ -508,8 +518,15 @@ class _Run:
 
         with (Path(source) if Path(source).is_file() else Path(__file__)).open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
+        node = os.getenv("AIRSWEEPER_HARVEST_NODE", "")
+        extra = (
+            {"radio.node": node}
+            if service == "radio-harvest" and re.fullmatch("[a-z][a-z0-9_-]{0,23}", node)
+            else {}
+        )
         resource = Resource(
             {
+                **extra,
                 "service.name": service,
                 "service.namespace": "airsweeper",
                 "service.version": digest,
@@ -623,6 +640,8 @@ class _Providers:
         self.labels = {"radio.program": service, "radio.role": instance}
         self.tp = provider
         resource = provider.resource
+        if "radio.node" in resource.attributes:
+            self.labels["radio.node"] = resource.attributes["radio.node"]
         self.lp = LoggerProvider(resource=resource, shutdown_on_exit=False)
         if "traces" in signals:
             self.tp.add_span_processor(

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Generator
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from airsweeper import listen_store
 from airsweeper.sigmf import Meta, read_meta
 
 from . import checkpoint
-from .decode import Errors, Request, Results, Work, build
+from .decode import SENSOR, Errors, Request, Results, Work, build
 
 SCHEMA = """
 pragma journal_mode=WAL;
@@ -72,7 +74,10 @@ create index if not exists harvest_signal_build on observations(json_extract(fie
 """
 
 
-def compatible(path: Path, readers: set[str]) -> None:
+_prior: ContextVar[tuple] = ContextVar("harvest_prior", default=())
+
+
+def compatible(path: Path, readers: set[str], history=(), *, previous_only=False) -> None:
     """Inspect before the shared writer can migrate a file or record a run."""
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
         if (
@@ -84,14 +89,27 @@ def compatible(path: Path, readers: set[str]) -> None:
         ):
             raise ValueError("use a new harvest database for this schema")
         for name in readers:
-            digest = build(name)
-            for query in (
-                "select 1 from messages where decoder=? and version is not ? limit 1",
-                "select 1 from calls where decoder=? and json_extract(fields,'$.decoder_version') is not ? limit 1",
-                "select 1 from observations where json_extract(fields,'$.decoder')=? and json_extract(fields,'$.decoder_version') is not ? limit 1",
-                "select 1 from work where decoder=? and state='done' and json_extract(settings,'$.build') is not ? limit 1",
+            accepted = {item["builds"][name] for item in history if name in item["builds"]}
+            if not previous_only:
+                accepted.add(build(name))
+            for table, decoder, column in (
+                ("messages", "decoder", "version"),
+                ("calls", "decoder", "json_extract(fields,'$.decoder_version')"),
+                (
+                    "observations",
+                    "json_extract(fields,'$.decoder')",
+                    "json_extract(fields,'$.decoder_version')",
+                ),
+                ("work", "decoder", "json_extract(settings,'$.build')"),
             ):
-                if db.execute(query, (name, digest)).fetchone():
+                where = " and ".join(f"{column} is not ?" for _ in accepted)
+                done = " and state='done'" if table == "work" else ""
+                query = f"select 1 from {table} where {decoder}=?{done} and {where} limit 1"
+                if (
+                    not accepted
+                    or None in accepted
+                    or db.execute(query, (name, *accepted)).fetchone()
+                ):
                     raise ValueError(
                         "different reader build in this database, use backfill or a fresh folder"
                     )
@@ -107,13 +125,34 @@ def connect(
     path = folder / "harvest.db"
     with (folder / "harvest.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        history = ()
+        pin = os.environ.get("AIRSWEEPER_HARVEST_PIN")
+        if pin and "backfill" not in settings:
+            from .progress import read
+
+            launch = read(folder / "launch.json")
+            history = tuple(launch.get("history", ()))
+            if not history or launch.get("sha256") != pin:
+                raise ValueError("missing approved harvest release")
         if "backfill" not in settings and path.exists() and path.stat().st_size:
-            compatible(path, readers or set())
+            compatible(path, readers or set(), history)
         with listen_store.run(path, settings, program="harvest") as (db, ident):
             db.executescript(SCHEMA)
             if "backfill" not in settings:
                 db.executescript(FORMAT)
-            yield db, ident
+            if history:
+                with db:
+                    db.execute(
+                        "create table if not exists harvest_releases(run integer primary key references runs(id),pin text not null)"
+                    )
+                    for release in history:
+                        db.execute(
+                            "insert or ignore into harvest_releases select id,? from runs where id<=? and program='harvest'",
+                            (release["pin"], release["through"]),
+                        )
+                    db.execute("insert into harvest_releases values(?,?)", (ident, pin))
+            with _prior.set(history):
+                yield db, ident
 
 
 def restrictions(db: sqlite3.Connection, path: Path) -> tuple[tuple[int, int, int, int], ...]:
@@ -212,10 +251,13 @@ def claim(
     from_cache: bool,
     cache_types: tuple[str, ...] = (),
     cache_limit: int = 0,
+    gate_sensors: bool = False,
+    *,
+    meta: Meta | None = None,
 ) -> Work | None:
     if from_cache:
         return cached(db, path, requests, folder, repeat)
-    meta = read_meta(path, sequential=True)
+    meta = meta or read_meta(path, sequential=True)
     data = path.parent / meta.file
     info = data.stat()
     source = {
@@ -251,6 +293,16 @@ def claim(
                 protected.append(
                     (hz, width, minute * minute_samples, (minute + 1) * minute_samples)
                 )
+    history = _prior.get()
+    preserve = (
+        history
+        and not repeat
+        and current
+        and not replaced
+        and not db.execute(
+            "select 1 from work where path=? and state!='done' limit 1", (str(path),)
+        ).fetchone()
+    )
     todo = []
     with db:
         for request in requests:
@@ -260,6 +312,9 @@ def claim(
             settings = json.dumps(
                 {
                     **source,
+                    **(
+                        {"gate_sensors": True} if gate_sensors and request.decoder == SENSOR else {}
+                    ),
                     "build": build(request.decoder),
                     **({"admission_reason": request.reason} if request.reason else {}),
                 }
@@ -270,6 +325,17 @@ def claim(
             ).fetchone()
             if not repeat and prior and tuple(prior) == (request.version, settings, "done"):
                 continue
+            if preserve and prior and prior[2] == "done":
+                before = json.loads(prior[1])
+                after = json.loads(settings)
+                old = before.pop("build", None)
+                after.pop("build")
+                for config in (before, after):
+                    config.pop("gate_sensors", None)
+                if before == after and any(
+                    item["builds"].get(request.decoder) == old for item in history
+                ):
+                    continue
             db.execute(
                 """insert into work values(?,?,?,?,?,?,'running',1,null)
             on conflict(path,hz,width,decoder) do update set version=excluded.version,
@@ -287,6 +353,7 @@ def claim(
             folder,
             retain,
             stamp=stamp,
+            gate_sensors=gate_sensors,
             replaced=replaced,
             protected=tuple(protected),
             cache_types=cache_types,

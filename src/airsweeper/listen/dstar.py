@@ -160,7 +160,7 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
         syncs = symbols.hits(radio.DSTAR_DATA, 0.92)
         for hit in syncs:
             sample = base + round(hit.at * RATE / wave.rate)
-            if not start <= sample < start + 4 * RATE or abs(bank.centre + hit.centre) > 2500:
+            if not start <= sample < start + 4 * RATE or not bank.on_channel(hit, 2500):
                 continue
             # The 31 start symbols and 660 header symbols precede the first voice word.
             first = hit.at - 763 * wave.sps

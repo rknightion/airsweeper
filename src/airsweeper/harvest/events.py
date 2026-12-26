@@ -6,6 +6,8 @@ import hashlib
 import math
 import os
 import tempfile
+from bisect import bisect_left
+from collections import defaultdict
 from collections.abc import Iterator
 from compression import zstd
 from datetime import UTC, datetime, timedelta
@@ -233,7 +235,7 @@ def _packets(
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
 
-    from airsweeper import listen_fields, listen_store
+    from airsweeper import listen_fields
 
     from .decode import MODULES
 
@@ -260,6 +262,10 @@ def _packets(
             raw = read(samples, target, mode)
         else:
             raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+    elif mode == "iridium":
+        raw = listen_fields.packets(
+            channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
+        )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode)
         if history is not None and mode in ("pocsag", "flex"):
@@ -276,6 +282,13 @@ def _packets(
             if mode in SHORT_PACKET_RATES
             else reader(channel.iq, channel.rate_hz, mode)
         )
+    return packet_events(meta, channel, decoder, retain, raw), counts
+
+
+def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
+    from airsweeper import listen_store
+
+    mode = decoder.removeprefix("packet-")
     output: list[Event] = []
     copies: dict[tuple[int, str], int] = {}
     for index, (delay, check, decoded) in enumerate(raw):
@@ -346,7 +359,7 @@ def _packets(
             output.append(("positions", item))
         else:
             output.append(("messages", item))
-    return output, counts
+    return output
 
 
 def metadata(meta: Meta, channel: Channel, decoder: str, evidence: Evidence) -> Event:
@@ -358,6 +371,71 @@ def metadata(meta: Meta, channel: Channel, decoder: str, evidence: Evidence) -> 
         if isinstance(evidence.facts.get(field), str):
             row[field] = evidence.facts[field]
     return "observations", row
+
+
+def _span(kind, item, rate):
+    """Sample bounds of a transmission, excluding search and uncertainty windows."""
+    if item.get("timing") == "window" or item.get("metadata_only"):
+        return None
+    if kind == "observations":
+        if item.get("mode") == "unknown" or not item.get("facts", {}).get("duration_s"):
+            return None
+    elif kind != "calls" and not item.get("passed"):
+        return None
+    first = item["sample_offset"]
+    length = item.get("length_samples", 0)
+    # A paging address or frame time locates a word. Its uncertainty is
+    # not a measured duration of the transmission.
+    if item.get("time_basis") == "address":
+        speed = item.get("decoded", {}).get("speed")
+        length = round(32 * rate / speed) if speed in (512, 1200, 2400) else 0
+    elif item.get("time_basis") == "frame" and item.get("decoder") == "packet-flex":
+        # listen_paging anchors sync A. A verified phase interleaves
+        # 88 words over 1.76 s, after the sync and frame information.
+        length = round((96 / 1600 + 1.76) * rate)
+    if not length and item.get("decoder") == "packet-dmr":
+        # listen_dmr timestamps sync, 11.25 ms into a 27.5 ms burst.
+        first -= round(0.01125 * rate)
+        length = round(0.0275 * rate)
+    if not length and item.get("decoder") == "mpt":
+        # listen_mpt timestamps the 16-bit sync before the 64-bit word.
+        length = round(80 * rate / 1200)
+    # The energy detector integrates in five-millisecond bins.
+    margin = round(rate / 200)
+    return first - margin, first + max(1, length) + margin
+
+
+def remove_covered(rows, rate):
+    """Resolve fallback bursts after late packets and joined calls are complete."""
+    by_channel = defaultdict(list)
+    for result in rows:
+        for kind, item in result.output:
+            if span := _span(kind, item, rate):
+                by_channel[item["frequency_hz"]].append(span)
+
+    # Merge once per channel so long calls and repeated headers do not
+    # turn a busy input into a scan of every message for every burst.
+    for hz, spans in by_channel.items():
+        merged = []
+        for first, stop in sorted(spans):
+            if merged and first <= merged[-1][1]:
+                merged[-1] = merged[-1][0], max(stop, merged[-1][1])
+            else:
+                merged.append((first, stop))
+        by_channel[hz] = merged
+
+    def covered(kind, item):
+        if kind != "observations" or item.get("mode") != "unknown" or item["timing"] != "energy":
+            return False
+        spans = by_channel.get(item["frequency_hz"])
+        if not spans:
+            return False
+        first = item["sample_offset"]
+        i = bisect_left(spans, (first + item["length_samples"],))
+        return i > 0 and spans[i - 1][1] > first
+
+    for result in rows:
+        result.output = [event for event in result.output if not covered(*event)]
 
 
 def observations(

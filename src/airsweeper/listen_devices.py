@@ -94,6 +94,16 @@ FAMILIES = {
         "packet-19200": 96000,
         "packet-38400": 192000,
     },
+    "sondes": dict.fromkeys(("rs41", "dfm", "m10", "m20"), 48000),
+    "space": {
+        "lrpt": 1000000,
+        "hrpt": 6000000,
+        "orbcomm": 48000,
+        "inmarsat-c": 12000,
+        "iridium": 1000000,
+        "sat-telemetry": 96000,
+    },
+    "satellite": {"beacon-406": 48000, "beacon-homing": 48000},
     "srd": {
         "fhss-23000": 100000,
         "e9ca": 100000,
@@ -122,6 +132,7 @@ FAMILIES = {
         "tyre-rtl433": 1000000,
         "eurochron": 250000,
     },
+    "sgb": {"beacon-406-sgb": 153600},
     "home": {"ramses2": 500000, "zwave": 250000, "x3d": 500000},
 }
 DEVICES = {
@@ -132,8 +143,11 @@ DEVICES = {
 def packets(iq, rate, mode, **context):
     family, _ = DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
-    if family == "amateur":
-        for delay, check, data in module.read(iq, rate, mode, **context):
+    if family in ("amateur", "sondes", "space"):
+        options = context if family == "amateur" else {}
+        if mode == "iridium" and context.get("hz"):
+            options = {"centre": context["hz"]}
+        for delay, check, data in module.read(iq, rate, mode, **options):
             yield delay, check, data, module.NAME, module.VERSION
         return
     # Bound working memory on long captures. Assign a frame to the window

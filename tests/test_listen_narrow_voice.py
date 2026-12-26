@@ -15,6 +15,7 @@ from airsweeper.synth import narrow_voice as tx
 from airsweeper.synth.scene import write_scene
 
 
+@pytest.mark.parametrize("carrier_hz", [0, 2800])
 @pytest.mark.parametrize(
     ("mode", "gen", "reader", "count"),
     [
@@ -23,8 +24,9 @@ from airsweeper.synth.scene import write_scene
         ("dpmr-data", tx.dpmr, dpmr.frames, 12),
     ],
 )
-def test_narrow(tmp_path, mode, gen, reader, count):
+def test_narrow(tmp_path, mode, gen, reader, count, carrier_hz):
     iq = gen()
+    iq = (iq * np.exp(2j * np.pi * carrier_hz * np.arange(len(iq)) / 48000)).astype("c8")
     assert not list(reader(receive(gen(damage=True))))
     assert not list(reader(receive(np.random.default_rng(9).permutation(iq))))
     assert not list(reader(receive((iq * np.exp(0.5j * np.pi * np.arange(len(iq)))).astype("c8"))))
@@ -88,3 +90,22 @@ def test_packet(short):
     assert decode(reorder=True) == [header]
     (protected,) = decode(cipher=1)
     assert protected["encrypted"] and "data_hex" not in protected
+
+
+@pytest.mark.parametrize(
+    ("gen", "reader", "count"),
+    [(partial(tx.nxdn, 2400), nxdn.frames, 12), (tx.dpmr, dpmr.frames, 12)],
+)
+@pytest.mark.parametrize("offset", [-2900, 2900])
+def test_carrier_inside_narrow_channel(gen, reader, count, offset):
+    iq = gen()
+    phase = 2j * np.pi * np.arange(len(iq)) / 48000
+
+    def messages(hz):
+        shifted = (iq * np.exp(phase * hz)).astype("c8")
+        return [fields for _, fields in reader(receive(shifted))]
+
+    expected = messages(0)
+    assert len(expected) == count
+    assert messages(offset) == expected
+    assert not messages(np.sign(offset) * 6250)

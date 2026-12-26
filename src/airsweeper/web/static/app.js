@@ -22,7 +22,7 @@ async function get(path, query = {}) {
   const kept = Object.entries(query).filter(([, v]) => v !== "" && v !== 0 && v !== undefined);
   const answer = await fetch(`api/${path}?${new URLSearchParams(kept)}`);
   const body = await answer.json();
-  if (!answer.ok) throw new Error(body.error || "the server gave an error");
+  if (!answer.ok) throw Object.assign(new Error(body.error || "the server gave an error"), { status: answer.status });
   return body;
 }
 

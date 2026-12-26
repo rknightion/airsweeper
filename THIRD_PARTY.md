@@ -21,7 +21,7 @@ Every release has the file `debian-sources.tar` attached: the Debian source pack
 
 ## Python packages in the image
 
-NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
+NumPy and SciPy (BSD-3-Clause, with bundled OpenBLAS and parts of the GCC runtime), Starlette, Uvicorn and Click (BSD-3-Clause), AnyIO and h11 (MIT), idna (BSD-3-Clause), Pillow (MIT-CMU), and Python itself (PSF licence). Each carries its licence text in its `dist-info` folder.
 
 ## Optional noise reduction
 
@@ -58,8 +58,24 @@ and GPL-3.0-or-later error correction in `src/fec.c`. No combined binary is dist
 | [Codec2](https://github.com/drowe67/codec2) | M17 voice, optional FreeDV modem test | LGPL-2.1 |
 | [multimon-ng](https://github.com/EliasOenal/multimon-ng) | Optional external POCSAG and FLEX_NEXT reader | GPL-2.0 |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Audio encoding | LGPL-2.1 or later, or GPL depending on the build. Check the configuration and the external libraries in the installed version. |
+| [SatDump](https://github.com/SatDump/SatDump) | Optional weather imagery, ORBCOMM STX and Inmarsat-C demodulation | GPL-3.0 |
+| [gr-satellites](https://github.com/daniestevez/gr-satellites) | Optional SatYAML telemetry deframers | GPL-3.0 |
+| [gr-iridium](https://github.com/muccc/gr-iridium) and [iridium-toolkit](https://github.com/muccc/iridium-toolkit) | Optional broadcast signalling extraction | GPL-3.0 or later and BSD-2-Clause respectively |
+| [radiosonde_auto_rx](https://github.com/projecthorus/radiosonde_auto_rx) and [RS](https://github.com/rs1729/RS) | Separate radiosonde decoders | GPL-3.0 |
 | [LAME](https://lame.sourceforge.io/) | MP3 encoder used by FFmpeg | LGPL |
 
 A copyright licence alone does not establish permission to use patented technology in every jurisdiction. The operator chooses and installs the decoder and codec builds after checking the applicable rights. The public image makes no assumption about patent expiry.
 
 Wire formats follow the references in the four-level FSK and HDLC detectors, the [M17 specification](https://spec.m17project.org/files/M17_spec.pdf), and the [APRS specification](https://www.aprs.org/doc/APRS101.PDF). For interoperability the reader also uses the published X2 sync patterns and output formats of dsd-fme and the YSF report format documented by [YSFGateway](https://github.com/g4klx/YSFClients/blob/master/YSFGateway/GPS.cpp) (GPL-2.0 or later). No source from those projects is included.
+
+## Private satellite and balloon readers
+
+These optional programs run as separate processes. Use private database output. Frame decoders that return no sample clock mark their time as the start of a window. An event index keeps separate reports at that time. The homing sweep is a measurement. Only a checked position goes into the position table.
+
+For telemetry set `SATELLITE_NORAD` to the orbital catalogue number. Set `SATELLITES_PYTHON` if the Python interpreter with gr-satellites differs from the system interpreter. The reader disables telemetry submission. It trusts the installed AX.25, GEOSCAN and USP frame checks only when the selected transmitter definitions agree. USP requires Reed-Solomon decoding and a valid inner AX.25 header. A USP profile with 1200 baud retries at 300 Hz deviation with automatic gain control if the default run returns no bytes. Supply a Doppler-corrected cut when the frequency changes during the pass. Other KISS frames give a length measurement only.
+
+For pictures set `SATDUMP_PICTURES` to a directory accessible only to you. Choose the SatDump pipeline with `SATDUMP_WEATHER` if the default Meteor profile does not fit. The file reader expects a tuned pass. It indexes PNG products alongside consecutive transfer frames. No receiver position is needed by these readers.
+
+For ORBCOMM tune one STX link. The automatic SatDump splitter requires live input. For Inmarsat-C tune a standard C downlink. The reader stops at the bulletin board. For Iridium centre the cut at 1624.5 MHz and make the toolkit parser available through `IRIDIUM_PARSER`. Tune a narrow simplex cut at 1626.104167 MHz for time and location signalling. The reader checks the downlink access word and header and requires the toolkit to recognise the plane and all spreading sequences without correction. Only broadcast and timing fields are retained.
+
+Set `AUTORX_DIR` if the balloon decoders are outside the executable search path and the standard auto_rx installation. The telemetry object keeps the original JSON fields, including calibration, auxiliary measurements and firmware-specific values.

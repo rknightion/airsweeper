@@ -13,7 +13,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 4
+VERSION = 5
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -70,10 +70,29 @@ def external(iq, rate, model=None):
             for at, check, data in _external(iq[a:b], rate, model):
                 yield a / rate + at, check, data
         return
-    yield from _external(iq, rate, model)
+    if model is not None or rate >= 1_000_000 or len(iq) * 10 >= rate:
+        yield from _external(iq, rate, model)
+        return
+    # A short capture can start inside the preamble. Padding and resampling
+    # change the initial level and symbol clock. Check each pass separately
+    # so two views of one packet can never supply a repetition.
+    primary = list(_external(iq, rate, model))
+    yield from primary
+    for at, check, data in _external(iq, rate, model, native=True):
+        if at >= len(iq) / rate:
+            continue
+        # The two block sizes can move rtl_433's reported time by a
+        # substantial fraction of a short clip. Match equal reports once
+        # per occurrence and keep the greater multiplicity from either pass.
+        for i, (_, _, fields) in enumerate(primary):
+            if data == fields:
+                primary.pop(i)
+                break
+        else:
+            yield at, check, data
 
 
-def _external(iq, rate, model):
+def _external(iq, rate, model, *, native=False):
     if len(iq) == 0 or not (peak := float(np.max(np.abs(iq)))):
         return
     repeated = model == "Eurochron-TH"
@@ -85,13 +104,14 @@ def _external(iq, rate, model):
         if not peak:
             return
     original_rate = rate
-    if model is None and rate < 1000000:
+    short = model is None and rate < 1_000_000 and len(iq) * 10 < rate
+    if not native and model is None and rate < 1000000:
         # The external SCM decoder needs finer timing for the Manchester edges.
         iq = signal.resample_poly(iq, 1000000, rate)
         rate = 1000000
         peak = float(np.max(abs(iq)))
     samples = np.ascontiguousarray(iq, dtype=np.complex64).view(np.float32)
-    pad = int((0.05 if model in ("Toyota", "DeltaDore-X3D") else 0.6) * rate)
+    pad = 0 if native else int((0.05 if model in ("Toyota", "DeltaDore-X3D") else 0.6) * rate)
     pcm = np.pad((samples * (28000 / peak)).astype("<i2"), 2 * pad)
     cmd = [
         "rtl_433",
@@ -133,6 +153,10 @@ def _external(iq, rate, model):
             continue
         tones = sensors._tones(event)
         if tones and min(abs(f - 100000000) for f in tones) > original_rate * 0.28:
+            continue
+        # A short cut can put just one FSK tone in the passband.
+        # Require the pair to be centred on this channel on both passes.
+        if short and len(tones) == 2 and abs(sum(tones) / 2 - 100000000) > original_rate * 0.2:
             continue
         accepted.append(event)
     for event in sensors.confirmed(accepted):

@@ -1,13 +1,19 @@
 [project]
 name = "airsweeper"
-version = "0.3.1"
+version = "0.4.0"
 description = "Sweeps a wide stretch of radio spectrum with software-defined radios and works out what every signal is"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.15"
 authors = [{ name = "Rob Knight" }]
-dependencies = ["numpy>=2.5", "scipy>=1.18", "starlette>=1.11", "uvicorn>=0.58"]
+dependencies = [
+    "numpy>=2.5",
+    "pillow>=12",
+    "scipy>=1.18",
+    "starlette>=1.11",
+    "uvicorn>=0.58",
+]
 
 [project.optional-dependencies]
 speech = ["sherpa-onnx==2.0.4"]

@@ -8,15 +8,17 @@ import json
 import multiprocessing as mp
 import os
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
 from pathlib import Path
 
-from airsweeper import listen_fields, telemetry
+from airsweeper import diagnostics, listen_fields, telemetry
+from airsweeper.channel import Channel
 from airsweeper.detectors import detectors, missing_programs
 from airsweeper.detectors.base import ChannelDetector, Context
 from airsweeper.model import Certainty, Evidence
@@ -24,7 +26,7 @@ from airsweeper.naming import check
 from airsweeper.sigmf import Meta, RecordingError
 from airsweeper.taxonomy import load
 
-from . import amateur, amateur_policy, checkpoint, events, progress, slices
+from . import amateur, amateur_policy, checkpoint, events, progress, satellite, signalling, slices
 from . import calls as assembly
 from .stream import IQ, Tuning, windows
 
@@ -75,7 +77,8 @@ SIGNALLING = {
     "nxdn-data",
 }
 EXTRA = (
-    PACKETS
+    set(signalling.MODULES)
+    | PACKETS
     | DECLARED
     | {"observe"}
     | {f"listen-{mode}" for mode in AUDIO | SIGNALLING | amateur.AMATEUR}
@@ -145,8 +148,16 @@ def build(name: str) -> str:
         Path(slices.__file__),
         Path(__file__).with_name("stream.py"),
     ]
-    if name in PACKETS:
+    if name in signalling.MODULES:
+        files.extend([Path(signalling.__file__), Path(signalling.MODULES[name].__file__)])
+    elif name in PACKETS:
         files.append(Path(listen_fields.__file__))
+        if name[7:] in satellite.RATES:
+            files.append(Path(satellite.__file__))
+            if name == "packet-iridium":
+                files.append(Path(listen_fields.__file__).with_name("listen_itl.py"))
+            if manifest := os.getenv("AIRSWEEPER_PASSES"):
+                files.append(Path(manifest))
         if name == "mpt":
             companion = Path(listen_fields.__file__).with_name("listen_mpt.py")
             if companion.is_file():
@@ -180,7 +191,7 @@ def build(name: str) -> str:
         if name in {"listen-dmr", "listen-auto"}:
             files.append(Path(listen_fields.__file__).with_name("listen_dmr.py"))
     elif name != "observe" and name not in DECLARED:
-        files.append(Path(inspect.getfile(type(registry()[name]))))
+        files.append(Path(inspect.getfile(registry()[name].examine)))
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.read_bytes())
@@ -213,6 +224,8 @@ class Work:
     # Construct inside the worker. A saved window has no full-band source.
     observer: Callable[[Path, Meta], AbstractContextManager[Callable[[IQ], None]]] | None = None
     checkpoint: bool = False
+    gate_sensors: bool = False
+    raise_scan_errors: bool = False
 
 
 @dataclass
@@ -299,7 +312,17 @@ def sampled(work: Work, tune: Tuning, minute: int) -> bool:
 
 def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
     if not work.saved:
-        minimum = {r.tuning: 2_000_000 for r in work.requests if r.decoder == "packet-dme"}
+        minimum = {
+            r.tuning: 2_000_000 for r in work.requests if r.decoder in {"packet-dme", "gen2-query"}
+        }
+        minimum.update(
+            {r.tuning: work.meta.rate_hz for r in work.requests if r.decoder == "dvbt-tps"}
+        )
+        for req in work.requests:
+            if req.decoder[7:] in satellite.RATES:
+                minimum[req.tuning] = max(
+                    minimum.get(req.tuning, 0), satellite.RATES[req.decoder[7:]]
+                )
         with work.observer(work.path, work.meta) if work.observer else nullcontext() as observe:
 
             def observed(block):
@@ -331,11 +354,84 @@ def source(work: Work, tunings: set[Tuning], on_bytes, on_disk, job=None):
             )
 
 
+SENSOR = "packet-sensor-rtl433"
+
+
+def _active(channel: Channel) -> bool:
+    candidate = channel.candidate
+    return candidate.snr_db >= 4 or candidate.peak_db >= 8
+
+
+def _sensor_active(channel: Channel) -> bool:
+    # A weak packet can occupy only one peak step. A short cut may
+    # contain no idle samples at all, so always read it in full.
+    return channel.seconds < 0.1 or channel.candidate.peak_db >= 3
+
+
+def _restricted(tune, protected):
+    return any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected)
+
+
+def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
+    """Run external readers ahead of the writer, preserving bank order."""
+    eligible = {
+        tune
+        for tune, requests in by_tune.items()
+        if pool is not None and len(requests) == 1 and requests[0].decoder == SENSOR
+    }
+
+    def packets(channel, extra):
+        token = diagnostics.reader_job.set(job)
+        try:
+            return events.packets(work.meta, channel, SENSOR, work.retain, extra=extra)
+        finally:
+            diagnostics.reader_job.reset(token)
+
+    pending = deque()
+    for frame, extra in stream:
+        minute, tune, channel, _ = frame
+        # A preceding wide classifier may just have restricted this band.
+        if (
+            tune not in eligible
+            or by_tune[tune][0] in errors
+            or _restricted(tune, protected)
+            or (
+                work.gate_sensors
+                and not _sensor_active(channel)
+                and not sampled(work, tune, minute)
+            )
+        ):
+            while pending:
+                yield pending.popleft()
+            yield frame, extra, None, None
+            continue
+        # Quantisation replaces IQ. The reader and any retained cut must
+        # both see this version, even on a checkpoint hit.
+        encoded = slices.quantise(channel) if work.retain else None
+        task = checkpoint.submit(pool, packets, channel, extra)
+        pending.append((frame, extra, encoded, task))
+        if len(pending) == width:
+            yield pending.popleft()
+    yield from pending
+
+
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
     # A narrow reader can finish before the wide classifier. Publish
     # nothing from an overlapping passband before the entire input is done.
-    with checkpoint.staging(work) as staging:
-        rows, errors, elapsed, digest = _scan(work, parent, staging)
+    width = int(os.environ.get("AIRSWEEPER_SENSOR_WORKERS", "1"))
+    if not 1 <= width <= 8:
+        raise ValueError("expected 1 to 8 sensor workers per recording")
+    parallel = (
+        width > 1
+        and not work.saved
+        and not work.gated
+        and sum(req.decoder == SENSOR for req in work.requests) > 1
+    )
+    with (
+        checkpoint.staging(work) as staging,
+        ThreadPoolExecutor(max_workers=width) if parallel else nullcontext() as pool,
+    ):
+        rows, errors, elapsed, digest = _scan(work, parent, staging, pool, width)
         blocked = {(hz, width) for hz, width, _, _ in work.protected}
         for (request, _), row in rows.items():
             if row.restrictions:
@@ -416,8 +512,10 @@ def publish_pair(staging: Path, work: Work, cut: dict) -> None:
 
 
 def recogniser(name: str) -> bool:
-    return name in DECLARED or bool(
-        set(getattr(registry().get(name), "types", ())) & events.METADATA
+    return (
+        name == "dvbt-tps"
+        or name in DECLARED
+        or bool(set(getattr(registry().get(name), "types", ())) & events.METADATA)
     )
 
 
@@ -440,7 +538,7 @@ def publish(staging: Path, folder: Path, group: str, name: str) -> None:
 
 
 def _scan(
-    work: Work, parent: dict | None, staging: Path
+    work: Work, parent: dict | None, staging: Path, pool, width: int
 ) -> tuple[Results, Errors, float, str | None]:
     job = telemetry.start(parent=parent, kind="worker")
     rows: Results = {}
@@ -455,6 +553,7 @@ def _scan(
         taxonomy = load()
         readers = registry()
         by_tune: dict[Tuning, list[Request]] = {}
+        key_histories: dict[Tuning, signalling.KeyHistory] = defaultdict(signalling.KeyHistory)
         for request in work.requests:
             if request.decoder not in EXTRA and missing_programs(readers[request.decoder]):
                 job.outcome(request.decoder, 0, failed=True)
@@ -474,7 +573,9 @@ def _scan(
         digest = hashlib.sha256() if work.retain and not checksum and not work.saved else None
         protected = {(hz, width) for hz, width, _, _ in work.protected}
         protected.update(
-            (r.tuning.centre, r.tuning.width) for r in work.requests if r.decoder in DECLARED
+            (r.tuning.centre, r.tuning.width)
+            for r in work.requests
+            if r.decoder in DECLARED or r.decoder == "dvbt-tps"
         )
         disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
@@ -493,6 +594,60 @@ def _scan(
             if ctx.ahead:
                 future[req.tuning] = max(future.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
+        tracks = {
+            req: [satellite.Track(link, staging) for link in links]
+            for req, links in satellite.routes(work).items()
+        }
+
+        # A pass can need neighbouring cuts that backfill did not select.
+        # Only publish packets that belong to requested samples.
+        owned = (
+            [
+                (round(c["start"] * meta.rate_hz), round(c["stop"] * meta.rate_hz))
+                for c in work.saved
+                if not c.get("warm_up")
+            ]
+            if tracks and any(c.get("warm_up") for c in work.saved)
+            else None
+        )
+
+        def follow(req, segments):
+            name = req.decoder
+            starts = []
+            for cut, raw in segments:
+                out = events.packet_events(meta, cut, name, work.retain, raw)
+                if owned is not None:
+                    out = [
+                        (k, v) for k, v in out if any(a <= v["sample_offset"] < b for a, b in owned)
+                    ]
+                job.outcome(name, len(out))
+                if not out:
+                    continue
+                span = cut.times[0]
+                first_sample = round(span.start * meta.rate_hz)
+                stop_sample = round(span.stop * meta.rate_hz)
+                starts.append(first_sample)
+                result = rows[req, int(span.start // 60)]
+                result.state = "found"
+                result.protocol = name[7:]
+                result.frames += len(out)
+                result.certainty = max(
+                    result.certainty,
+                    Certainty.DECODED
+                    if any(kind != "observations" for kind, _ in out)
+                    else Certainty.MEASURED,
+                )
+                result.attempts = [
+                    (a, b, c, "found" if a <= first_sample < b else state)
+                    for a, b, c, state in result.attempts
+                ]
+                if work.retain:
+                    events.annotate(
+                        out, cut, name, build(name), first_sample, stop_sample, meta.rate_hz
+                    )
+                    result.output.extend(out)
+            return starts
+
         frames = source(
             work,
             set(by_tune),
@@ -506,8 +661,9 @@ def _scan(
             if r.decoder.startswith("listen-") and r.decoder[7:] in amateur.CALLS
         }
         targets = {int(c["start"] // 60) for c in work.saved if not c.get("warm_up")}
-        for (minute, tune, channel, stop), extra in amateur.extended(
-            frames, future, calls, staging
+        stream = amateur.extended(frames, future, calls, staging)
+        for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
+            stream, work, by_tune, protected, pool, width, errors, job
         ):
             widened = {
                 req: frames_before[req].feed(channel, extra)
@@ -517,7 +673,7 @@ def _scan(
             candidate = channel.candidate
             elapsed = elapsed + channel.seconds if work.saved else max(elapsed, stop / meta.rate_hz)
             transform += time.monotonic() - started
-            active = candidate.snr_db >= 4 or candidate.peak_db >= 8
+            active = _active(channel)
             forced = not work.gated or active or bool(work.saved)
             first = round(channel.times[0].start * meta.rate_hz)
             saved = retained.get((tune.centre, tune.width, channel.times[0].start))
@@ -530,19 +686,29 @@ def _scan(
                 and not any(c.open for c in joins.values())
             ):
                 break
-            encoded = (
-                slices.quantise(channel)
-                if work.retain and not work.saved and (forced or sampled(work, tune, minute))
-                else None
-            )
+            # Keep pre-correction IQ so a revised pass can be replayed.
+            passes = [
+                track.link
+                for req in by_tune[tune]
+                for track in tracks.get(req, ())
+                if track.link["start"] < stop / meta.rate_hz
+                and track.link["end"] > channel.times[0].start
+            ]
+            encoded = raw
+            if (
+                task is None
+                and work.retain
+                and not work.saved
+                and (forced or passes or sampled(work, tune, minute))
+                and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
+            ):
+                encoded = slices.quantise(channel)
             reported = set()
             audit = sampled(work, tune, minute)
             context = Context(meta.centre_hz, meta.rate_hz, meta.seconds or elapsed)
             # Identify services with no retention before running any audio or
             # general observation reader on the same passband.
-            restricted = any(
-                2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected
-            )
+            restricted = _restricted(tune, protected)
             metadata_only = False
             for request in sorted(by_tune[tune], key=lambda r: not recogniser(r.decoder)):
                 if request in errors:
@@ -575,7 +741,16 @@ def _scan(
                 if (
                     metadata_only
                     or (restricted and not recogniser(request.decoder))
-                    or not (forced or audit)
+                    or (
+                        work.gate_sensors
+                        and request.decoder == SENSOR
+                        and not (audit or work.saved or _sensor_active(channel))
+                    )
+                    or (
+                        not (forced or audit)
+                        and request.decoder != "dvbt-tps"
+                        and request not in tracks
+                    )
                 ):
                     row.attempts.append((first, stop, None, "skipped"))
                     continue
@@ -587,15 +762,39 @@ def _scan(
                 try:
                     out = []
                     best = None
+                    tracked_hit = False
                     with job.reader(name):
-                        if name in PACKETS:
-                            out, counts = events.packets(
-                                meta,
-                                channel,
-                                name,
-                                work.retain,
-                                history=histories.get(request),
-                                extra=extra,
+                        if request in tracks:
+                            row.sampled = False
+                            for track in tracks[request]:
+                                starts = follow(request, track.feed(channel))
+                                tracked_hit |= any(first <= a < stop for a in starts)
+                        elif name in signalling.MODULES:
+                            if name == "dvbt-tps":
+                                metadata_only = True
+                                row.restrictions.append((0, 2**63 - 1))
+                            history = key_histories[tune] if name == "carrier-keying" else None
+                            item, count = signalling.observation(meta, channel, name, history)
+                            row.add(
+                                Evidence(
+                                    item[1]["mode"],
+                                    Certainty.DECODED if count else Certainty.MEASURED,
+                                    facts={"checked_words": count, "frames": count},
+                                )
+                            )
+                            out.append(item)
+                        elif name in PACKETS:
+                            out, counts = (
+                                task.result()
+                                if task is not None
+                                else events.packets(
+                                    meta,
+                                    channel,
+                                    name,
+                                    work.retain,
+                                    history=histories.get(request),
+                                    extra=extra,
+                                )
                             )
                             if counts is not None:
                                 row.checked_words += counts[0]
@@ -701,8 +900,9 @@ def _scan(
                         else len(out)
                     )
                     present = bool(found) or (request in joins and joins[request].present)
-                    job.outcome(name, found or int(present or best is not None))
-                    if present and name in EXTRA:
+                    if request not in tracks:
+                        job.outcome(name, found or int(present or best is not None))
+                    if present and name in EXTRA and name not in signalling.MODULES:
                         row.state = "found"
                         row.protocol = (
                             name.removeprefix("listen-")
@@ -720,13 +920,21 @@ def _scan(
                         events.annotate(out, channel, name, build(name), first, stop, meta.rate_hz)
                         row.output.extend(out)
                         if not restricted and (
-                            active or present or best or (name == "observe" and not work.gated)
+                            active
+                            or present
+                            or best
+                            or (request in tracks and passes)
+                            or (name == "observe" and not work.gated)
                         ):
                             if not work.saved and not metadata_only:
                                 cache = bool(
                                     {
                                         name,
-                                        row.protocol if out else name,
+                                        name[7:]
+                                        if request in tracks
+                                        else row.protocol
+                                        if out
+                                        else name,
                                         best.type if best else "unknown" if not out else name,
                                     }.intersection(work.cache_types)
                                 )
@@ -742,15 +950,37 @@ def _scan(
                                     # The last decimated sample can round one input
                                     # sample away from the actual end of the file.
                                     current["stop"] = stop / meta.rate_hz
+                                    if passes:
+                                        current["passes"] = passes
                                     if saved is None:
                                         saved = current
                                     else:
                                         saved.clear()
                                         saved.update(current)
                                 row.cuts.append(saved)
-                            kind = best.type if best else "unknown"
-                            if not present and kind not in reported and request.reason is None:
-                                unknown = list(events.observations(meta, channel, name, best))
+                            evidence = None if present else best
+                            kind = evidence.type if evidence else "unknown"
+                            # A key-train measurement already describes the unknown
+                            # pulses themselves. Do not count every key as another signal.
+                            measured = name in signalling.MODULES and any(
+                                k == "observations" and v.get("mode") == "unknown" for k, v in out
+                            )
+                            if (
+                                not measured
+                                and kind not in reported
+                                and (present or request.reason is None)
+                            ):
+                                unknown = [
+                                    event
+                                    for event in events.observations(meta, channel, name, evidence)
+                                    if not present
+                                    or (
+                                        event[1]["timing"] == "energy"
+                                        # A continuous carrier across the entire cut
+                                        # necessarily contains the detected transmission.
+                                        and event[1]["duration_s"] < channel.seconds
+                                    )
+                                ]
                                 events.annotate(
                                     unknown, channel, name, build(name), first, stop, meta.rate_hz
                                 )
@@ -761,7 +991,7 @@ def _scan(
                                 first,
                                 stop,
                                 saved["name"] if saved else None,
-                                "found" if present or best else "empty",
+                                "found" if present or best or tracked_hit else "empty",
                             )
                         )
                 except Exception as exc:  # noqa: BLE001 - isolate detector failures without copying content
@@ -769,6 +999,16 @@ def _scan(
                 timings[request.decoder] += time.monotonic() - before
             completed()
             started = time.monotonic()
+        for req, group in tracks.items():
+            if req not in errors:
+                before = time.monotonic()
+                try:
+                    with job.reader(req.decoder):
+                        for track in group:
+                            follow(req, track.finish())
+                except Exception as exc:  # noqa: BLE001 - isolate reader failures
+                    errors[req] = type(exc).__name__
+                timings[req.decoder] += time.monotonic() - before
         for req, collector in joins.items():
             if req not in errors:
                 try:
@@ -779,6 +1019,8 @@ def _scan(
         if not rows:
             raise RecordingError("no complete samples")
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
+        if work.retain:
+            events.remove_covered(rows.values(), meta.rate_hz)
         for (request, _), row in rows.items():
             if disk:
                 for cut in row.cuts:
@@ -827,6 +1069,10 @@ def _scan(
         job.rows(sum(len(row.output) for row in rows.values()) if work.retain else len(rows))
         job.finish(seconds=elapsed, error=next(iter(errors.values()), None))
         return rows, errors, elapsed, digest.hexdigest() if digest else checksum
-    except Exception as exc:  # noqa: BLE001 - child exceptions can contain message text
+    except Exception as exc:
         job.finish(error=exc)
+        # A local recording worker can keep the original traceback. The
+        # process pool must still return only error classes across IPC.
+        if work.raise_scan_errors:
+            raise
         return {}, {r: type(exc).__name__ for r in work.requests}, 0, None

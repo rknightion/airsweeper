@@ -27,9 +27,9 @@ listen = "127.0.0.1"       # the container sets this to every address
 port = 8080
 hosts = []                 # host names, besides IP addresses, that the page answers to
 share_samples = false      # true lets the page hand out pieces of recordings
-conversation_database = "" # optional private SQLite store
-conversation_dsn_file = "" # optional private PostgreSQL connection file
-conversation_audio = ""    # optional root for conversation MP3s
+conversation_database = "" # call database for the Conversations view, see "The web page"
+conversation_dsn_file = "" # or a file with a PostgreSQL connection string, not both
+conversation_audio = ""    # folder of the MP3 files, if not beside the database
 
 [content]
 store_for = []             # types whose messages are stored: read "Law and privacy" first

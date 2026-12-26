@@ -14,19 +14,29 @@ def _mask() -> np.ndarray:
     return 1 - 2 * np.array(seq[:182])
 
 
-def _data(soft: np.ndarray, *, idas: bool = False) -> bytes | None:
-    if len(soft) == 60:
+def _data(soft: np.ndarray, *, idas: bool = False) -> list[bytes | None]:
+    """Run equal-length blocks through the trellis together, keeping one verdict per block."""
+    count, length = soft.shape
+    if not count:
+        return []
+    if length == 60:
         columns, pattern = 12, [1, 1, 1, 1, 1, 0]
         width, poly = (7, 9) if idas else (6, 0x27)
-    elif len(soft) == 144:
+    elif length == 144:
         columns, pattern, width, poly = 16, [1, 0, 1, 1], 12, 0x80F
     else:
         columns, pattern, width, poly = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1], 15, 0x4CC5
-    ordered = soft.reshape(columns, -1).T.ravel()
-    keep = np.tile(np.array(pattern, bool), len(soft) // sum(pattern))
-    full = np.zeros(len(keep))
-    full[keep] = ordered
-    bits = radio.viterbi(full.reshape(1, -1, 2), radio.K5, 4)[0, :-4]
+    ordered = soft.reshape(count, columns, -1).transpose(0, 2, 1).reshape(count, length)
+    keep = np.tile(np.array(pattern, bool), length // sum(pattern))
+    full = np.zeros((count, len(keep)))
+    full[:, keep] = ordered
+    decoded = radio.viterbi(full.reshape(count, -1, 2), radio.K5, 4)[:, :-4]
+    return [
+        _checked(bits, row, keep, width, poly) for bits, row in zip(decoded, ordered, strict=True)
+    ]
+
+
+def _checked(bits, ordered, keep, width, poly) -> bytes | None:
     crc = (1 << width) - 1
     for bit in bits.tolist():
         feedback = bit ^ (crc >> (width - 1))
@@ -38,7 +48,7 @@ def _data(soft: np.ndarray, *, idas: bool = False) -> bytes | None:
     coded = np.column_stack(
         (pad[4:] ^ pad[1:-3] ^ pad[:-4], pad[4:] ^ pad[3:-1] ^ pad[2:-2] ^ pad[:-4])
     ).ravel()
-    if np.count_nonzero(coded[keep] != (ordered < 0)) > len(soft) // 40:
+    if np.count_nonzero(coded[keep] != (ordered < 0)) > len(ordered) // 40:
         return None
     return np.packbits(bits).tobytes()
 
@@ -276,11 +286,10 @@ def _packets(blocks, wave):
 def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     for wave in (radio.NARROW, radio.NXDN_WIDE):
         symbols = bank.symbols(wave)
-        segments = []
-        blocks = []
+        candidates = []
         for hit in symbols.hits(radio.levels_of(radio.NXDN_SYNC), 0.92):
             levels = symbols.read(hit, 10, 182)
-            if levels is None or abs(bank.centre + hit.centre) > 2000:
+            if levels is None or not bank.on_channel(hit, 2000):
                 continue
             levels = levels * _mask()
             if min(abs(levels[:8])) < 1.6:
@@ -307,12 +316,30 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                 0x76,
                 0x77,
             )
-            if (idas or 0x30 <= link <= 0x37 or 0x50 <= link <= 0x57) and (
-                word := _data(soft[:60], idas=idas)
-            ):
-                segments.append((hit, link, word, idas))
-            for offset, block in ((0, soft), (60, soft[60:204]), (204, soft[204:])):
-                raw = _data(block)
+            candidates.append((hit, link, idas, soft))
+        if not candidates:
+            continue
+
+        # Extra carriers must not multiply the number of trellis walks per sync.
+        soft = np.stack([row[3] for row in candidates])
+        whole = _data(soft)
+        halves = _data(soft[:, 60:].reshape(-1, 144))
+        segments = []
+        blocks = []
+        for is_idas in (False, True):
+            indices = [
+                i
+                for i, (_, link, idas, _) in enumerate(candidates)
+                if idas == is_idas and (idas or 0x30 <= link <= 0x37 or 0x50 <= link <= 0x57)
+            ]
+            words = _data(soft[indices, :60], idas=is_idas)
+            for i, word in zip(indices, words, strict=True):
+                if word is not None:
+                    hit, link, _, _ = candidates[i]
+                    segments.append((hit, link, word, is_idas))
+        segments.sort(key=lambda item: item[0].at)
+        for i, (hit, link, _, _) in enumerate(candidates):
+            for offset, raw in ((0, whole[i]), (60, halves[2 * i]), (204, halves[2 * i + 1])):
                 if raw is None:
                     continue
                 sample = hit.at + (18 + offset // 2) * wave.sps

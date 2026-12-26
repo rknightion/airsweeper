@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mmap
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
@@ -157,7 +158,7 @@ def extended(
     def ready(tune: Tuning, parts: deque[Window]) -> tuple[Window, Channel]:
         nonlocal resident
         first = parts[0][2]
-        if not isinstance(first.iq, np.memmap):
+        if not isinstance(first.iq, np.memmap) and not isinstance(first.iq.base, mmap.mmap):
             resident -= first.iq.nbytes
         ahead = lookahead(tune, parts)
         extra = context(parts, ahead)
@@ -175,12 +176,15 @@ def extended(
             with TemporaryFile(dir=scratch) as f:
                 f.write(memoryview(channel.iq).cast("B"))
                 f.flush()
-                mapped = np.memmap(f, mode="r", dtype=channel.iq.dtype, shape=channel.iq.shape)
+                # A busy minute can hold thousands of windows. The array owns
+                # the mapping and never needs a descriptor for resizing it.
+                buffer = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+                mapped = np.ndarray(channel.iq.shape, dtype=channel.iq.dtype, buffer=buffer)
             channel = Channel(
                 channel.candidate, channel.rate_hz, mapped, channel.times, channel.noise_power
             )
             frame = (minute, tune, channel, stop)
-        elif not isinstance(channel.iq, np.memmap):
+        elif not isinstance(channel.iq, np.memmap) and not isinstance(channel.iq.base, mmap.mmap):
             resident += channel.iq.nbytes
         parts.append(frame)
         while parts and channel.times[-1].stop >= parts[0][2].times[-1].stop + lookahead(

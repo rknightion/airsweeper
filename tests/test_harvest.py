@@ -329,7 +329,15 @@ def test_packet_window(tmp_path: Path) -> None:
             assert decoder.call_count == 2
             start_job.assert_called_with(parent=None, kind="worker")
             task = start_job.return_value
-            task.rows.assert_called_with(2)
+            # Neither mocked page has a measured address time. Keep
+            # both energy bursts as well as the two checked messages.
+            task.rows.assert_called_with(4)
+            assert (
+                db.execute("select count(*) from observations where protocol='unknown'").fetchone()[
+                    0
+                ]
+                == 2
+            )
             task.outcome.assert_called_with("packet-pocsag", 2)
             task.reader.assert_called_with("packet-pocsag")
             stats = task.stage.call_args.kwargs
@@ -2234,3 +2242,29 @@ def test_voice_flush_failure_is_local(tmp_path: Path) -> None:
         }
         assert {req.decoder for req, _ in output[0]} == {"observe"}
         store.finish(db, ident, job, *output)
+
+
+def test_spilled_windows_release_descriptors_while_samples_are_live(tmp_path, monkeypatch):
+    import resource
+
+    import numpy as np
+
+    from airsweeper.harvest import amateur
+    from airsweeper.harvest.stream import Tuning, windows
+    from airsweeper.sigmf import read_meta
+    from airsweeper.synth.scene import write_scene
+
+    write_scene(tmp_path, "spill", np.ones(12000, "complex64"), CENTRE, 12000)
+    path = tmp_path / "spill.sigmf-meta"
+    tune = Tuning(CENTRE, 8000)
+    frames = list(windows(path, read_meta(path, sequential=True), {tune}))
+    monkeypatch.setattr(amateur, "RESIDENT_LIMIT", 0)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(128, soft), hard))
+        held = list(amateur.extended(frames * 150, {tune: 1}, scratch=tmp_path))
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    assert len(held) == 150
+    for frame, _ in held:
+        np.testing.assert_array_equal(frame[2].iq, frames[0][2].iq)

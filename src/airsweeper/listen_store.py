@@ -48,7 +48,9 @@ def page_identity(fields: dict) -> str:
     )
 
 
-def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+def _open(
+    path: Path, *, read_only: bool = False, allow_feed: bool = False, immutable: bool = False
+) -> sqlite3.Connection:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for p in [path.parent, path, Path(str(path) + "-shm"), Path(str(path) + "-wal")]:
         try:
@@ -58,7 +60,7 @@ def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("listen needs a private database and folder")
     if read_only:
-        return _connect(path, read_only=True)
+        return _connect(path, read_only=True, allow_feed=allow_feed, immutable=immutable)
     # Serialise the first WAL change too. SQLite cannot change journal
     # mode inside a transaction, and simultaneous first opens can race it.
     # POSIX closes release every record lock this process owns on that inode.
@@ -72,14 +74,28 @@ def _open(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         return _connect(path, read_only=False)
 
 
-def _connect(path: Path, *, read_only: bool) -> sqlite3.Connection:
+def _connect(
+    path: Path, *, read_only: bool, allow_feed: bool = False, immutable: bool = False
+) -> sqlite3.Connection:
     db = sqlite3.connect(
-        path.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=20
+        path.absolute().as_uri()
+        + ("?immutable=1" if immutable else "?mode=ro" if read_only else "?mode=rw"),
+        uri=True,
+        timeout=20,
     )
     try:
         db.row_factory = sqlite3.Row
         db.execute("pragma foreign_keys=on")
         v = db.execute("pragma user_version").fetchone()[0]
+        if (
+            read_only
+            and allow_feed
+            and v == 1
+            and db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feed'"
+            ).fetchone()
+        ):
+            return db
         if v == 0 and not read_only:
             if db.execute("select 1 from sqlite_schema where type='table'").fetchone():
                 raise ValueError("not a listen database")
@@ -256,6 +272,7 @@ def replace(
     db.execute("SAVEPOINT decoder_write")
     try:
         rec = _recording(db, recording)
+        resolved = (identity(recording), rec) if recording.get("path") else None
         scope = (rec, frequency_hz, decoder)
         if db.execute(
             """SELECT 1 FROM decoder_passes WHERE recording=? AND frequency_hz=? AND decoder=?
@@ -301,7 +318,9 @@ def replace(
                 raise ValueError("row outside replacement interval")
             if row.get("status") == "failed":
                 raise ValueError("failed pass cannot replace content")
-            _item(db, run_id, recording, {**row, "decoder": decoder}, kind, folder)
+            _item(
+                db, run_id, recording, {**row, "decoder": decoder}, kind, folder, resolved=resolved
+            )
             count += 1
         db.execute(
             "INSERT OR REPLACE INTO decoder_passes VALUES(?,?,?,?,?,?)",
@@ -363,11 +382,17 @@ def call_index(source, destination) -> int:
 
 
 def _item(
-    db: sqlite3.Connection, run_id: int, r: dict, row: dict, kind: str, folder: Path
+    db: sqlite3.Connection,
+    run_id: int,
+    r: dict,
+    row: dict,
+    kind: str,
+    folder: Path,
+    *,
+    resolved: tuple[str, int] | None = None,
 ) -> str | None:
     r = _source(r, row, folder)
-    uid = identity(r)
-    rec = _recording(db, r)
+    uid, rec = resolved or (identity(r), _recording(db, r))
     utc = _stamp(row.get("utc") or row.get("start_utc") or r["start"])
     hz = int(row.get("frequency_hz") or row.get("control_hz") or round(float(row["mhz"]) * 1e6))
     protocol = row.get("mode") or row.get("format") or row.get("system") or "control"
@@ -744,7 +769,12 @@ def command(argv: list[str], default: Path = Path("calls/listen.db")) -> int:
 
 
 POSITION_CHECKS = {
+    "rs41": "block CRC",
+    "dfm": "Hamming",
+    "m10": "Meteomodem checksum",
+    "m20": "Meteomodem checksum",
     "beacon-406": "BCH-1 and BCH-2",
+    "beacon-406-sgb": "BCH(250,202)",
     "aprs": "AX.25 FCS",
     "dmr-lrrp": "DMR CRC32",
     "ysf": "YSF GPS sum",

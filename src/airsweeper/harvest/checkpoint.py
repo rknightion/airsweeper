@@ -20,7 +20,10 @@ _current: ContextVar[tuple[sqlite3.Connection, Path] | None] = ContextVar(
 
 
 def path(work):
-    return work.folder / ".unfinished" / hashlib.sha256(os.fsencode(work.path)).hexdigest()
+    root = work.folder / ".unfinished"
+    if pin := os.environ.get("AIRSWEEPER_HARVEST_PIN"):
+        root = root / hashlib.sha256(pin.encode()).hexdigest()
+    return root / hashlib.sha256(os.fsencode(work.path)).hexdigest()
 
 
 def discard(work):
@@ -37,6 +40,10 @@ def staging(work):
     from .decode import build
 
     root = path(work)
+    base = work.folder / ".unfinished"
+    base.mkdir(mode=0o700, exist_ok=True)
+    if base.is_symlink():
+        raise ValueError("unexpected checkpoint link")
     root.parent.mkdir(mode=0o700, exist_ok=True)
     root.mkdir(mode=0o700, exist_ok=True)
     if root.is_symlink() or root.parent.is_symlink():
@@ -75,6 +82,24 @@ def staging(work):
             _current.reset(current)
 
 
+def submit(pool, run, *args, **kwargs):
+    """Use the same journal without sharing a connection between threads."""
+    current = _current.get()
+    root = current[1] if current else None
+
+    def read():
+        if root is None:
+            return run(*args, **kwargs)
+        with closing(sqlite3.connect(root / "windows.db")) as db:
+            token = _current.set((db, root))
+            try:
+                return run(*args, **kwargs)
+            finally:
+                _current.reset(token)
+
+    return pool.submit(read)
+
+
 def capture(channel, mode, run, *, extra=None):
     """Store the reader's output before per-window ownership edits it.
 
@@ -104,7 +129,8 @@ def capture(channel, mode, run, *, extra=None):
     if previous:
         rows, media = json.loads(previous[0])
         if all(valid(root / item[0], item[1]) for item in media):
-            return rows
+            events, counts = rows
+            return [(kind, row) for kind, row in events], tuple(counts) if counts else None
     answer = run()
     media = []
     for kind, row in answer[0]:

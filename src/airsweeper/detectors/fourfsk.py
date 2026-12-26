@@ -103,6 +103,17 @@ class Bank:
         self._steps: dict[tuple[int, float], tuple[Floats, NDArray[np.bool_]]] = {}
         self._symbols: dict[Waveform, Symbols] = {}
 
+    def on_channel(self, hit: Hit, tolerance: int) -> bool:
+        """Check the sync against the requested centre or the measured carrier.
+
+        A tune to the nearest 6.25 kHz channel can be half a step out. Only
+        follow the carrier inside that cell and require the original tolerance
+        on the residual measured from the filtered symbols. Preserve hits
+        near the requested centre even when other traffic biases the estimate.
+        """
+        offset = abs(self.centre + hit.centre)
+        return offset <= tolerance or (offset <= 3125 and abs(hit.centre) <= tolerance)
+
     @staticmethod
     def _busiest(channel: Channel, seconds: float) -> slice:
         """A stretch without a join in it, since a join breaks the symbol clock."""

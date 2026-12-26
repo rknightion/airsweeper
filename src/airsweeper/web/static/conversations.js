@@ -24,13 +24,24 @@ export function conversations(view, el, get, current) {
     toggle.textContent = expanded ? "Hide filters" : "More filters";
   } }, "More filters");
   controls.querySelector(".phrase").after(toggle);
+  const include = el("input", { type: "checkbox", onchange: () => load() });
+  const summary = el("span", {});
+  const info = el("div", { class: "feed-info" }, summary,
+    el("label", {}, include, " Show calls under 0.7 s or near silence"));
+  const saved = history.state?.calls;
+  if (saved) {
+    for (const [name, value] of Object.entries(saved.fields)) controls.elements.namedItem(name).value = value;
+    include.checked = saved.all;
+    if (Object.entries(saved.fields).some(([k,v]) => k !== "words" && v)) toggle.click();
+  }
   const count = el("p", { class: "quiet", role: "status" });
   const list = el("div", { class: "call-list" });
   const detail = el("section", { class: "panel call-detail", "aria-label": "Selected conversation" });
-  view.replaceChildren(el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count),
-    controls, el("div", { class: "call-layout" }, list, detail));
+  const heading = el("div", { class: "call-heading" }, el("h1", {}, "Conversations"), count);
+  const layout = el("div", { class: "call-layout" }, list, detail);
+  view.replaceChildren(heading);
 
-  function select(item, button, clicked) {
+  function select(item, button, clicked, all) {
     detail.querySelector("audio")?.pause();
     for (const other of list.querySelectorAll(".call-row")) other.removeAttribute("aria-current");
     button.setAttribute("aria-current", "true");
@@ -38,8 +49,24 @@ export function conversations(view, el, get, current) {
     const first = parts[0];
     const speakers = unique(parts.map((p) => p.speaker));
     const channels = unique(parts.map((p) => mhz(p.hz)));
-    const player = el("audio", { controls: true, preload: "none", src: `api/conversations/${encodeURIComponent(item.id)}.mp3`,
-      "aria-label": "Play conversation", onerror: () => player.replaceWith(el("p", { class: "warning" }, "Audio unavailable. Check the original clips.")) });
+    const src = `api/conversations/${encodeURIComponent(item.id)}.mp3?all=${all ? 1 : 0}`;
+    const audio = el("audio", { controls: true, preload: "none", src,
+      "aria-label": "Play conversation", onerror() {
+        player.replaceChildren(el("p", { role: "alert" }, "Could not play audio. The server may be busy or a clip unavailable."),
+          el("button", { onclick() {
+            player.replaceChildren(audio);
+            audio.load();
+            audio.play().catch(() => {}); // The native controls remain available if autoplay is blocked.
+          } }, "Retry audio"));
+      } });
+    const player = el("div", {}, audio);
+    const version = parts.some(p => p.cleaned) && el("button", { onclick() {
+      const original = audio.src.includes("original=1");
+      audio.src = original ? src : src + "&original=1";
+      this.textContent = original ? "Play original" : "Play cleaned version";
+      player.replaceChildren(audio);
+      audio.play().catch(() => {});
+    } }, "Play original");
     const meta = [first.mode.toUpperCase(), first.group != null && channels.join(", ") + " MHz", first.slot != null && `Slot ${first.slot}`].filter(Boolean);
     const transcript = parts.map((p) => {
       const who = p.speaker ? `Speaker ${speakers.indexOf(p.speaker) + 1}` : "Unknown speaker";
@@ -47,13 +74,14 @@ export function conversations(view, el, get, current) {
         el("div", {}, el("div", { class: "speaker" }, el("i", { class: "dot " + (speakers.indexOf(p.speaker) % 2 === 0 ? "named" : "") }),
           el("strong", {}, who), p.speaker && el("span", { class: "quiet" }, p.speaker),
           channels.length > 1 && el("span", { class: "quiet" }, `${mhz(p.hz)} MHz`)),
-        ...(p.transcript || "No transcript").split("\n").map((line) => el("p", { class: p.transcript ? "" : "quiet" }, line))));
+        el("small", { class: "quiet" }, [p.seconds != null && `${p.seconds.toFixed(2)} s`, p.cleaned && "Cleaned audio"].filter(Boolean).join(" · ")),
+        ...(p.encrypted ? "Encrypted · no audio" : p.transcript || "No transcript").split("\n").map((line) => el("p", { class: p.transcript ? "" : "quiet" }, line))));
     });
     const notes = item.messages.map((m) => el("li", {}, el("div", { class: "speaker" },
       el("time", { dateTime: m.utc }, time(m.utc)), el("strong", {}, m.mode.toUpperCase())), el("p", {}, m.text)));
     detail.replaceChildren(el("div", { class: "call-heading" }, el("h2", {}, title(first)), el("span", { class: "quiet" }, meta.join(" · "))),
       el("p", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} – ${date(item.end) !== date(item.start) ? date(item.end) + " " : ""}${time(item.end)} UTC`),
-      parts.some((p) => p.playable) ? player : el("p", { class: "quiet" }, "No playable audio"),
+      parts.some((p) => p.playable) ? player : el("p", { class: "quiet" }, parts.every(p => p.encrypted) ? "Encrypted · no audio" : "No playable audio"), ...(version ? [version] : []),
       el("div", { class: "call-body" },
         el("section", {}, el("h3", {}, "Transcript"), el("ol", {}, transcript)),
         el("section", {}, el("h3", {}, "Messages"), notes.length ? el("ol", {}, notes) : el("p", { class: "quiet" }, "No messages during these calls."),
@@ -65,45 +93,70 @@ export function conversations(view, el, get, current) {
 
   async function load(offset = 0) {
     const token = ++request;
-    const query = Object.fromEntries(new FormData(controls));
+    const fields = Object.fromEntries(new FormData(controls));
+    const all = include.checked;
+    const query = { ...fields, all: all ? "1" : "" };
     for (const k of ["low", "high"]) if (query[k]) query[k] = String(Math.round(Number(query[k]) * 1e6));
     count.textContent = "Searching…";
     try {
-      const { items, more } = await get("conversations", { ...query, offset });
+      const { items, more, feed } = await get("conversations", { ...query, offset });
       if (!current() || token !== request) return;
+      history.replaceState({ ...history.state, calls: { fields, all, offset } }, "");
+      if (feed) {
+        summary.textContent = `${feed.recordings} recordings · ${(feed.hours || 0).toFixed(2)} hours of radio · Updated ${date(feed.refreshed)} at ${time(feed.refreshed)} UTC${feed.transcripts ? "" : " · No transcripts yet"}`;
+        words.placeholder = feed.transcripts ? "Search transcripts and messages" : "Search messages";
+      }
+      view.replaceChildren(heading, ...(feed ? [info] : []), controls, layout);
       count.textContent = items.length ? `${offset + 1}–${offset + items.length} · Newest first` : "No matches";
       detail.hidden = !items.length;
       detail.querySelector("audio")?.pause();
       detail.replaceChildren();
       list.replaceChildren();
       if (!items.length) {
-        list.append(el("p", {}, "No conversations match these filters."));
+        list.append(Object.values(query).some(Boolean)
+          ? el("section", {}, el("p", {}, "No conversations match these filters."),
+            el("button", { onclick: () => controls.reset() }, "Clear filters"))
+          : el("p", {}, "No conversations to show yet."));
         return;
       }
       const rows = items.map((item) => {
         const parts = item.parts.filter((p) => !p.copy);
         const first = parts[0];
-        const row = el("button", { class: "call-row", onclick: () => select(item, row, true) },
+        const row = el("button", { class: "call-row", onclick: () => select(item, row, true, all) },
           el("span", { class: "call-heading" }, el("strong", {}, title(first)), el("span", { class: "mode" }, first.mode.toUpperCase())),
           el("span", { class: "quiet" }, `${date(item.start)} · ${time(item.start)} UTC · ${parts.length} part${parts.length === 1 ? "" : "s"}`),
-          el("span", { class: "preview" }, parts.find((p) => p.transcript)?.transcript || item.messages[0]?.text || "No transcript"));
+          el("span", { class: "preview" }, parts.find((p) => p.transcript)?.transcript || item.messages[0]?.text || (parts.every(p => p.encrypted) ? "Encrypted · no audio" : `${parts.reduce((n,p) => n + (p.seconds || 0), 0).toFixed(1)} s · ${first.speaker || "Unknown speaker"}`)));
         return row;
       });
       list.append(el("div", { class: "panel" }, rows),
         el("div", { class: "call-heading" },
           offset > 0 && el("button", { onclick: () => load(Math.max(0, offset - 12)) }, "Newer"),
           more && el("button", { onclick: () => load(offset + items.length) }, "Older")));
-      select(items[0], rows[0], false);
+      select(items[0], rows[0], false, all);
     } catch (error) {
       if (!current() || token !== request) return;
       list.replaceChildren();
       detail.hidden = true;
       detail.querySelector("audio")?.pause();
       detail.replaceChildren();
-      count.textContent = error.message;
+      count.textContent = "";
+      if (error.status === 404) {
+        view.replaceChildren(heading, el("section", { class: "panel" },
+          el("h2", {}, "Conversations are not set up"),
+          el("p", {}, "Connect a private call store to search and play recorded calls."),
+          el("details", {}, el("summary", {}, "Set up the call store"),
+            el("p", {}, "Set conversation_database or conversation_dsn_file under [web] in config.toml and restart the server.")),
+          el("a", { href: "#/" }, "Back to Spectrum")));
+      } else if (error.status === 400) {
+        view.replaceChildren(heading, controls, el("p", { role: "alert" }, error.message));
+      } else {
+        view.replaceChildren(heading, el("section", { class: "panel", role: "alert" },
+          el("p", {}, "The call store is unavailable."),
+          el("button", { onclick: () => load(offset) }, "Retry")));
+      }
     }
   }
   controls.addEventListener("submit", (e) => { e.preventDefault(); load(); });
-  controls.addEventListener("reset", () => setTimeout(() => load(), 0));
-  return load();
+  controls.addEventListener("reset", () => { include.checked = false; setTimeout(() => load(), 0); });
+  return load(saved?.offset);
 }

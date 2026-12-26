@@ -1,0 +1,115 @@
+---
+description: A tour of the web page, the signal collection and what each view shows.
+kind: guide
+reader: user
+---
+
+# The web page
+
+airsweeper serves its own page, on port 8080 unless you change it. To look round without a radio, start the [demo](getting-started.md). Every picture here shows invented signals, calls and messages.
+
+## Spectrum
+
+The first view charts everything heard, with a mark under the chart for each signal. Drag across the chart to look closer.
+
+![The spectrum view, with totals above a chart of all signals heard](images/spectrum.png)
+
+Below the chart, every signal is listed with its frequency, name, certainty, width, strength and band.
+
+![The list of signals with their names and how sure each name is](images/signals.png)
+
+## One signal
+
+Select a signal to see what it is, how it was found, what its name rests on and its waterfall.
+
+![The page of a DMR signal, with its facts above a waterfall](images/signal.png)
+
+## Recordings
+
+Every recording is listed, also when nothing was found in it.
+
+![The list of recordings with their ranges, lengths and counts of signals](images/recordings.png)
+
+## Conversations
+
+This view groups calls that you exported with [`airsweeper listen`](listen.md). Search by words, time, frequency, type, talk group or radio ID. Each conversation shows its audio, any transcript and the messages sent during it. The demo does not fill this view.
+
+![The conversations view, with a list of calls beside the transcript and messages of one](images/conversations.png)
+
+To turn it on, name the call database in `config.toml`. Paths start at the data folder.
+
+```toml
+[web]
+conversation_database = "calls/listen.db"
+conversation_audio = "calls"   # optional: the folder that holds the MP3 files
+```
+
+Read [law and privacy](law-and-privacy.md) first. The page has no login, so keep it inside your own network.
+
+## What it knows
+
+This view lists every signal type, how well it is recognised, what it was tested against and how often it was heard.
+
+![The table of signal types with their state and test evidence](images/types.png)
+
+## Signal collection
+
+The collection is a separate set of files that you open in a browser. It keeps examples of each kind of signal over time. [How to build it](operations.md#keep-a-personal-signal-collection).
+
+![The signal collection, with a small spectrogram for each entry](images/collection.png)
+
+Each entry has its identification, its measurements and examples to look at, play or download.
+
+![An entry for APRS with two spectrograms and an audio player](images/collection-entry.png)
+
+## Browse a growing call store
+
+For an append-only export that commits one whole recording at a time, give the browser
+its own small SQLite file. Install the optional Python package `soundfile` in the feed
+environment. In a private folder, run the following command again after each save or on
+a timer. Use a fresh output path for each new export.
+
+```sh
+python -m airsweeper.listen_feed /private/export/listen.db /private/page/calls.db /private/export/audio
+```
+
+Point `conversation_database` at the page file and `conversation_audio` at the original
+audio folder. Reload Conversations to see the last successful refresh and the sum of
+recording durations. Overlapping recordings count separately. Search covers checked clear
+messages during calls and available transcripts. A separate transcription writer can use
+a copy of the listen database with the same call IDs and event keys. Pass that copy to the
+feed with `--transcripts PATH`.
+
+Calls shorter than 0.7 seconds or with a peak below −50 dBFS are hidden until you tick
+the box above the filters. The player uses listening copies from `listen enhance` where
+available. Choose **Play original** to hear the input files.
+
+## Browse a shared harvest
+
+Start with a private copy of the final browser snapshot for the carried recordings.
+Keep the original as a seed. Give the shared feed its own output file and stop any
+other writer to that file. Set `conversation_database` to the copy and
+`conversation_audio` to the read-only result root. Put the carried audio under
+`LEGACY/audio` within that root. Use the same mount paths for the feed and server.
+
+Export the complete accepted list for **one** plan as headerless CSV in this order.
+Use a read-only account with access to these job columns only.
+
+```sql
+SELECT plan, ordinal, artifact, legacy_id, digest
+FROM radio.harvest_job
+WHERE plan = $1 AND state = 'done'
+ORDER BY ordinal
+```
+
+After a successful export run
+`python -m airsweeper.listen_shared INDEX.csv PAGE.db ROOT LEGACY`.
+Each run adds up to 20 new recordings. Increase `--limit` to catch up.
+The feed checks the accepted manifest digest and trusts the sealed files on the
+private mount. It reads the call rows and matching checked text directly from
+each closed database. It skips previously accepted jobs. A withdrawn or replaced
+attempt requires a new copy of the seed. The previous page survives a failed run.
+
+Listening copies are detected on import and checked again on playback. The seed
+retains its transcripts. For later speech results use the event key to join text
+to the snapshot during a future refresh. Local numeric call IDs change on import.
