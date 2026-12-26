@@ -82,12 +82,20 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions: {contents: read}
     uses: rknightion/.github/.github/workflows/actionlint.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+  privacy-sweep:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions: {contents: read}
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+  dependency-review:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions: {contents: read, pull-requests: write}
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
   zizmor:
     permissions: {security-events: write, contents: read, actions: read}
     uses: rknightion/.github/.github/workflows/zizmor.yml@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
   ci-success:
     if: ${{ always() }}
-    needs: [check, bench, image, history-scans, secret-scan, actionlint, zizmor]
+    needs: [check, bench, image, history-scans, secret-scan, actionlint, privacy-sweep, dependency-review, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -95,8 +103,10 @@ jobs:
       - env:
           RESULTS: ${{ needs.check.result }} ${{ needs.bench.result }} ${{ needs.image.result }} ${{ needs.history-scans.result }} ${{ needs.secret-scan.result }} ${{ needs.zizmor.result }}
           ACTIONLINT: ${{ needs.actionlint.result }}
+          PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
+          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           EVENT: ${{ github.event_name }}
         run: |
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
           want=success; [ "$EVENT" = pull_request ] || want=skipped
-          [ "$ACTIONLINT" = "$want" ]
+          for r in "$ACTIONLINT" "$PRIVACY_SWEEP" "$DEPENDENCY_REVIEW"; do [ "$r" = "$want" ] || exit 1; done
