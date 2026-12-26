@@ -1689,7 +1689,16 @@ extra, PostgreSQL with the search extensions, a dedicated empty search schema
 `radio`, a private local spool per node and a common result mount. Each child
 owns a single SQLite writer. Its local save never waits for another writer or a
 search index. The queue and replica share a database so a load and its mark
-commit together. One plan owns the replica.
+commit together. One plan owns the replica. A [release move](../operations.md#move-a-shared-harvest-to-another-release)
+keeps the original plan and ordinal as the source key even for a replacement.
+The additional tables in `harvest/move_schema.py` separate the proposed reader
+selection from the published winners. The supervisor filters requests before
+starting a child. Each new attempt still seals a separate directory. Temporary
+SQLite views select each reader from exactly one authenticated source and
+keep its audio path. The replica importer and browser rebuild use those same
+views. A recording replacement can change local event ids but not the source
+key. The browser index records reader ownership even when a reader found
+nothing. Reverting selects the original sources without decoding.
 
 ### Queue and replica
 

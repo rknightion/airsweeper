@@ -92,6 +92,9 @@ other writer to that file. Set `conversation_database` to the copy and
 `conversation_audio` to the read-only result root. Put the carried audio under
 `LEGACY/audio` within that root. Use the same mount paths for the feed and server.
 
+For a harvest moved between releases, use the [reader index and private rebuild](operations.md#publish-or-go-back)
+instead of CSV. A single plan cannot name all the winning recordings and readers.
+
 Export the complete accepted list for **one** plan as headerless CSV in this order.
 Use a read-only account with access to these job columns only.
 
