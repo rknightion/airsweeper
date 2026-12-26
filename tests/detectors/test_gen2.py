@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from airsweeper.cli import main
 from airsweeper.config import Config
 from airsweeper.model import Certainty
 from airsweeper.storage import Folder
+from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.gen2 import pie, query, query_train
 from airsweeper.synth.scene import Placement, mix, write_scene
@@ -133,3 +135,69 @@ def test_gen2_facts_reach_the_catalogue_and_page(tmp_path: Path) -> None:
             if evidence["detector"] == "rfid-gen2"
         ]
         assert found == [("checked", facts, [])]
+
+
+def _fixed_queries(*, damaged: bool = False, with_ofdm: bool = False) -> IQ:
+    # Fix the gaps between rounds without changing the independently checked Query vector.
+    clock = Mock(spec=np.random.Generator)
+    clock.uniform.return_value = 1.0
+    packet = _vector(damaged=damaged)
+    fixture = Generator(
+        "fixture", 2_000_000, 500_000, (0, 0), lambda rng, n: query_train(packet, n, clock)
+    )
+    placed = [Placement(fixture, _CARRIER, 23.0)]
+    if with_ofdm:
+        placed.append(Placement(generators()["ofdm"], _CENTRE - 480_000, 15.0))
+    return mix(placed, _CENTRE, _RATE, _SECONDS, np.random.default_rng(17))
+
+
+def test_fixed_query_train_reaches_page(tmp_path: Path) -> None:
+    folder = Folder(tmp_path / "data")
+    folder.make()
+    folder.config.write_text("[storage]\nreserve_gb = 0.001\n")
+    write_scene(tmp_path, "fixed", _fixed_queries(), _CENTRE, _RATE)
+    write_scene(tmp_path, "damaged", _fixed_queries(damaged=True), _CENTRE + _RATE, _RATE)
+    write_scene(tmp_path, "neighbour", _fixed_queries(with_ofdm=True), _CENTRE + 2 * _RATE, _RATE)
+    args = ["--data", str(folder.root)]
+    assert main(["import", *args, str(tmp_path)]) == 0
+    assert main(["analyse", *args, "--once"]) == 0
+
+    with closing(sqlite3.connect(folder.catalogue)) as db:
+        assert db.execute("SELECT state FROM recording ORDER BY name").fetchall() == [("done",)] * 3
+        rows = db.execute(
+            "SELECT r.name, e.certainty, e.facts FROM evidence e "
+            "JOIN observation o ON o.id = e.observation JOIN recording r ON r.id = o.recording "
+            "WHERE e.detector = 'rfid-gen2' ORDER BY r.name"
+        ).fetchall()
+        assert [(name, certainty) for name, certainty, _ in rows] == [
+            ("fixed", Certainty.MEASURED),
+            ("neighbour", Certainty.MEASURED),
+        ]
+        facts = json.loads(rows[0][2])
+        assert set(facts) == {"queries", "tari_us"}
+        assert facts["queries"] >= 2
+        assert facts["tari_us"] == pytest.approx(10.0, abs=0.75)
+
+    with TestClient(
+        create_app(folder, Config()), base_url="http://localhost", client=("127.0.0.1", 50_000)
+    ) as page:
+        result = page.get("/api/signals", params={"type": "rfid-uhf"})
+        assert result.status_code == 200
+        signals = result.json()["signals"]
+        fixed = [s for s in signals if abs(s["centre_hz"] - _CARRIER) < 6_000]
+        assert fixed, "checked fixed-interval Queries are missing from the signal list"
+        (signal,) = fixed
+        assert signal["certainty"] == "measured"
+        detail = page.get(f"/api/signals/{signal['id']}").json()
+        (observation,) = detail["observations"]
+        assert observation["recording_name"] == "fixed"
+        assert not observation["content"]
+        (reading,) = [e for e in observation["evidence"] if e["detector"] == "rfid-gen2"]
+        assert reading["facts"] == facts
+
+        ofdm = page.get("/api/signals", params={"type": "ofdm"}).json()["signals"]
+        assert not any(abs(s["centre_hz"] - _CARRIER) < 100_000 for s in ofdm)
+        (nearby,) = [
+            s for s in ofdm if abs(s["centre_hz"] - (_CENTRE + 2 * _RATE - 480_000)) < 6_000
+        ]
+        assert nearby["certainty"] == "measured"
