@@ -8,8 +8,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS radio.harvest_move(
  plan text PRIMARY KEY, previous text NOT NULL CHECK(previous<>plan),
  evidence jsonb NOT NULL, phase text NOT NULL DEFAULT 'staged'
- CHECK(phase IN ('staged','accepted','reverted')));
-CREATE UNIQUE INDEX IF NOT EXISTS harvest_one_move ON radio.harvest_move(previous)
+ CHECK(phase IN ('staged','accepting','accepted','reverting','reverted')));
+CREATE UNIQUE INDEX IF NOT EXISTS harvest_one_move ON radio.harvest_move((true))
  WHERE phase<>'reverted';
 CREATE TABLE IF NOT EXISTS radio.harvest_selection(
  plan text REFERENCES radio.harvest_move, ordinal int,

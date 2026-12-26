@@ -169,6 +169,7 @@ def sync(
     owner: str | None = None,
     part: str = "all",
     digest: str | None = None,
+    layers=None,
 ):
     """For a sealed recording, scope the source and every input table together."""
     if (recording is not None or part != "all") and not owner:
@@ -193,7 +194,13 @@ def sync(
             ).fetchone()
         ):
             return counts
-        if recording is not None:
+        if layers:
+            from .harvest.overlay import project
+
+            if not owner or recording is not None:
+                raise ValueError("reader sources require a dedicated recording owner")
+            project(db, layers)
+        elif recording is not None:
             # Filtering views keep message positions and call transcripts on the ordinary import path.
             for table in ("recordings", "calls", "messages", "observations"):
                 field = "id" if table == "recordings" else "recording"

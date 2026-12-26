@@ -313,6 +313,9 @@ def run(cfg, plan, entries):
                         pg = connect(cfg)
                         connected = last = time.monotonic()
                         pg.execute("SET statement_timeout='10s'")
+                        from .changeover import work_entries
+
+                        entries = work_entries(pg, plan, entries)
                     pg.execute("SELECT 1")
                     now = time.monotonic()
                     if now - last >= cfg["lease_seconds"]:
@@ -492,6 +495,9 @@ def command(argv=None):
         run(cfg, plan, entries)
         return
     with connect(cfg) as pg:
+        from .changeover import guard
+
+        guard(pg, plan, args.action)
         if args.action == "seed":
             prior = bundles.carry_over(args.legacy.absolute(), entries) if args.legacy else {}
             kept = ()

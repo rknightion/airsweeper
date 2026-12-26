@@ -3,6 +3,7 @@
 import argparse
 import csv
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from airsweeper import listen_conversations, listen_feed
+from airsweeper.harvest import overlay
 from airsweeper.harvest.bundles import immutable, sha
 
 
@@ -54,10 +56,12 @@ def _seed(db, jobs, legacy):
         )
 
 
-def _append(db, folder, digest):
-    if sha(folder / "manifest.json") != digest:
+def _append(db, folder, digest, layers=None):
+    if not layers and sha(folder / "manifest.json") != digest:
         raise ValueError("unaccepted result")
-    with immutable(folder / "harvest.db") as src:
+    with immutable(layers[0][0] if layers else folder / "harvest.db") as src:
+        if layers:
+            overlay.project(src, layers)
         [(rid, radio, seconds)] = src.execute("SELECT id,radio,seconds FROM recordings")
         rec = db.execute(
             "INSERT INTO recordings(radio,seconds) VALUES(?,?)", (radio, seconds)
@@ -69,10 +73,12 @@ def _append(db, folder, digest):
             (rid,),
         ):
             key, utc, hz, mode, status, slot, duration, sender, dest, encrypted, name, fields = row
-            audio = folder / "audio" / Path(name).name if name and not encrypted else None
+            audio = None
+            if name and not encrypted:
+                audio = Path(name) if layers else folder / "audio" / Path(name).name
             hidden = duration is not None and duration < 0.7
             if audio and not hidden:
-                hidden = listen_feed._quiet(audio, folder / "audio")
+                hidden = listen_feed._quiet(audio, folder if layers else folder / "audio")
             cleaned = bool(audio and audio.with_suffix(".listening.mp3").is_file())
             db.execute(
                 """INSERT INTO calls VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -99,9 +105,10 @@ def _append(db, folder, digest):
                 .isoformat(timespec="microseconds")
                 .replace("+00:00", "Z")
             )
+            index = "" if layers else "INDEXED BY message_frequency"
             for mid, *note in src.execute(
-                """SELECT id,utc,frequency_hz,protocol,passed,encrypted,text,fields
-                    FROM messages INDEXED BY message_frequency WHERE frequency_hz=? AND utc BETWEEN ? AND ?
+                f"""SELECT id,utc,frequency_hz,protocol,passed,encrypted,text,fields
+                    FROM messages {index} WHERE frequency_hz=? AND utc BETWEEN ? AND ?
                     AND recording=? AND passed=1 AND NOT encrypted AND text IS NOT NULL""",
                 (hz, utc, stop, rid),
             ):
@@ -110,15 +117,57 @@ def _append(db, folder, digest):
                     seen.add(mid)
 
 
-def publish(index, output, root, legacy, limit=20):
+def _rebuild(index, seed, output, root, legacy):
+    jobs = json.loads(index.read_bytes())["recordings"]
+    if seed.resolve() == output.resolve() or len({job["ordinal"] for job in jobs}) != len(jobs):
+        raise ValueError("expected a separate seed and unique recordings")
+    with (
+        output.with_suffix(".shared.lock").open("a") as lock,
+        tempfile.TemporaryDirectory(dir=output.parent) as tmp,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stage = Path(tmp) / "next.db"
+        stage.touch(mode=0o600)
+        shutil.copyfile(seed, stage)
+        with closing(sqlite3.connect(stage)) as db:
+            ids = sorted(job["legacy"] for job in jobs if job["legacy"] is not None)
+            if ids != [r[0] for r in db.execute("SELECT id FROM recordings ORDER BY id")]:
+                raise ValueError("legacy recordings do not match the seed")
+            db.executescript("""
+                PRAGMA foreign_keys=ON;
+                CREATE TEMP TABLE speech AS SELECT event_key,text FROM calls JOIN documents ON calls.id=documents.call;
+                DELETE FROM documents; DELETE FROM messages; DELETE FROM calls; DELETE FROM recordings;
+                CREATE UNIQUE INDEX one_call ON calls(event_key);
+                ALTER TABLE calls ADD COLUMN cleaned INTEGER DEFAULT 0;
+            """)
+            snapshots = {}
+            for job in jobs:
+                with overlay.sources(
+                    root, job["ordinal"], job["layers"], legacy / "harvest.db", snapshots=snapshots
+                ) as layers:
+                    _append(db, root, None, layers)
+            db.execute(
+                "INSERT INTO documents SELECT id,text FROM calls JOIN speech USING(event_key) WHERE NOT encrypted"
+            )
+            listen_conversations.rebuild(db)
+            db.execute("UPDATE feed SET refreshed=?", (datetime.now(UTC).isoformat(),))
+            db.commit()
+        os.replace(stage, output)
+
+
+def publish(index, output, root, legacy, limit=20, seed=None):
     """Use a private copy of the previous page. Publish only complete recordings."""
-    jobs = _jobs(index)
     if output.is_symlink() or output.parent.stat().st_mode & 0o077 or limit < 1:
         raise ValueError("expected a private snapshot and positive batch size")
     root = root.resolve(strict=True)
     legacy = legacy.resolve(strict=True)
     if not legacy.is_relative_to(root):
         raise ValueError("legacy audio outside results")
+    if seed:
+        if output.resolve().is_relative_to(root):
+            raise ValueError("keep the browser snapshot outside the sealed results")
+        return _rebuild(index, seed, output, root, legacy)
+    jobs = _jobs(index)
     with (
         output.with_suffix(".shared.lock").open("a") as lock,
         tempfile.TemporaryDirectory(dir=output.parent) as tmp,
@@ -162,5 +211,8 @@ if __name__ == "__main__":
     for arg in ("index", "output", "root", "legacy"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument(
+        "--seed", type=Path, help="Rebuild a release index from this frozen browser seed."
+    )
     args = parser.parse_args()
     publish(**vars(args))

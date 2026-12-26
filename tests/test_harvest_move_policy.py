@@ -4,9 +4,9 @@ import json
 import subprocess
 from pathlib import Path
 
-from airsweeper import harvest, listen_sensors
+from airsweeper import harvest, listen_sensors, listen_store
 from airsweeper.detectors import sensors
-from airsweeper.harvest import bundles, decode, move, recording
+from airsweeper.harvest import bundles, decode, move, overlay, recording
 from tests.test_harvest_cluster import example
 
 
@@ -59,3 +59,22 @@ def test_empty_sensor_policy(tmp_path, monkeypatch):
     with bundles.immutable(replacement / "harvest.db") as db:
         [(fields,)] = db.execute("SELECT fields FROM messages WHERE decoder=?", (sensor,))
         assert json.loads(fields)["decoder"] == sensor
+
+
+def test_overlay_media_privacy(tmp_path):
+    entry = example(tmp_path, 5)
+    path = tmp_path / "harvest.db"
+    with listen_store.run(path, {}) as (db, run):
+        db.execute("INSERT INTO recordings(id,path) VALUES(1,?)", (entry["metadata"],))
+        for encrypted, status in ((0, "unknown"), (1, "protected")):
+            db.execute(
+                """INSERT INTO calls(event_key,run,recording,utc,frequency_hz,protocol,status,encrypted,mp3,fields)
+                VALUES(?,?,1,'2026-01-01T00:00:00Z',200000000,'synthetic',?,?,?, '{}')""",
+                (status, run, status, encrypted, status + ".mp3"),
+            )
+    with bundles.immutable(path) as db:
+        overlay.project(db, [(path, 1, ["synthetic"], tmp_path)])
+        assert db.execute("SELECT status,mp3 FROM calls ORDER BY encrypted").fetchall() == [
+            ("unknown", str(tmp_path / "audio/unknown.mp3")),
+            ("protected", None),
+        ]

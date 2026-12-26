@@ -1,14 +1,17 @@
 """Plan a shared harvest release change without modifying accepted recordings."""
 
 import argparse
+import hashlib
 import json
+import os
+import sys
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
 from airsweeper.sigmf import RecordingError
 
-from . import bundles, cluster, decode, leases, parse, store
+from . import bundles, changeover, cluster, decode, leases, parse, store
 
 
 def inventory(release, package, tools):
@@ -50,6 +53,8 @@ def differences(old, new, name):
         tools = item["tools"]
         if not tools["runtime"] or name not in tools["readers"]:
             reasons.add("unknown runtime or reader tools")
+        if name == "listen-am" and "ffmpeg" not in tools["readers"].get(name, {}):
+            reasons.add("missing ffmpeg version")
         if name in {decode.SENSOR, "sensors"}:
             if "rtl_433" not in tools["readers"].get(name, {}):
                 reasons.add("missing rtl_433 version")
@@ -59,6 +64,15 @@ def differences(old, new, name):
     for key in old["files"].keys() | new["files"].keys():
         # The sensor policy is not used by the observation or analogue AM path.
         # Unclassified module changes deliberately invalidate every reader.
+        if key in {
+            "harvest/move.py",
+            "harvest/changeover.py",
+            "harvest/move_schema.py",
+            "harvest/overlay.py",
+            "listen_shared.py",
+            "listen_search.py",
+        }:
+            continue
         if key == "data/rtl_433.toml" and name in {"observe", "listen-am"}:
             continue
         if old["files"].get(key) != new["files"].get(key):
@@ -102,8 +116,9 @@ def _work(db, path, request):
     if settings.get("admission_reason") != request.reason:
         return "admission changed"
     intervals = db.execute(
-        """SELECT version,build,state,first,stop FROM interval_work
-           WHERE path=? AND hz=? AND width=? AND decoder=?""",
+        """SELECT w.version,w.build,w.state,w.first,w.stop,w.digest,json_extract(i.cut,'$.name')
+           FROM interval_work w LEFT JOIN intervals i ON (i.path,i.hz,i.width,i.sample_offset)=(w.path,w.hz,w.width,w.first)
+           WHERE w.path=? AND w.hz=? AND w.width=? AND w.decoder=?""",
         key,
     ).fetchall()
     if not intervals or any(
@@ -111,7 +126,8 @@ def _work(db, path, request):
         or prior != build
         or state not in {"found", "empty", "skipped", "rejected"}
         or first >= stop
-        for version, prior, state, first, stop in intervals
+        or (digest is not None and digest != cut)
+        for version, prior, state, first, stop, digest, cut in intervals
     ):
         return "missing or inconsistent interval evidence"
     return None
@@ -170,7 +186,12 @@ def decide(entry, db, old, new, *, rerun, keep, legacy=False, arithmetic=None):
     dependencies = _dependencies(requests, selected)
     for name in dependencies:
         readers[name] = {"action": "rerun", "reason": "overlapping passband"}
-    return {"readers": readers, "dependencies": dependencies}
+    return {
+        "readers": readers,
+        "dependencies": dependencies,
+        "input_digest": hashlib.sha256(stamp.encode()).hexdigest(),
+        "requests": [[r.tuning.centre, r.tuning.width, r.decoder] for r in requests],
+    }
 
 
 def summary(entries, decisions):
@@ -230,6 +251,17 @@ def inspect_plan(pg, cfg, entries, old, new, args):
                 source = folder / "harvest.db"
                 arithmetic = json.loads((folder / "manifest.json").read_bytes())["arithmetic"]
             with bundles.immutable(source) as db:
+                if legacy is not None:
+                    location = db.execute(
+                        "SELECT location FROM recording_identity WHERE recording=?", (legacy,)
+                    ).fetchone()
+                    stamp = db.execute(
+                        "SELECT stamp FROM indexed_input WHERE path=?", (entry["metadata"],)
+                    ).fetchone()
+                    if not stamp or location != (
+                        str(Path(entry["metadata"]).parent / json.loads(stamp[0])[1]),
+                    ):
+                        raise leases.PlanError(f"legacy recording mismatch at ordinal {i}")
                 decision = decide(
                     entry, db, old, new, legacy=legacy is not None, arithmetic=arithmetic, **options
                 )
@@ -254,7 +286,12 @@ def command(argv=None):
     build.add_argument("release")
     build.add_argument("package", type=Path)
     build.add_argument("tools", type=Path)
-    preview = actions.add_parser("dry-run")
+    for name in ("accept", "revert", "index"):
+        action = actions.add_parser(name)
+        action.add_argument("settings", type=Path)
+        if name != "index":
+            action.add_argument("--legacy", type=Path)
+    preview = argparse.ArgumentParser(add_help=False)
     preview.add_argument("settings", type=Path)
     preview.add_argument("old", type=Path)
     preview.add_argument("new", type=Path)
@@ -262,9 +299,24 @@ def command(argv=None):
     preview.add_argument("--rerun", action="append", default=[])
     preview.add_argument("--keep", nargs=2, action="append", metavar=("READER", "REASON"))
     preview.add_argument("--legacy", type=Path)
+    actions.add_parser("dry-run", parents=[preview])
+    stage = actions.add_parser("stage", parents=[preview])
+    stage.add_argument("--expand", action="store_true")
     args = parser.parse_args(argv)
     if args.action == "inventory":
         result = inventory(args.release, args.package, json.loads(args.tools.read_bytes()))
+    elif args.action in {"accept", "revert", "index"}:
+        cfg = cluster.settings(args.settings)
+        plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
+        with cluster.connect(cfg) as pg:
+            if args.action != "index":
+                changeover.switch(
+                    pg, cfg, plan, entries, args.legacy, revert=args.action == "revert"
+                )
+                return
+            with pg.transaction():
+                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                result = changeover.index(pg, plan)
     else:
         cfg = cluster.settings(args.settings)
         old, new = (json.loads(path.read_bytes()) for path in (args.old, args.new))
@@ -276,11 +328,23 @@ def command(argv=None):
             raise ValueError("target inventory does not match installed package")
         plan, entries = leases.read_plan(Path(cfg["plan"]), cfg["release"])
         with cluster.connect(cfg) as pg, pg.transaction():
-            pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            if args.action == "stage":
+                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                pg.execute("SELECT pg_advisory_xact_lock(119323301)")
+            else:
+                pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             result = inspect_plan(pg, cfg, entries, old, new, args)
             result["plan"] = plan
+            if args.action == "stage":
+                changeover.stage(pg, cfg, entries, result, [old, new], args.expand)
     print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":
-    command()
+    os.umask(0o077)
+    try:
+        command()
+    except leases.PlanError as error:
+        sys.exit(str(error))
+    except Exception as error:  # noqa: BLE001 - keep paths and database rows off the terminal
+        sys.exit("Release move failed: " + type(error).__name__)
