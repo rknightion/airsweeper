@@ -54,6 +54,11 @@ check: fmt-check lint typecheck test leak
 bench *ARGS:
     uv run --locked airsweeper bench {{ ARGS }}
 
+# Measure examine cost per candidate on a fixed synthetic busy slice
+[group('check')]
+bench-busy *ARGS:
+    uv run --locked python tools/bench_busy.py {{ ARGS }}
+
 # Measure a family of detectors in the image, which has rtl_433 as CI does, and write its quality file
 [group('check')]
 quality family: image
