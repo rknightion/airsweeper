@@ -61,9 +61,13 @@ function label(s) {
 }
 
 function table(head, rows, sort) {
-  const cells = head.map(([text, props = {}]) =>
-    el("th", { class: props.num ? "num" : "", scope: "col", "aria-sort": sort && props.sort === sort.by ? "other" : null },
-      props.sort ? el("button", { onclick: () => sort.set(props.sort) }, text) : text));
+  const cells = head.map(([text, props = {}]) => {
+    const key = sort && props.sort;
+    const direction = key && key === sort.by ? props.direction : null;
+    const mark = direction && el("span", { class: "sort-direction", "aria-hidden": "true" });
+    return el("th", { class: props.num ? "num" : "", scope: "col", "aria-sort": direction },
+      key ? el("button", { type: "button", onclick: () => sort.set(key) }, text, mark) : text);
+  });
   const body = rows.map(({ href, cells: values }) =>
     el("tr", { "data-href": href, onclick: href ? (e) => { if (!e.target.closest("a, button")) location.hash = href; } : null },
       values.map((v, i) => el("td", { class: head[i][1]?.num ? "num" : "" }, v))));
@@ -76,9 +80,15 @@ const joined = (items) => capital(items.map((m) => m.label).join("; ") || " ").t
 
 const facts = (pairs) => el("dl", { class: "facts" }, pairs.filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v))));
 
+// Directions match the fixed orders of the signals API.
 const HEAD = [
-  ["Frequency (MHz)", { num: true, sort: "frequency" }], ["Name", {}], ["Certainty", { sort: "certainty" }], ["Width", { num: true, sort: "width" }],
-  ["Strength (dB)", { num: true, sort: "strength" }], ["Heard", { num: true, sort: "visits" }], ["Band", {}], ["Also heard as", {}],
+  ["Frequency (MHz)", { num: true, sort: "frequency", direction: "ascending" }],
+  ["Name", {}],
+  ["Certainty", { sort: "certainty", direction: "descending" }],
+  ["Width", { num: true, sort: "width", direction: "descending" }],
+  ["Strength (dB)", { num: true, sort: "strength", direction: "descending" }],
+  ["Heard", { num: true, sort: "visits", direction: "descending" }],
+  ["Band", {}], ["Also heard as", {}],
 ];
 
 const row = (s) => ({
