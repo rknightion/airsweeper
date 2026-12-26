@@ -1,6 +1,8 @@
 """Export the phase of a synthetic recording through the record command."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -57,3 +59,27 @@ ranges_mhz = [[28.0, 28.1]]
         if attr.key == "radio.phase"
     }
     assert "capture" in stages and "process" not in stages
+
+
+def test_telemetry_cli_rejects_record_phase():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "airsweeper.telemetry",
+            "--phase",
+            "record",
+            "--",
+            sys.executable,
+            "-c",
+            "print('child ran')",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "argument --phase: invalid choice: 'record'" in result.stderr
+    assert "'capture'" in result.stderr and "'process'" in result.stderr
+    assert not result.stdout

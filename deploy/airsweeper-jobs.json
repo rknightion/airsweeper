@@ -1657,11 +1657,15 @@
                                 "index": 0,
                                 "text": "Waiting its turn"
                               },
+                              "capture": {
+                                "index": 14,
+                                "text": "Capturing new samples"
+                              },
                               "stage": {
                                 "index": 1,
                                 "text": "Fetching the file"
                               },
-                              "record": {
+                              "process": {
                                 "index": 2,
                                 "text": "Processing a saved recording"
                               },
@@ -1708,10 +1712,6 @@
                               "error": {
                                 "index": 13,
                                 "text": "Error"
-                              },
-                              "process": {
-                                "index": 2,
-                                "text": "Processing a saved recording"
                               }
                             },
                             "type": "value"
@@ -3781,7 +3781,7 @@
                   "showLineNumbers": false,
                   "showMiniMap": false
                 },
-                "content": "The process phase tracks work on a saved recording. It tells you nothing about whether a radio is capturing new samples.\n\n| Phase | What the program is doing |\n| --- | --- |\n| **Waiting its turn** (queue) | Ready, but every worker is busy |\n| **Fetching the file** (stage) | Preparing a local copy for processing |\n| **Processing a saved recording** (process, formerly record) | The main process has handed one saved recording to a worker and waits for the result |\n| **Opening the file** (load) | Reading the recording and getting the decoders ready |\n| **Splitting by frequency** (transform) | Turning the samples into a picture of what is on which frequency |\n| **Finding active moments** (gate) | Skipping the quiet parts, so that decoders only see real signals |\n| **Cutting out a channel** (cut) | Saving a narrow piece around one signal |\n| **Decoding** (decode) | Trying the decoders on the signal |\n| **Making audio** (encode) | Turning decoded speech into MP3 |\n| **Saving results** (write) | Writing what was found to the database |\n| **Double-checking** (verify) | Running a decoder again on earlier finds to prove them |",
+                "content": "The capture phase tracks new samples. The process phase tracks work on a saved recording.\n\n| Phase | What the program is doing |\n| --- | --- |\n| **Waiting its turn** (queue) | Ready, but every worker is busy |\n| **Capturing new samples** (capture) | Recording and saving new samples |\n| **Fetching the file** (stage) | Preparing a local copy for processing |\n| **Processing a saved recording** (process) | The main process has handed one saved recording to a worker and waits for the result |\n| **Opening the file** (load) | Reading the recording and getting the decoders ready |\n| **Splitting by frequency** (transform) | Turning the samples into a picture of what is on which frequency |\n| **Finding active moments** (gate) | Skipping the quiet parts, so that decoders only see real signals |\n| **Cutting out a channel** (cut) | Saving a narrow piece around one signal |\n| **Decoding** (decode) | Trying the decoders on the signal |\n| **Making audio** (encode) | Turning decoded speech into MP3 |\n| **Saving results** (write) | Writing what was found to the database |\n| **Double-checking** (verify) | Running a decoder again on earlier finds to prove them |",
                 "mode": "markdown"
               }
             },
