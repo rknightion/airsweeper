@@ -45,7 +45,9 @@ With `gain = "auto"` each slice gets a short test, and the highest gain at which
 
 ## Lost samples
 
-A busy computer can lose samples between the radio and airsweeper. The file still has its full length, so the loss does not show in it, but messages that cross a gap are broken and times after it are too early. airsweeper therefore counts the samples against the clock, and takes the driver's own count as well where there is one. A recording with a loss is tried up to three times, and the best one is kept. Its page says how much is missing and marks the places. "Not checked" means that nobody can say, as with imported recordings and very short ones.
+A busy computer can lose samples between the radio and airsweeper. The file can still have its full length, but messages that cross a gap are broken and times after it are too early. airsweeper therefore counts the samples against the clock, and takes the driver's own count as well where there is one.
+
+If the shortfall in the file plus the reported drops exceeds 0.1% of the requested samples, airsweeper makes up to three attempts and keeps the best. A loss at or below that limit does not cause a retry by itself. The recording's page still reports counted drops and marks known gaps. "Not checked" means that nobody can say, as with imported recordings and very short ones.
 
 The clock has limits. It cannot tell a gap shorter than about 25 ms from a late block, though many small ones do show in the total. It says nothing about the last second, because the last samples may simply be late. An Airspy's driver counts exactly, so these limits only matter there if the driver is wrong.
 
