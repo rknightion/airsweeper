@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from airsweeper import listen_sensors
-from airsweeper.harvest import decode, parse, store
+from airsweeper.harvest import decode, events, parse, store
 from airsweeper.synth import scene
 
 
@@ -130,3 +130,36 @@ def test_checked_sensor_overlap(tmp_path, monkeypatch):
         rows = db.execute("select frames from harvest order by hz")
         assert [tuple(row) for row in rows] == [(9,), (9,)]
         assert not db.execute("select 1 from messages").fetchall()
+
+
+def test_sensor_overlap_without_payload(tmp_path, monkeypatch):
+    centre, rate = 200_000_000, 480_000
+    iq = scene.mix([], centre, rate, 5, np.random.default_rng(73))
+    meta = scene.write_scene(tmp_path, "sensor-without-payload", iq, centre, rate)
+    path = tmp_path / "sensor-without-payload.sigmf-meta"
+    requests = parse([f"{centre}:120000:packet-sensor-rtl433"])
+    work = decode.Work(path, meta, requests, 0, False, tmp_path, True)
+    at = 3.75  # Within both cuts.
+
+    def packets(meta, channel, decoder, retain, **kwargs):
+        delay = at - channel.times[0].start
+        empty = events.packet_events(meta, channel, decoder, retain, [(delay, "CRC", {})])
+        missing = events.stamp(meta, channel, "sensor-rtl433", decoder, delay)
+        missing.update(passed=True, check="CRC")
+        return [("messages", missing), *empty], None
+
+    monkeypatch.setattr(events, "packets", packets)
+    for retain in (True, False):
+        rows, errors, _, _ = decode.scan(replace(work, retain=retain), None)
+        assert not errors, "a checked sensor report does not require a decoded payload"
+        result = rows[requests[0], 0]
+        assert result.frames == 4, "a sample offset alone cannot identify a duplicate"
+        assert result.visits == 2
+        if retain:
+            assert [
+                (item["window_first"], item["sample_offset"])
+                for kind, item in result.output
+                if kind == "messages"
+            ] == [(round(first * rate), round(at * rate)) for first in (0, 0, 3.5, 3.5)]
+        else:
+            assert not result.output
