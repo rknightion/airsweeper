@@ -211,8 +211,8 @@ async function overview(mine, _id, prepared) {
       list.replaceChildren(
         el("p", { class: "quiet" }, found.total === 1 ? "1 signal" : `${found.total} signals`, signals.length < found.total ? `, the first ${signals.length} are shown` : ""),
         table(HEAD, signals.map(row), sort),
-        restarted && el("p", { class: "quiet", role: "status" }, "The signal list changed. Showing the first page again."),
-        more && el("p", {}, more));
+        restarted ? el("p", { class: "quiet", role: "status" }, "The signal list changed. Showing the first page again.") : "",
+        more ? el("p", {}, more) : "");
       refreshError.textContent = "";
     } catch (error) {
       if (mine === turn && call === fill.count) {
