@@ -394,3 +394,41 @@ def test_decoder_event_keeps_its_own_slot_and_colour(tmp_path, slot):
     assert voice.wav and voice.slot == 1 and not voice.encrypted
     assert voice.code == ("CC 05" if slot == 2 else "")
     assert event.encrypted and event.code == "CC 06" and event.slot == slot
+
+
+@pytest.mark.parametrize("timeouts", [1, 2])
+def test_dmr_timeout_retries_once_without_partial_audio(programs, cut, monkeypatch, timeouts):
+    import subprocess
+
+    from airsweeper.listen import decoder
+
+    iq = fourfsk.make_dmr_base(np.random.default_rng(2), 2)
+    work = programs / "stage"
+    work.mkdir(mode=0o700)
+    run = decoder.run_program
+    inputs = []
+
+    def invoke(command, **kwargs):
+        if command[0] == "dsd-fme":
+            folder = kwargs["cwd"]
+            inputs.append((folder / "input.wav").read_bytes())
+            assert not (folder / "calls").exists()
+            if len(inputs) <= timeouts:
+                (folder / "calls").mkdir()
+                (folder / "calls" / "partial.wav").write_bytes(b"unfinished")
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setenv("PATH", str(programs))
+    monkeypatch.setattr(decoder, "run_program", invoke)
+    result = decode_channel(cut, HZ, iq, "dmr", work=work, codec="wav")
+    assert len(inputs) == 2
+    assert inputs[0] == inputs[1]
+    if timeouts == 2:
+        assert result.retry and not list(work.iterdir())
+        assert [row["status"] for row in result.calls] == ["failed"]
+    else:
+        assert not result.retry
+        assert {row["status"] for row in result.calls} == {"audio", "encrypted-skip"}
+        (audio,) = work.iterdir()
+        assert audio.read_bytes().startswith(b"RIFF")
