@@ -27,8 +27,17 @@ _LOCAL = """SELECT c.id AS cid,c.utc AS at_utc,c.frequency_hz AS hz,c.protocol A
         THEN c.destination END) AS tg,
     CASE WHEN NOT c.encrypted THEN c.mp3 END AS audio,
     CASE WHEN NOT c.encrypted THEN {transcript} END AS transcript,{cleaned} AS cleaned,
-    {speaker} AS speaker,m.conversation,m.ordinal,m.copy_of
+    {speaker} AS speaker,m.conversation,m.ordinal,{copy} AS copy_of
     FROM calls c JOIN conversation_members m ON m.call=c.id {joins}"""
+# Only used when the stored winner is hidden. The existing copy_of index bounds
+# this lookup to one duplicate set. Match _part's quality order and use its UTC
+# order (the member ordinal) to break ties.
+_VISIBLE_COPY = """(SELECT alt.call FROM conversation_members alt JOIN calls r ON r.id=alt.call
+    WHERE alt.copy_of=coalesce(m.copy_of,m.call) AND NOT r.hidden
+    ORDER BY nullif(r.mp3,'') IS NOT NULL DESC,
+        coalesce(CAST(nullif(r.fields->>'snr_db','') AS REAL),-1e999) DESC,
+        coalesce(CAST(nullif(nullif(r.fields->>'level_db',''),0) AS REAL),-999) DESC,
+        coalesce(r.seconds,0) DESC,alt.ordinal LIMIT 1)"""
 _REPLICA = """SELECT e.id AS cid,e.t AS at_utc,e.freq_hz AS hz,p.name AS mode,
     e.encrypted,c.slot,c.audio_seconds AS seconds,e.fields->>'source' AS sender,e.recording_id AS rec,
     CASE WHEN e.fields->>'group'='false' THEN e.fields->>'destination' END AS recipient,
@@ -61,7 +70,7 @@ _AUTOMATIC_TEXT = """CASE WHEN EXISTS (
 ) ELSE (SELECT d.text FROM transcript_document d WHERE d.call=c.id) END"""
 
 
-def _parts(db, pg, hide=False, *, transcript=True):
+def _parts(db, pg, *, feed=False, hide=False, transcript=True):
     if pg:
         return _REPLICA
     views = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='view'")}
@@ -78,10 +87,28 @@ def _parts(db, pg, hide=False, *, transcript=True):
         joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
         speaker = "coalesce(s.label,m.speaker)"
     cached = db.execute("SELECT 1 FROM sqlite_schema WHERE name='accepted'").fetchone()
-    parts = _LOCAL.format(
-        joins=joins, speaker=speaker, transcript=text, cleaned="c.cleaned" if cached else "NULL"
+    copy = "m.copy_of"
+    where = ""
+    if feed:
+        joins += " LEFT JOIN calls winner ON winner.id=m.copy_of"
+        if hide:
+            copy = "NULL"
+            where = f""" WHERE NOT c.hidden AND (m.copy_of IS NULL
+                OR (winner.hidden AND c.id={_VISIBLE_COPY}))"""
+        else:
+            copy = f"""CASE WHEN coalesce(winner.hidden,c.hidden)
+                THEN nullif(coalesce({_VISIBLE_COPY},m.copy_of,m.call),m.call)
+                ELSE m.copy_of END"""
+    return (
+        _LOCAL.format(
+            joins=joins,
+            speaker=speaker,
+            transcript=text,
+            cleaned="c.cleaned" if cached else "NULL",
+            copy=copy,
+        )
+        + where
     )
-    return parts + (" WHERE NOT c.hidden AND m.copy_of IS NULL" if hide else "")
 
 
 def _stamp(value):
@@ -152,7 +179,7 @@ def _search(db, pg, query, root):
     related = f"""n.rec=p.rec AND n.hz=p.hz AND n.sent>=p.at_utc AND {sent}<={end}
         AND (n.slot IS NULL OR p.slot IS NULL OR cast(n.slot AS text)=cast(p.slot AS text))"""
     tests, params = _filters(query, pg, related)
-    source = f"""WITH parts AS ({_parts(db, pg, hide)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
+    source = f"""WITH parts AS ({_parts(db, pg, feed=feed, hide=hide)}),notes AS ({_PG_MESSAGES if pg else _LOCAL_MESSAGES})"""
     sql = f"""{source} SELECT g.id,g.start_utc,g.end_utc,g.reason,g.uncertain FROM conversations g
         WHERE g.id IN (SELECT p.conversation FROM parts p WHERE {tests})
         ORDER BY g.start_utc DESC,g.id LIMIT ? OFFSET ?"""
@@ -245,12 +272,13 @@ def _store(folder, web):
 
 
 def _files(db, pg, key, root, query):
-    hide = _feed(db, pg) and query.get("all") != "1"
+    feed = _feed(db, pg)
+    hide = feed and query.get("all") != "1"
     if not root or not re.fullmatch("[0-9a-f]{64}", key):
         raise FileNotFoundError
     mark = "%s" if pg else "?"
     rows = db.execute(
-        f"""WITH parts AS ({_parts(db, pg, hide, transcript=False)})
+        f"""WITH parts AS ({_parts(db, pg, feed=feed, hide=hide, transcript=False)})
         SELECT audio,at_utc,seconds FROM parts WHERE conversation={mark}
         AND copy_of IS NULL AND audio IS NOT NULL ORDER BY ordinal""",
         (key,),
