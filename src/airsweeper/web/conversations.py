@@ -49,17 +49,31 @@ _PG_MESSAGES = """SELECT e.id AS mid,e.recording_id AS rec,e.t AS sent,e.freq_hz
     JOIN protocol p ON p.id=e.protocol_id WHERE e.kind='message' AND e.checked='passed' AND NOT e.encrypted"""
 
 
-def _parts(db, pg, hide=False):
+# Match automatic_document, but restrict the readings by call before aggregating.
+# Even a failed reading with text blocks the reviewed fallback.
+_AUTOMATIC_TEXT = """CASE WHEN EXISTS (
+    SELECT 1 FROM automatic_transcripts a WHERE a.call=c.id AND a.text IS NOT NULL
+) THEN (
+    SELECT 'automatic, may contain mistakes' || char(10) ||
+        group_concat(model || ' (' || version || ') ' || text, char(10))
+    FROM (SELECT model,version,text FROM automatic_transcripts a WHERE a.call=c.id
+        AND a.failure IS NULL AND a.text IS NOT NULL ORDER BY priority,run DESC,model,version)
+) ELSE (SELECT d.text FROM transcript_document d WHERE d.call=c.id) END"""
+
+
+def _parts(db, pg, hide=False, *, transcript=True):
     if pg:
         return _REPLICA
     views = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='view'")}
     joins = ""
     speaker = "m.speaker"
     text = "NULL"
-    if "transcript_document" in views:
-        docs = "automatic_document" if "automatic_document" in views else "transcript_document"
-        joins += f" LEFT JOIN {docs} t ON t.call=c.id"
-        text = "t.text"
+    if transcript and "transcript_document" in views:
+        if "automatic_document" in views:
+            text = _AUTOMATIC_TEXT
+        else:
+            joins += " LEFT JOIN transcript_document t ON t.call=c.id"
+            text = "t.text"
     if "transcript_speakers" in views:
         joins += " LEFT JOIN transcript_speakers s ON s.call=c.id AND s.conversation=m.conversation"
         speaker = "coalesce(s.label,m.speaker)"
@@ -236,7 +250,7 @@ def _files(db, pg, key, root, query):
         raise FileNotFoundError
     mark = "%s" if pg else "?"
     rows = db.execute(
-        f"""WITH parts AS ({_parts(db, pg, hide)})
+        f"""WITH parts AS ({_parts(db, pg, hide, transcript=False)})
         SELECT audio,at_utc,seconds FROM parts WHERE conversation={mark}
         AND copy_of IS NULL AND audio IS NOT NULL ORDER BY ordinal""",
         (key,),
