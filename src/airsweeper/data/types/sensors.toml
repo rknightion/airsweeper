@@ -30,7 +30,7 @@ label = "Utility meter"
 kind = "signal"
 told_by = "decoder"
 parent = "short-range-device"
-description = "A meter or monitor for electricity, gas, water or heating oil that reports its reading."
+description = "A meter or monitor for electricity, gas, water or heating oil that reports its reading. At 15 dB, rtl_433 still misses about half the generated ERT-SCM cases. A higher input level helps some packets, but does not recover every short pulse train from noise."
 widths_hz = [3000, 400000]
 waveform = ["on_off", "constant_envelope"]
 
