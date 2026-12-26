@@ -147,6 +147,7 @@ async function overview(mine) {
       if (mine !== turn || call !== fill.count) return;
       const levels = spectra.map((s) => { const r = s.radios.find((x) => x.radio === radio); const none = Array(s.points).fill(null); return { top: r?.max_db || none, mean: r?.mean_db || none }; });
       heading.textContent = shown.low || shown.high ? `${mhz(parts[0]?.low || shown.low, 2)} to ${mhz(parts.at(-1)?.high || shown.high, 2)} MHz` : "Everything heard";
+      setTitle(heading);
       repaint = () => spectrum.draw(parts, levels, found.signals);
       repaint();
       const sort = { by: shown.sort, set: (by) => { shown.sort = by; fill(); } };
@@ -156,7 +157,10 @@ async function overview(mine) {
         found.signals.length < found.total ? el("p", {}, el("button", { onclick: () => { shown.limit = Math.min(5000, shown.limit * 4); fill(); } }, "Show more")) : "");
       refreshError.textContent = "";
     } catch (error) {
-      if (mine === turn && call === fill.count) refreshError.textContent = `Could not refresh the spectrum: ${error.message}`;
+      if (mine === turn && call === fill.count) {
+        if (!heading.textContent) heading.textContent = "Everything heard";
+        refreshError.textContent = `Could not refresh the spectrum: ${error.message}`;
+      }
     }
   }
   await fill();
@@ -321,7 +325,12 @@ async function types(mine) {
 
 // Moving about ------------------------------------------------------------------------------------------------------
 
-async function route() {
+function setTitle(heading) {
+  const title = heading ? `${heading.textContent.trim()} - airsweeper` : "airsweeper";
+  if (document.title !== title) document.title = title;
+}
+
+async function route(moveFocus = false) {
   view.querySelector(".call-detail audio")?.pause();
   const mine = ++turn;
   const [, page = "", id = ""] = (location.hash || "#/").split("/");
@@ -335,7 +344,14 @@ async function route() {
   } catch (error) {
     if (mine === turn) view.replaceChildren(el("section", { class: "panel" }, el("h1", {}, "This could not be shown"), el("p", {}, error.message)));
   }
-  if (mine === turn) scrollTo(0, 0);
+  if (mine !== turn) return;
+  const heading = view.querySelector("h1");
+  setTitle(heading);
+  if (moveFocus && heading) {
+    heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+  }
+  scrollTo(0, 0);
 }
 
 let before = "";
@@ -348,8 +364,11 @@ async function pulse() {
     const says = [];
     if (s.synthetic) says.push("These signals are invented. Nothing here was heard on the air.");
     if (s.country === "generic" && s.countries.length > 1) says.push(`No country is chosen, so bands have no names. Add --country NAME, or country = "NAME" in config.toml. There is: ${s.countries.filter((c) => c !== "generic").join(", ")}.`);
-    notice.textContent = says.join(" ");
-    notice.hidden = !says.length;
+    const text = says.join(" ");
+    if (notice.textContent !== text) {
+      notice.hidden = !text;
+      notice.textContent = text;
+    }
     const now = JSON.stringify([s.recordings, s.signals]);
     // new results: show them, unless the user is in the middle of something
     if (before && now !== before && (location.hash || "#/") === "#/" && scrollY < 50 && !document.activeElement?.closest(".controls")) route();
@@ -358,7 +377,7 @@ async function pulse() {
   setTimeout(pulse, 5000);
 }
 
-addEventListener("hashchange", route);
+addEventListener("hashchange", () => route(true));
 let resizing;
 addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => repaint(), 100); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => repaint());
