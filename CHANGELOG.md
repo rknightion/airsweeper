@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.9.0](https://github.com/m7kni/airsweeper/compare/v0.8.0...v0.9.0) (2027-01-02)
+
+
+### Features
+
+* **harvest:** plan whole-band Iridium jobs and tolerate LEO Doppler on unplanned satellite recordings ([#1698](https://github.com/m7kni/airsweeper/issues/1698)) ([a597b06](https://github.com/m7kni/airsweeper/commit/a597b06a6172abdd45da8db78ce29b4dd0087557))
+* **harvest:** retain amateur and collection decodes ([#1653](https://github.com/m7kni/airsweeper/issues/1653)) ([23d2913](https://github.com/m7kni/airsweeper/commit/23d291321039a226d8106dc001bcbe9ed42d6f90))
+* **listen:** apply three-tier protection for weak scrambling and RAS ([#1673](https://github.com/m7kni/airsweeper/issues/1673)) ([5bdeb81](https://github.com/m7kni/airsweeper/commit/5bdeb81e7c72f92cfae94f48deadae8877307408))
+* **listen:** broaden rtl_433, BLE and DECT decoding ([#1663](https://github.com/m7kni/airsweeper/issues/1663)) ([2e45838](https://github.com/m7kni/airsweeper/commit/2e45838e1c967bfafdd85540e45c9c391658fb39))
+* **listen:** decode clear smart-home and low-power protocols ([#1666](https://github.com/m7kni/airsweeper/issues/1666)) ([f7a649f](https://github.com/m7kni/airsweeper/commit/f7a649f4ee90815ddff70dfc6207911ce06057d0))
+* **listen:** decode Inmarsat Aero signal units, dumphfdl payloads and UAT FIS-B weather ([#1695](https://github.com/m7kni/airsweeper/issues/1695)) ([0b820f6](https://github.com/m7kni/airsweeper/commit/0b820f6114c1980d6e706feb6e7b8ff7eb231f50))
+* **listen:** decode public broadcast metadata and opt-in FM audio ([#1709](https://github.com/m7kni/airsweeper/issues/1709)) ([a208ecd](https://github.com/m7kni/airsweeper/commit/a208ecd31df6a3edcf8b1ede9339b05df0d7ca29))
+* **listen:** promote verified readers past measured, standardise frame_hex and enrich isolated partial_decode ([#1725](https://github.com/m7kni/airsweeper/issues/1725)) ([a69eb7c](https://github.com/m7kni/airsweeper/commit/a69eb7c0866eafbc4a88b0c4305ff990ad195fee))
+* **listen:** read the linked files of a long visit as one stream ([#1678](https://github.com/m7kni/airsweeper/issues/1678)) ([fccceb6](https://github.com/m7kni/airsweeper/commit/fccceb6aa5f6841c1c822cd209e3359defd89f7e))
+* **listen:** unlock MPT 1327, NXDN, P25, Fusion, dPMR, M17, D-STAR, EDACS/SmartNet and DMR telemetry ([#1697](https://github.com/m7kni/airsweeper/issues/1697)) ([312b62a](https://github.com/m7kni/airsweeper/commit/312b62a4d28a6119dd3b97894d3ad737488cd966))
+* **listen:** unlock verified traffic, QAM, heating and SRD fields ([#1671](https://github.com/m7kni/airsweeper/issues/1671)) ([a786675](https://github.com/m7kni/airsweeper/commit/a786675d2381c6e03514a54b9814f4fcb540d3e2))
+* **lora:** decode public LoRaWAN, Meshtastic, MeshCore and 802.15.4 payloads ([#1664](https://github.com/m7kni/airsweeper/issues/1664)) ([9577df3](https://github.com/m7kni/airsweeper/commit/9577df3c4db915bb7e131db998fe7e43cb1664d6))
+* **paging:** decode ERMES text, native FLEX pages and FM calling details ([#1714](https://github.com/m7kni/airsweeper/issues/1714)) ([290ae42](https://github.com/m7kni/airsweeper/commit/290ae42cbb5b72eb949af98e075b31a334b9c254))
+* **record:** keep an SDRplay running between the files of a long visit ([#1679](https://github.com/m7kni/airsweeper/issues/1679)) ([6af3fae](https://github.com/m7kni/airsweeper/commit/6af3faeb8c263673e04a608905533f9319832a24))
+* **record:** keep the radio running between the files of a long visit ([#1672](https://github.com/m7kni/airsweeper/issues/1672)) ([d13b008](https://github.com/m7kni/airsweeper/commit/d13b00843b0053dde6989742dac7ae7ebfac130a))
+* **satellite:** read all Inmarsat Aero rates and join Inmarsat-C messages ([#1719](https://github.com/m7kni/airsweeper/issues/1719)) ([b020ad9](https://github.com/m7kni/airsweeper/commit/b020ad9cea547358866746c571dfb16a58cfbbe9))
+* **tetra:** retain clear SDS, Long LIP and call headers ([#1661](https://github.com/m7kni/airsweeper/issues/1661)) ([fac1f2b](https://github.com/m7kni/airsweeper/commit/fac1f2b476a0285eb3756c4bf8da42bb1f6fda54))
+* **tools:** add private golden IQ runner and narrowband slice extractor ([#1669](https://github.com/m7kni/airsweeper/issues/1669)) ([0fa4ef8](https://github.com/m7kni/airsweeper/commit/0fa4ef8967e8c23e43a0a8cca5492ff46f863d4b))
+* unlock PRIOS LFSR, wM-Bus ELL and default keys, Wize clear data, myenergi XOR and Growatt registers ([#1675](https://github.com/m7kni/airsweeper/issues/1675)) ([e5da653](https://github.com/m7kni/airsweeper/commit/e5da6538c7d724e8639d744bb876a33a4bcc5459))
+* unlock satellite, DGPS and time-beacon decoding ([#1676](https://github.com/m7kni/airsweeper/issues/1676)) ([fd2a407](https://github.com/m7kni/airsweeper/commit/fd2a407901b233217a7ce908ad9dbde47d8e8003))
+* **viewer:** add frame hex inspector and raw JSON view ([#1690](https://github.com/m7kni/airsweeper/issues/1690)) ([2cee4d4](https://github.com/m7kni/airsweeper/commit/2cee4d460780cc27702ec1b1119d6e59095bf7bf))
+* **viewer:** add message thread view and full-selection JSONL/PCAPNG exports ([#1696](https://github.com/m7kni/airsweeper/issues/1696)) ([b3784e8](https://github.com/m7kni/airsweeper/commit/b3784e8dd8831a92cacbce5f77557cdfaa292d0b))
+* **viewer:** add packet diff, burst collapsing and related sequence inspector ([#1726](https://github.com/m7kni/airsweeper/issues/1726)) ([074aac7](https://github.com/m7kni/airsweeper/commit/074aac75d747bb828625efee7bdbd629bc6d9853))
+* **viewer:** add three-tier protection badges, filters and keep default-key meters open ([#1699](https://github.com/m7kni/airsweeper/issues/1699)) ([5648c7e](https://github.com/m7kni/airsweeper/commit/5648c7ea2a1544990868f26a5e1c2d993d9a1d09))
+* **viewer:** improve Calls and Conversations layout, density, timeline and player controls ([#1724](https://github.com/m7kni/airsweeper/issues/1724)) ([232580c](https://github.com/m7kni/airsweeper/commit/232580c3983384081ebb2187832c6abc45e04470))
+* **viewer:** protocol-aware packet summaries, telemetry cards and field filters ([#1694](https://github.com/m7kni/airsweeper/issues/1694)) ([c17bb2d](https://github.com/m7kni/airsweeper/commit/c17bb2d6f9f3211d16358c13ab54decbe5796eeb))
+* **viewer:** show audio calls, signalling summaries and channel context on trunked radio views ([#1692](https://github.com/m7kni/airsweeper/issues/1692)) ([9593261](https://github.com/m7kni/airsweeper/commit/95932611d45d3377cfad9d308a6b2e04342ee6b9))
+* **viewer:** surface saved channel names and register name suggestions ([#1693](https://github.com/m7kni/airsweeper/issues/1693)) ([fbce0b3](https://github.com/m7kni/airsweeper/commit/fbce0b3eb04f75dc964f8a8589576acc900f1f49))
+
+
+### Bug Fixes
+
+* **detect:** find delayed DECT and BLE advertising bursts and cover wide owners ([#1717](https://github.com/m7kni/airsweeper/issues/1717)) ([b8d14fc](https://github.com/m7kni/airsweeper/commit/b8d14fcac59dfacabc794a69405522c6fe04f972))
+* **detect:** find IEEE 802.15.4 at 2.0 MS/s and later bursts in long captures ([#1722](https://github.com/m7kni/airsweeper/issues/1722)) ([f6cddea](https://github.com/m7kni/airsweeper/commit/f6cddeaffc02b6fbc38ee745e5a41c2525bb5238))
+* **detect:** keep wide LTE and NR signal edges inside one named signal ([#1715](https://github.com/m7kni/airsweeper/issues/1715)) ([cc3953e](https://github.com/m7kni/airsweeper/commit/cc3953e7e44a4c1141364fbb067621ff901c5599))
+* **detectors:** centre TETRAPOL and ProVoice windows on on-air samples ([#1712](https://github.com/m7kni/airsweeper/issues/1712)) ([ad66345](https://github.com/m7kni/airsweeper/commit/ad663455eef43498896c70c8275d2cfeea40526c))
+* **detect:** stop UHF RFID reader captures being named AM voice and hiding sidebands ([#1718](https://github.com/m7kni/airsweeper/issues/1718)) ([e3ba99a](https://github.com/m7kni/airsweeper/commit/e3ba99a9eca6f3892fbce6e0998d4fbc7946c3a0))
+* **dmr:** scope privacy evidence by slot ([#1657](https://github.com/m7kni/airsweeper/issues/1657)) ([52c730b](https://github.com/m7kni/airsweeper/commit/52c730b2346f438946b7ae4994473bccb6477edf))
+* **harvest:** confine pass archive members and paths ([#1670](https://github.com/m7kni/airsweeper/issues/1670)) ([da0fe68](https://github.com/m7kni/airsweeper/commit/da0fe6832a5610121c02d145e1cabe3c5bf0eb24))
+* **harvest:** keep privacy restrictions within their observations ([#1660](https://github.com/m7kni/airsweeper/issues/1660)) ([aba5ff0](https://github.com/m7kni/airsweeper/commit/aba5ff09c5d067a2a127b9dc64fcbe8becc5d4bc))
+* **harvest:** plan native readers and keep AX.25 parties ([#1654](https://github.com/m7kni/airsweeper/issues/1654)) ([5b952fd](https://github.com/m7kni/airsweeper/commit/5b952fdfc4fe4bbde51824696bca34a797228f96))
+* **harvest:** refuse to plan from a scan that lost a detector ([#1748](https://github.com/m7kni/airsweeper/issues/1748)) ([b2f5541](https://github.com/m7kni/airsweeper/commit/b2f5541d3d8bedff79cfe85013523111ea23584f))
+* **harvest:** stamp events, cuts and calls with the gap-aware recording clock ([#1711](https://github.com/m7kni/airsweeper/issues/1711)) ([da20353](https://github.com/m7kni/airsweeper/commit/da203539194540f9b559c36d27a66f561d94e0b0))
+* **listen:** attribute multi-party positions and telemetry ([#1655](https://github.com/m7kni/airsweeper/issues/1655)) ([b9f05df](https://github.com/m7kni/airsweeper/commit/b9f05dff1b7cc088ee4351a15f15c442c7b73d91))
+* **listen:** retain clear digital calls ([#1656](https://github.com/m7kni/airsweeper/issues/1656)) ([3544645](https://github.com/m7kni/airsweeper/commit/3544645f95e8d1f54fe72184d1ef20a26247c14b))
+* stop silent decoder and viewer data drops ([#1659](https://github.com/m7kni/airsweeper/issues/1659)) ([a240066](https://github.com/m7kni/airsweeper/commit/a2400666e9b6c6c0df8d7ff73373b6f0a90367d1))
+* **viewer:** complete transcript-state comma lists ([#1651](https://github.com/m7kni/airsweeper/issues/1651)) ([109de69](https://github.com/m7kni/airsweeper/commit/109de691bdb5c341fc35f6db069f73da2561d570))
+* **viewer:** label broadcast RDS and GSM identities ([#1650](https://github.com/m7kni/airsweeper/issues/1650)) ([985296c](https://github.com/m7kni/airsweeper/commit/985296c2973ee6c6a907cff3142616f003c7ed67))
+* **viewer:** name rival types on disputed signals in list and history header ([#1716](https://github.com/m7kni/airsweeper/issues/1716)) ([4883c8a](https://github.com/m7kni/airsweeper/commit/4883c8ad91a5b7bdc19a33f94552773d830086bf))
+* **viewer:** place trunked rank export above table and diff HEADGREEN against main ([#1721](https://github.com/m7kni/airsweeper/issues/1721)) ([e69ec11](https://github.com/m7kni/airsweeper/commit/e69ec11cfcc79ad2accf9c8796e8bbd75f165688))
+* **viewer:** show Inmarsat-C zero-hit recovery as examined ([#1713](https://github.com/m7kni/airsweeper/issues/1713)) ([ad0c9a5](https://github.com/m7kni/airsweeper/commit/ad0c9a5447e1479233715f79b46b8fc25ae17018))
+* **viewer:** warn on signals heard only in clipped captures ([#1720](https://github.com/m7kni/airsweeper/issues/1720)) ([21ba299](https://github.com/m7kni/airsweeper/commit/21ba299b8042115d582c5e531b1db3a147cf2116))
+
+
+### Documentation
+
+* show the record, scan and harvest workflow ([#1749](https://github.com/m7kni/airsweeper/issues/1749)) ([08fd01c](https://github.com/m7kni/airsweeper/commit/08fd01c9924880c46f1d070e4bbc66ca2f2ed3e7))
+
 ## [0.8.0](https://github.com/m7kni/airsweeper/compare/v0.7.0...v0.8.0) (2027-01-01)
 
 
