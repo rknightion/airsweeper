@@ -31,7 +31,17 @@ async def suggestions(request: Request) -> JSONResponse:
     matches = request.query_params.getlist("match")
     if subject is not None and matches:
         raise Problem("bad_target", "Choose one subject or a list of matches.")
-    wanted = [str(ids.Identity.parse(s)) for s in matches]
+    requested = [ids.Identity.parse(s) for s in matches]
+    wanted = [str(one) for one in requested]
+    explicit = set(wanted)
+    # A scoped identity also matches suggestions saved for its unscoped fallback.
+    fallbacks: dict[str, list[str]] = {}
+    for who in requested:
+        if who.scheme != "channel" and who.network:
+            plain = str(ids.Identity(who.scheme, who.value))
+            fallbacks.setdefault(plain, []).append(str(who))
+            if plain not in wanted:
+                wanted.append(plain)
     if subject is not None:
         subject = str(ids.Identity.parse(subject))
     source = request.query_params.get("source", "").strip()
@@ -83,13 +93,19 @@ async def suggestions(request: Request) -> JSONResponse:
             )
             batch = await rows.fetchall()
             if batch:
-                saved.update(await match.names(conn, [row["subject"] for row in batch]))
+                keys = [row["subject"] for row in batch]
+                saved.update(await match.names(conn, keys + wanted if requested else keys))
             for row in batch:
-                canonical = match.name_aliases(row["subject"])[0]
-                if canonical in saved:
+                if (
+                    row["subject"] in fallbacks
+                    and row["subject"] not in explicit
+                    and all(scoped in saved for scoped in fallbacks[row["subject"]])
+                ):
+                    continue
+                if match.named_subject(saved, row["subject"]):
                     if not matches:
                         continue
-                    row["name"] = saved[canonical]
+                    row["name"] = match.subject_name(saved, row["subject"])
                     row["count"] = 0
                     row["possible"] = None
                 found.append(row)
@@ -98,8 +114,7 @@ async def suggestions(request: Request) -> JSONResponse:
                 break
             values["offset"] += len(batch)
         if subject and found:
-            canonical = match.name_aliases(found[0]["subject"])[0]
-            if canonical in saved:
+            if match.named_subject(saved, found[0]["subject"]):
                 found[0]["candidates"] = []
             else:
                 await rows.execute(
@@ -146,7 +161,7 @@ async def overview(request: Request) -> JSONResponse:
                     break
                 saved = await match.names(conn, [subject for _, subject in batch])
                 for _, subject in batch:
-                    if match.name_aliases(subject)[0] not in saved:
+                    if not match.named_subject(saved, subject):
                         count += 1
                         if count > _MAX_COUNT:
                             more = True
@@ -173,7 +188,7 @@ async def preview(request: Request) -> JSONResponse:
         )
         if not await exists.fetchone():
             return JSONResponse({"calls": []})
-        if match.name_aliases(str(subject))[0] in await match.names(conn, [str(subject)]):
+        if match.named_subject(await match.names(conn, [str(subject)]), str(subject)):
             return JSONResponse({"calls": []})
         # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
         events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"
@@ -235,7 +250,7 @@ async def refuse(request: Request) -> JSONResponse:
         if len(found) != len(chosen):
             raise _stale()
         saved = await match.names(conn, [subject for subject, _ in found])
-        if any(match.name_aliases(subject)[0] in saved for subject, _ in found):
+        if any(match.named_subject(saved, subject) for subject, _ in found):
             raise _stale()
         await conn.execute(
             "INSERT INTO viewer.name_refusal SELECT DISTINCT unnest(%s::text[])",
@@ -264,7 +279,7 @@ async def decide(request: Request) -> JSONResponse:
             raise _stale()
         subject, fingerprint, proposal = row
         if action == "refuse":
-            if match.name_aliases(subject)[0] in await match.names(conn, [subject]):
+            if match.named_subject(await match.names(conn, [subject]), subject):
                 raise _stale()
             await conn.execute("INSERT INTO viewer.name_refusal VALUES(%s)", (fingerprint,))
             return JSONResponse({"refused": True})

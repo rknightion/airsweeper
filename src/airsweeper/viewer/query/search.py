@@ -302,7 +302,7 @@ async def _items(
             ARRAY[{",".join(marks) or "NULL"}]::text[] AS marks,
             ARRAY[{",".join(corrected) or "NULL"}]::boolean[] AS corrected,
             (SELECT jsonb_agg(jsonb_build_object('party',x.party_id,'role',x.role,'scheme',q.scheme,
-                'value',q.value) ORDER BY x.role,q.scheme,q.value)
+                'value',q.value,'network',q.network) ORDER BY x.role,q.scheme,q.value,q.network)
                 FROM event_party x JOIN party q ON q.id=x.party_id
                 WHERE x.event_id=e.id) AS who
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
@@ -316,13 +316,17 @@ async def _items(
     )
     named = await matching.names(
         conn,
-        [str(Identity(one["scheme"], one["value"])) for row in rows for one in row["who"] or []],
+        [
+            str(Identity(one["scheme"], one["value"], one.get("network", "")))
+            for row in rows
+            for one in row["who"] or []
+        ],
     )
     channels = [matching.channel_identities([row["type"]], row["freq_hz"]) for row in rows]
     talkgroups = [
         next(
             (
-                str(Identity(one["scheme"], one["value"]))
+                str(Identity(one["scheme"], one["value"], one.get("network", "")))
                 for one in row["who"] or []
                 if one["role"] == "group"
             ),
@@ -344,8 +348,18 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
     who, marks, corrected = row.pop("who") or [], iter(row.pop("marks")), row.pop("corrected")
 
     # Keep private parties for matching, but display each public role just once.
+    # A role seen in one network keeps that scope; several networks collapse to public.
     def public_roles(people):
-        return {(p["scheme"], p["value"], p["role"]): p for p in people}.values()
+        grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+        networks: dict[tuple[str, str, str], set[str]] = {}
+        for p in people:
+            key = (p["scheme"], p["value"], p["role"])
+            grouped.setdefault(key, dict(p))
+            networks.setdefault(key, set()).add(p.get("network", ""))
+        for key, entry in grouped.items():
+            seen = networks[key]
+            entry["network"] = next(iter(seen)) if len(seen) == 1 else ""
+        return grouped.values()
 
     roles = match.filter.roles
     matched: list[dict[str, Any]] = []
@@ -361,7 +375,10 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         found: dict[str, Any] = {"asked": _asked(term), "in": places}
         if here:
             shown = [
-                (str(Identity(one["scheme"], one["value"])), one["role"])
+                (
+                    str(Identity(one["scheme"], one["value"], one.get("network", ""))),
+                    one["role"],
+                )
                 for one in public_roles(here)
             ]
             by_name = any(one in term.called for one, _ in shown)
@@ -373,16 +390,20 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         matched.append(
             {"asked": f"{part.name}:{_shown(part)}", "in": ["correction" if changed else "field"]}
         )
-    identities = [
-        {
-            "id": str(Identity(one["scheme"], one["value"])),
-            "scheme": one["scheme"],
-            "value": one["value"],
-            "name": named.get(str(Identity(one["scheme"], one["value"]))),
-            "role": one["role"],
-        }
-        for one in public_roles(who)
-    ]
+    identities = []
+    for one in public_roles(who):
+        network = one.get("network", "")
+        identities.append(
+            {
+                "id": str(Identity(one["scheme"], one["value"], network)),
+                "scheme": one["scheme"],
+                "value": one["value"],
+                "network": network,
+                "name": matching.name_for(named, one["scheme"], one["value"], network),
+                "stored": matching.stored_for(named, one["scheme"], one["value"], network),
+                "role": one["role"],
+            }
+        )
     order = {
         "device": 0,
         "sender": 1,
@@ -455,6 +476,7 @@ async def _uses(
     *,
     grouped: bool = False,
     direct: bool = False,
+    dedupe: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Count each public identity once per role and kind, across its network parties."""
     whole, rest, values = _hours(given.start, given.end)
@@ -464,7 +486,7 @@ async def _uses(
         rest = """(%(_start)s::timestamptz IS NULL OR x.t>=%(_start)s)
             AND (%(_end)s::timestamptz IS NULL OR x.t<%(_end)s)"""
     discount = ""
-    if grouped:
+    if grouped or dedupe:
         targets = "SELECT event_id FROM event_party WHERE party_id=ANY(%(_parties)s)"
         readings = await tunings.readings(conn, targets, None)
         discount = f"""UNION ALL SELECT n.public_id,x.role,g.kind,1-count(DISTINCT g.id) FROM ({readings}) g
@@ -542,12 +564,33 @@ async def _named(conn: AsyncConnection, match: Match) -> int | None:
     people = {one.party: one for term in match.terms for one in term.people}
     if (
         not _only(given, "identities", "roles", "kinds")
-        or len(people) != 1
+        or len(match.terms) != 1  # two identity filters must both fit the same item
+        or not people
         or any(one.number is None for one in people.values())
         or (await _behind(conn, summaries.PARTIES))[0]
     ):
         return None
-    uses = next(iter((await _uses(conn, list(people.values()), given)).values()), [])
+    keys = {(one.scheme, one.value) for one in people.values()}
+    if len(keys) != 1:
+        return None
+    scheme, value = next(iter(keys))
+    scoped = any(Identity.parse(who.id).network for who in given.identities if who.id)
+    if scoped:
+        uses = next(
+            iter((await _uses(conn, list(people.values()), given, direct=True)).values()), []
+        )
+    else:
+        [public] = await _dicts(
+            conn,
+            """SELECT id FROM viewer_derived.identity
+            WHERE scheme=%(scheme)s AND value=%(value)s AND network='' LIMIT 1""",
+            {"scheme": scheme, "value": value},
+        )
+        included = [
+            Person(one.party, public["id"], one.scheme, one.value, one.name, "")
+            for one in people.values()
+        ]
+        uses = next(iter((await _uses(conn, included, given)).values()), [])
     uses = [
         one
         for one in uses
@@ -677,28 +720,90 @@ async def count(
 async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> dict[str, Any]:
     """The identities that a filter means, each with its items by role and kind in this time.
 
-    Schemes stay distinct. Networks share a public identity. Only the time of the filter counts here.
+    Schemes stay distinct. An unscoped query combines networks into one public identity, while a
+    scoped identity asks for just that network. Only the time of the filter counts here.
     """
     match = await matching.compile(conn, given)
     parties = {one.party: one for term in match.terms for one in term.people}
-    people = {one.id: one for one in parties.values()}
-    shown = sorted(people.values(), key=lambda one: (one.scheme, one.value))[:most]
-    selected = {one.id for one in shown}
-    included = [one for one in parties.values() if one.id in selected]
+    scoped = any(Identity.parse(who.id).network for who in given.identities if who.id)
+    if scoped:
+        people = {one.id: one for one in parties.values()}
+        shown = sorted(people.values(), key=lambda one: (one.scheme, one.value))[:most]
+        selected = {one.id for one in shown}
+        included = [one for one in parties.values() if one.id in selected]
+        grouped = False
+        direct = True
+    else:
+        keys = sorted({(one.scheme, one.value) for one in parties.values()})
+        numbers: dict[tuple[str, str], int | None] = dict.fromkeys(keys)
+        if keys:
+            rows = await conn.execute(
+                """SELECT scheme,value,id FROM viewer_derived.identity
+                WHERE network='' AND (scheme,value) IN (SELECT * FROM unnest(%s::text[],%s::text[]))""",
+                ([key[0] for key in keys], [key[1] for key in keys]),
+            )
+            numbers.update({(scheme, value): number async for scheme, value, number in rows})
+        public_ids = [str(Identity(scheme, value)) for scheme, value in keys]
+        named = await matching.names(conn, public_ids) if public_ids else {}
+        public: dict[str, matching.Person] = {}
+        for scheme, value in keys:
+            public[str(Identity(scheme, value))] = matching.Person(
+                min(
+                    one.party
+                    for one in parties.values()
+                    if (one.scheme, one.value) == (scheme, value)
+                ),
+                numbers[scheme, value],
+                scheme,
+                value,
+                matching.name_for(named, scheme, value),
+                "",
+                matching.stored_for(named, scheme, value),
+            )
+        shown = sorted(public.values(), key=lambda one: (one.scheme, one.value))[:most]
+        selected = {one.id for one in shown}
+        included = [
+            matching.Person(
+                one.party,
+                public[str(Identity(one.scheme, one.value))].number,
+                one.scheme,
+                one.value,
+                public[str(Identity(one.scheme, one.value))].name,
+                "",
+                public[str(Identity(one.scheme, one.value))].stored,
+            )
+            for one in parties.values()
+            if str(Identity(one.scheme, one.value)) in selected
+        ]
+        grouped = True
+        direct = False
     behind, state = await _behind(conn, summaries.PARTIES)
-    uses = await _uses(conn, included, given, grouped=not behind, direct=behind) if included else {}
+    uses = (
+        await _uses(
+            conn,
+            included,
+            given,
+            grouped=grouped and not behind,
+            direct=direct or behind,
+            dedupe=scoped and not behind,
+        )
+        if included
+        else {}
+    )
     return {
         "identities": [
             {
                 "id": one.id,
                 "scheme": one.scheme,
                 "value": one.value,
+                "network": one.network,
                 "name": one.name,
+                "stored": one.stored,
                 "uses": uses.get(one.id, []),
             }
             for one in shown
         ],
-        "more": len(people) > most,
+        "more": len(public if not scoped else people) > most,
         "state": "stale" if behind else "exact",
         **state,
     }

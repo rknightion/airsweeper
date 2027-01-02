@@ -140,7 +140,12 @@ def test_public_event_projections(world: World, view: str) -> None:
     span = {"from": "2025-01-01T09:00:00Z", "to": "2025-01-01T12:00:00Z"}
     if view == "calls":
         choices = client.get("/api/v1/calls/choices").json()["radios"]
-        assert [(p["value"], p["calls"]) for p in choices] == [("EX-B", 3), ("EX-A", 2)]
+        # Scoped choices keep their network so independently saved scoped names display.
+        assert [(p["id"], p["calls"]) for p in choices] == [
+            ("dmr-radio:one:EX-B", 3),
+            ("dmr-radio:one:EX-A", 2),
+            ("dmr-radio:two:EX-A", 2),
+        ]
     elif view == "rank":
         [winner] = get(client, "identities", 200, limit=1, **span)["identities"]
         assert winner["identity"]["value"] == "EX-B"

@@ -83,12 +83,12 @@ _CARDS = (
     .replace("{key_source}", content.KEY_SOURCE)
 )
 # One call for each speaker is enough to know who it is, however long they talked.
-_PEOPLE = """SELECT o.id,o.first,q.scheme,q.value,x.role FROM (
+_PEOPLE = """SELECT o.id,o.first,q.scheme,q.value,q.network,x.role FROM (
         SELECT m.conversation AS id,min(m.ordinal) AS first,min(m.call) AS call FROM {members} m
             WHERE m.conversation=ANY(%(_groups)s) GROUP BY m.conversation,m.speaker
         UNION ALL SELECT 'call '||one,0,one FROM unnest(%(_alone)s::bigint[]) one) o
     JOIN event_party x ON x.event_id=o.call JOIN party q ON q.id=x.party_id
-    ORDER BY o.id,o.first,x.role,q.scheme,q.value"""
+    ORDER BY o.id,o.first,x.role,q.scheme,q.value,q.network"""
 _NO_MEMBERS = """(SELECT NULL::text AS conversation,NULL::int AS ordinal,NULL::bigint AS call,
     NULL::bigint AS copy_of,NULL::text AS speaker,NULL::float8 AS gap_seconds WHERE false)"""
 
@@ -333,7 +333,7 @@ async def _cards(
     talkgroups = [
         next(
             (
-                str(search.Identity(one["scheme"], one["value"]))
+                str(search.Identity(one["scheme"], one["value"], one["network"]))
                 for one in people.get(name, [])
                 if one["role"] == "group"
             ),
@@ -378,8 +378,15 @@ def _card(
     speakers: dict[str, dict[str, Any]] = {}
     to = None
     for one in people:
-        who = search.Identity(one["scheme"], one["value"])
-        said = {"id": str(who), "value": who.value, "name": named.get(str(who))}
+        who = search.Identity(one["scheme"], one["value"], one["network"])
+        said = {
+            "id": str(who),
+            "scheme": who.scheme,
+            "value": who.value,
+            "network": who.network,
+            "name": matching.name_for(named, who.scheme, who.value, who.network),
+            "stored": matching.stored_for(named, who.scheme, who.value, who.network),
+        }
         if one["role"] in ("sender", "source", "device"):
             speakers.setdefault(str(who), said)
         elif one["role"] in ("group", "receiver") and not to:

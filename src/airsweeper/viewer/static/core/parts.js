@@ -1,6 +1,9 @@
 // Small shared parts. Each returns an element.
+import { link } from "./address.js";
 import { h } from "./dom.js";
+import { askName } from "./editing.js";
 import { icon } from "./icons.js";
+import { roleName } from "./names.js";
 
 /**
  * cls: main, small, link, tiny, pill, icon or danger. name: a fixed name for this control, so that
@@ -154,3 +157,35 @@ export const facts = (list) =>
     .map(([name, value]) => h("div", {}, h("dt", {}, name), h("dd", {}, value))));
 
 export const note = (...children) => h("div", { class: "note-box" }, children);
+
+
+function partyParts(who) {
+  if (who.scheme) return { scheme: who.scheme, network: who.network || "", value: who.value || "" };
+  try {
+    const parts = String(who.id || "").split(":").map(decodeURIComponent);
+    if (parts.length === 3 && parts[0] && parts[2]) return { scheme: parts[0], network: parts[1], value: parts[2] };
+  } catch {
+    // Fall back to the stored fields below.
+  }
+  return { scheme: who.scheme || "", network: who.network || "", value: who.value || who.id || "" };
+}
+
+/**
+ * A shared identity chip: [Role badge] Name (ID), or ID when unnamed. It links to the identity
+ * and offers inline Name/Rename when writable. plain keeps it non-interactive inside a row button.
+ */
+export function partyChip(who, { role, writable = false, onNamed, plain = false, href, labelClass } = {}) {
+  if (!who) return null;
+  const parts = partyParts(who);
+  const id = who.id || `${encodeURIComponent(parts.scheme)}:${encodeURIComponent(parts.network)}:${encodeURIComponent(parts.value)}`;
+  const info = { ...who, ...parts, id };
+  const label = info.name ? `${info.name} (${info.value})` : info.value;
+  const name = plain
+    ? h("span", { class: labelClass ? `party-name ${labelClass}` : "party-name" }, label)
+    : anchor(label, href || link("identity", { filters: { id } }), { cls: labelClass || "" });
+  return h("span", { class: "party-chip", "data-party": id },
+    role && badge(roleName(role, parts.scheme)),
+    name,
+    writable && !plain && button(info.name ? "Rename" : "Name", onNamed || (() => askName(info)),
+      { cls: "link small", name: `name ${id}`, aria: `${info.name ? "Rename" : "Name"} ${label}` }));
+}

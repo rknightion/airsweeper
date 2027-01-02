@@ -85,6 +85,7 @@ async def show(request: Request) -> JSONResponse:
             "titles": titles,
             "also_identities": same,
             "sort": "newest" if sort == "-t" else sort,
+            "writable": bool(request.app.state.settings.edit_dsn),
             **found,
         }
     )

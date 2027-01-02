@@ -100,12 +100,15 @@ _ROWS: LiteralString = """INSERT INTO viewer_derived.search_item(recording,uid,e
     FROM wanted e JOIN radio.recording r ON r.id=e.recording_id
     LEFT JOIN radio.protocol p ON p.id=e.protocol_id LEFT JOIN radio.call c ON c.event_id=e.id
     {fields} {labels}
-    LEFT JOIN LATERAL (SELECT array_agg(i.id ORDER BY i.id) AS ids,
-            array_agg(i.value ORDER BY i.id) AS found,
-            array_agg(i.name ORDER BY i.id) FILTER (WHERE i.name IS NOT NULL) AS names
-        FROM (SELECT DISTINCT q.scheme,q.value FROM radio.event_party x
+    LEFT JOIN LATERAL (SELECT array_agg(DISTINCT coalesce(u.id,i.id) ORDER BY coalesce(u.id,i.id)) AS ids,
+            array_agg(DISTINCT i.value ORDER BY i.value) AS found,
+            array_agg(DISTINCT coalesce(i.name,u.name) ORDER BY coalesce(i.name,u.name))
+                FILTER (WHERE coalesce(i.name,u.name) IS NOT NULL) AS names
+        FROM (SELECT DISTINCT q.scheme,q.value,q.network FROM radio.event_party x
             JOIN radio.party q ON q.id=x.party_id WHERE x.event_id=e.id) people
-        JOIN viewer_derived.identity i USING(scheme,value)) w ON true"""
+        JOIN viewer_derived.identity i USING(scheme,value,network)
+        LEFT JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value
+            AND u.network='') w ON true"""
 # Only what was said. The loader's joined text also has a heading and the name of each model, and a
 # word of those would match every call. A joined text without its models comes from an older load.
 _JOINED: LiteralString = r"""(SELECT string_agg(CASE WHEN d.text LIKE 'automatic, may contain mistakes'||chr(10)||'%%'
@@ -272,28 +275,40 @@ async def _names(conn: AsyncConnection) -> None:
             who = Identity.parse(text)
         except Problem:
             continue
-        # The search copy does not know networks yet, so such a name could reach a stranger.
-        if not who.network:
-            given[who.scheme, who.value] = name
+        given[who.scheme, who.value, who.network] = name
     values = {
-        "schemes": [scheme for scheme, _ in given],
-        "values": [value for _, value in given],
+        "schemes": [scheme for scheme, _, _ in given],
+        "values": [value for _, value, _ in given],
+        "networks": [network for _, _, network in given],
         "names": list(given.values()),
     }
     await conn.execute(
-        """INSERT INTO viewer_derived.identity(scheme,value)
-        SELECT * FROM unnest(%(schemes)s::text[],%(values)s::text[]) g(scheme,value)
+        """INSERT INTO viewer_derived.identity(scheme,value,network)
+        SELECT * FROM unnest(%(schemes)s::text[],%(values)s::text[],%(networks)s::text[])
+            g(scheme,value,network)
         WHERE NOT EXISTS(SELECT FROM viewer_derived.identity i
-            WHERE i.scheme=g.scheme AND i.value=g.value) ON CONFLICT DO NOTHING""",
+            WHERE i.scheme=g.scheme AND i.value=g.value AND i.network=g.network)
+        ON CONFLICT DO NOTHING""",
         values,
     )
     await conn.execute(
         """UPDATE viewer_derived.identity i SET name=g.name,
             rename_below=(SELECT max(id)+1 FROM viewer_derived.search_item)
         FROM viewer_derived.identity o
-        LEFT JOIN unnest(%(schemes)s::text[],%(values)s::text[],%(names)s::text[]) g(scheme,value,name)
-            USING(scheme,value)
+        LEFT JOIN unnest(%(schemes)s::text[],%(values)s::text[],%(networks)s::text[],
+            %(names)s::text[]) g(scheme,value,network,name)
+            USING(scheme,value,network)
         WHERE i.id=o.id AND o.name IS DISTINCT FROM g.name""",
+        values,
+    )
+    await conn.execute(
+        """UPDATE viewer_derived.identity i
+        SET rename_below=(SELECT max(id)+1 FROM viewer_derived.search_item)
+        FROM unnest(%(schemes)s::text[],%(values)s::text[],%(networks)s::text[]) g(scheme,value,network)
+        WHERE g.network='' AND i.network<>'' AND i.scheme=g.scheme AND i.value=g.value
+            AND NOT EXISTS(SELECT FROM unnest(%(schemes)s::text[],%(values)s::text[],
+                %(networks)s::text[]) s(scheme,value,network)
+                WHERE s.scheme=i.scheme AND s.value=i.value AND s.network=i.network)""",
         values,
     )
 
@@ -311,11 +326,23 @@ async def rename(conn: AsyncConnection) -> bool:
     who, below = row
     done = await (
         await conn.execute(
-            """WITH these AS (SELECT id FROM viewer_derived.search_item
-                WHERE who @> ARRAY[%(who)s::bigint] AND id<%(below)s ORDER BY id DESC LIMIT %(most)s),
+            """WITH target AS (
+                SELECT DISTINCT coalesce(u.id,i.id) AS id
+                FROM viewer_derived.identity i
+                LEFT JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value
+                    AND u.network=''
+                WHERE i.id=%(who)s),
+            these AS (SELECT s.id FROM viewer_derived.search_item s JOIN target t ON s.who @> ARRAY[t.id]
+                WHERE s.id<%(below)s ORDER BY s.id DESC LIMIT %(most)s),
             put AS (UPDATE viewer_derived.search_item s SET names=ARRAY(
-                SELECT i.name FROM viewer_derived.identity i
-                WHERE i.id=ANY(s.who) AND i.name IS NOT NULL ORDER BY i.id)
+                SELECT DISTINCT coalesce(i.name,u.name) FROM radio.event e
+                JOIN radio.event_party x ON x.event_id=e.id
+                JOIN radio.party p ON p.id=x.party_id
+                JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value
+                    AND i.network=p.network
+                LEFT JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value
+                    AND u.network=''
+                WHERE e.id=s.event AND coalesce(i.name,u.name) IS NOT NULL ORDER BY 1)
                 FROM these WHERE s.id=these.id)
             SELECT count(*),min(id) FROM these""",
             {"who": who, "below": below, "most": BATCH},

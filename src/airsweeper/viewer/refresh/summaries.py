@@ -43,7 +43,7 @@ async def _channels(conn: AsyncConnection) -> None:
 # The items of the recording are read first, and then the names of each. As a plain join, PostgreSQL
 # can start from the few identities and go through every item that they ever had, or read all links.
 def people(what: LiteralString = "NULL::text") -> LiteralString:
-    """One row per item and public identity, even if several networks supplied the roles."""
+    """One row per item and public identity, combining networks for the hourly summaries."""
     return f"""heard AS MATERIALIZED (SELECT e.id,date_trunc('hour',e.t) AS hour,e.t,
     e.kind::text AS kind,{what} AS what,x.role,x.party_id FROM radio.event e CROSS JOIN LATERAL
         (SELECT role,party_id FROM radio.event_party WHERE event_id=e.id OFFSET 0) x
@@ -52,7 +52,7 @@ def people(what: LiteralString = "NULL::text") -> LiteralString:
     FROM (SELECT DISTINCT party_id FROM heard) h
     CROSS JOIN LATERAL (SELECT scheme,value FROM radio.party WHERE id=h.party_id OFFSET 0) p
     CROSS JOIN LATERAL (SELECT id FROM viewer_derived.identity
-        WHERE scheme=p.scheme AND value=p.value OFFSET 0) i),
+        WHERE scheme=p.scheme AND value=p.value AND network='' OFFSET 0) i),
     people AS MATERIALIZED (SELECT h.id,h.hour,h.t,h.kind,h.what,i.id AS identity,i.scheme,
         array_agg(DISTINCT h.role ORDER BY h.role) AS roles
         FROM heard h JOIN known i USING(party_id) GROUP BY 1,2,3,4,5,6,7)"""

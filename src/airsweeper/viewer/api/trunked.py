@@ -55,8 +55,8 @@ _CODES = frozenset({"slot", "colour", "opcode", "manufacturer"})
 
 
 def _parties(monthly: bool) -> LiteralString:
-    return f"""(SELECT jsonb_agg(a ORDER BY role,scheme,value) FROM (
-        SELECT p.scheme,p.value,CASE WHEN x.role='address' AND {hours.receive(monthly)}
+    return f"""(SELECT jsonb_agg(a ORDER BY role,scheme,value,network) FROM (
+        SELECT p.scheme,p.value,p.network,CASE WHEN x.role='address' AND {hours.receive(monthly)}
             THEN 'destination' ELSE x.role END AS role
         FROM event_party x JOIN party p ON p.id=x.party_id
         WHERE x.event_id=e.id AND {hours.WHO}) a)"""
@@ -189,15 +189,12 @@ def _scope(
     for name, schemes in _ID_FILTERS.items():
         if identity := (group if name == "group" else asked.get(name)):
             who = Identity.parse(identity)
-            if who.network:
-                raise Problem(
-                    "no_network",
-                    "Leave the network in the identity empty. Use Network to filter it.",
-                )
             values[f"{name}_scheme"], values[f"{name}_value"] = who.scheme, who.value
+            values[f"{name}_network"] = who.network
             lookup = "viewer_derived.identity" if hourly else "party"
             person = f"""SELECT p.id FROM {lookup} p WHERE p.scheme=%({name}_scheme)s
-                AND p.value=%({name}_value)s AND {schemes}"""
+                AND p.value=%({name}_value)s
+                AND (%({name}_network)s='' OR p.network=%({name}_network)s) AND {schemes}"""
             if name in ("sender", "recipient"):
                 pair.append(f"{name} IN ({person})")
             elif hourly:
@@ -206,6 +203,7 @@ def _scope(
                 conditions.append(
                     f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id IN ({person}) OFFSET 0)"
                 )
+    values["public"] = not any(values.get(f"{name}_network") for name in _ID_FILTERS)
     if pair:
         directed = " AND ".join(pair)
         direction: LiteralString = "sender<>recipient"
@@ -215,7 +213,7 @@ def _scope(
         conditions.append(
             f"({direction} AND {directed})"
             if hourly
-            else f"EXISTS(SELECT FROM ({hours.people(monthly)}) pair WHERE {direction} AND {directed})"
+            else f"EXISTS(SELECT FROM ({hours.people(monthly, scoped=not values['public'])}) pair WHERE {direction} AND {directed})"
         )
     return " AND ".join(conditions), values
 
@@ -261,7 +259,10 @@ async def _read(request: Request) -> AsyncGenerator[AsyncConnection]:
 
 
 def _person(row: dict[str, Any]) -> dict[str, Any]:
-    return {"id": str(Identity(row["scheme"], row["value"])), "value": row["value"]}
+    return {
+        "id": str(Identity(row["scheme"], row["value"], row.get("network") or "")),
+        "value": row["value"],
+    }
 
 
 _SIGNALLING = (
@@ -334,8 +335,9 @@ async def _window(
             value = values[f"{key}_value"]
             parties = await _rows(
                 conn,
-                f"SELECT p.id FROM party p WHERE p.scheme=%(scheme)s AND p.value=%(value)s AND {_ID_FILTERS[key]}",
-                {"scheme": scheme, "value": value},
+                f"""SELECT p.id FROM party p WHERE p.scheme=%(scheme)s AND p.value=%(value)s
+                AND (%(network)s='' OR p.network=%(network)s) AND {_ID_FILTERS[key]}""",
+                {"scheme": scheme, "value": value, "network": values.get(f"{key}_network", "")},
             )
             if parties:
                 people = [Person(row["id"], None, scheme, value, None) for row in parties]
@@ -545,6 +547,8 @@ async def items(request: Request) -> JSONResponse:
             _signalling(row)
             row["recording"] = row["recording"].hex
             roles = row.pop("people") or []
+            if values.get("public"):
+                roles = [{**person, "network": ""} for person in roles]
             protocol = row.pop("protocol")
             row["protocol"] = protocol
             row["system"] = hours.PROTOCOLS[protocol]
@@ -672,7 +676,22 @@ async def _overview(
     """Share filtered hours or selected events, and count each archive projection once."""
     if scope:
         channels = "scoped e"
-        people = "scoped e CROSS JOIN LATERAL unnest(e.who) x(party_id)"
+        if values.get("public"):
+            if _lookup(values) == "party":
+                people = """scoped e CROSS JOIN LATERAL (
+                    SELECT DISTINCT ON (i.scheme,i.value) i.id AS party_id
+                    FROM unnest(e.who) x(party_id)
+                    JOIN party i ON i.id=x.party_id
+                    ORDER BY i.scheme,i.value,i.id) x"""
+            else:
+                people = """scoped e CROSS JOIN LATERAL (
+                    SELECT DISTINCT coalesce(u.id,i.id) AS party_id
+                    FROM unnest(e.who) x(party_id)
+                    JOIN viewer_derived.identity i ON i.id=x.party_id
+                    LEFT JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value
+                        AND u.network='') x"""
+        else:
+            people = "scoped e CROSS JOIN LATERAL unnest(e.who) x(party_id)"
     else:
         scope = f"""WITH totals AS MATERIALIZED (
             SELECT * FROM viewer_derived.trunked_total e WHERE {_current(values)}
@@ -687,22 +706,23 @@ async def _overview(
             SELECT freq_hz,system,{_ACTIVITY},{_CLEAR_CALLS} FROM {channels} GROUP BY 1,2),
         people AS (
             SELECT CASE WHEN {hours.GROUP} THEN 'groups' ELSE 'handsets' END AS part,
-                p.scheme,p.value,{_PERSON_ACTIVITY} FROM {people} JOIN {_lookup(values)} p ON p.id=party_id
-            WHERE {hours.WHO} GROUP BY 1,2,3),
+                p.scheme,p.value,CASE WHEN %(public)s THEN '' ELSE p.network END AS network,
+                {_PERSON_ACTIVITY} FROM {people} JOIN {_lookup(values)} p ON p.id=party_id
+            WHERE {hours.WHO} GROUP BY 1,2,3,4),
         ranked AS (
             SELECT *,count(*) OVER (PARTITION BY part) AS total,
-                row_number() OVER (PARTITION BY part ORDER BY {order},scheme,value) AS pos
+                row_number() OVER (PARTITION BY part ORDER BY {order},scheme,value,network) AS pos
             FROM people)
         (SELECT 'channels' AS part,freq_hz,system,events,first,last,frames,calls,clear_calls,
-            NULL::text AS scheme,NULL::text AS value,NULL::bigint AS encrypted,
+            NULL::text AS scheme,NULL::text AS value,NULL::text AS network,NULL::bigint AS encrypted,
             count(*) OVER () AS total,sum(events) OVER ()::bigint AS all_events,
             sum(frames) OVER ()::bigint AS all_frames,(SELECT count(DISTINCT system) FROM channels) AS systems
             FROM channels ORDER BY {order},freq_hz,system LIMIT %(most)s)
         UNION ALL
         SELECT part,NULL,NULL,events,first,last,frames,calls,NULL::bigint AS clear_calls,
-            scheme,value,encrypted,total,NULL,NULL,NULL
+            scheme,value,network,encrypted,total,NULL,NULL,NULL
         FROM ranked WHERE pos<=%(most)s
-        ORDER BY part,{order},freq_hz,system,scheme,value""",
+        ORDER BY part,{order},freq_hz,system,scheme,value,network""",
         values,
     )
     result: dict[str, Any] = {"events": 0, "frames": 0, "systems": 0}
@@ -739,26 +759,35 @@ def _person_rank(
     detailed: bool,
 ) -> LiteralString:
     schemes = hours.GROUP if view == "groups" else hours.RADIO
-    people = "CROSS JOIN LATERAL unnest(e.who) x(party_id)" if expanded else ""
-    source = f"scoped e {people} JOIN {_lookup(values)} p ON p.id=party_id WHERE {schemes}"
+    if expanded and values.get("public"):
+        source = f"""scoped e CROSS JOIN LATERAL (
+            SELECT DISTINCT p.scheme,p.value,''::text AS network
+            FROM unnest(e.who) x(party_id)
+            JOIN {_lookup(values)} p ON p.id=x.party_id
+            WHERE {schemes}) p"""
+    else:
+        people = "CROSS JOIN LATERAL unnest(e.who) x(party_id)" if expanded else ""
+        source = f"scoped e {people} JOIN {_lookup(values)} p ON p.id=party_id WHERE {schemes}"
     if view == "groups" and detailed:
         # Report an observed channel and its system, preferring voice traffic to
         # other activity. Keep exact frequencies and break ties the same way on
         # live rows and saved hours. Counts still include every channel used.
         primary = "ORDER BY calls DESC,events DESC,freq_hz,system"
         return f"""{scoped}, tuned AS (
-            SELECT p.scheme,p.value,e.freq_hz,e.system,{_PERSON_ACTIVITY},{_CLEAR_CALLS}
-            FROM {source} GROUP BY 1,2,3,4)
-            SELECT scheme,value,sum(events)::bigint AS events,min(first) AS first,max(last) AS last,
+            SELECT p.scheme,p.value,CASE WHEN %(public)s THEN '' ELSE p.network END AS network,
+                e.freq_hz,e.system,{_PERSON_ACTIVITY},{_CLEAR_CALLS}
+            FROM {source} GROUP BY 1,2,3,4,5)
+            SELECT scheme,value,network,sum(events)::bigint AS events,min(first) AS first,max(last) AS last,
                 sum(frames)::bigint AS frames,sum(calls)::bigint AS calls,
                 sum(encrypted)::bigint AS encrypted,sum(clear_calls)::bigint AS clear_calls,
                 (array_agg(freq_hz {primary}))[1] AS freq_hz,(array_agg(system {primary}))[1] AS system,
-                count(*) OVER () AS total FROM tuned GROUP BY 1,2
-            ORDER BY {order},scheme,value LIMIT %(most)s"""
+                count(*) OVER () AS total FROM tuned GROUP BY 1,2,3
+            ORDER BY {order},scheme,value,network LIMIT %(most)s"""
     detail = f",{_CLEAR_CALLS}" if detailed else ""
-    return f"""{scoped} SELECT p.scheme,p.value,{_PERSON_ACTIVITY}{detail},
+    return f"""{scoped} SELECT p.scheme,p.value,
+        CASE WHEN %(public)s THEN '' ELSE p.network END AS network,{_PERSON_ACTIVITY}{detail},
         count(*) OVER () AS total FROM {source}
-        GROUP BY 1,2 ORDER BY {order},scheme,value LIMIT %(most)s"""
+        GROUP BY 1,2,3 ORDER BY {order},scheme,value,network LIMIT %(most)s"""
 
 
 async def _rank(
@@ -785,7 +814,7 @@ async def _rank(
         rows = await _rows(conn, query, values)
         for row in rows:
             row["who"] = _person(row)
-            del row["scheme"], row["value"]
+            del row["scheme"], row["value"], row["network"]
         await _channel_names(conn, rows)
         await _name(conn, [row["who"] for row in rows])
     elif view == "affiliations":
@@ -794,40 +823,59 @@ async def _rank(
         rows = await _rows(
             conn,
             f"""{scoped}, latest AS (
-                SELECT DISTINCT ON (sender) sender,p.scheme,p.value,e.last_t AS last
+                SELECT DISTINCT ON (sender) sender,p.scheme,p.value,p.network,e.last_t AS last
                 FROM scoped e JOIN {_lookup(values)} p ON p.id=e.recipient
                 WHERE sender<>recipient AND {hours.GROUP}
-                ORDER BY sender,e.last_t DESC,p.scheme,p.value)
-            SELECT a.scheme AS unit_scheme,a.value AS unit_value,l.scheme,l.value,l.last,
+                ORDER BY sender,e.last_t DESC,p.scheme,p.value,p.network)
+            SELECT a.scheme AS unit_scheme,a.value AS unit_value,
+                CASE WHEN %(public)s THEN '' ELSE a.network END AS unit_network,
+                l.scheme,l.value,CASE WHEN %(public)s THEN '' ELSE l.network END AS network,l.last,
                 count(*) OVER () AS total FROM latest l JOIN {_lookup(values)} a ON a.id=l.sender
-            ORDER BY {order},unit_scheme,unit_value LIMIT %(most)s""",
+            ORDER BY {order},unit_scheme,unit_value,unit_network LIMIT %(most)s""",
             values,
         )
         for row in rows:
             row["unit"] = _person(
-                {"scheme": row.pop("unit_scheme"), "value": row.pop("unit_value")}
+                {
+                    "scheme": row.pop("unit_scheme"),
+                    "value": row.pop("unit_value"),
+                    "network": row.pop("unit_network"),
+                }
             )
             row["talkgroup"] = _person(row)
-            del row["scheme"], row["value"]
+            del row["scheme"], row["value"], row["network"]
         await _name(conn, [row[side] for row in rows for side in ("unit", "talkgroup")])
     else:  # pairs
+        # The pair key is public unless a network filter asks for scoped parties.
         rows = await _rows(
             conn,
             f"""{scoped}, counted AS (
             SELECT sender,recipient,e.kind,{_COUNT} FROM scoped e
             WHERE sender<>recipient GROUP BY 1,2,3)
-            SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
-                sum(events)::bigint AS events,kind::text,min(first) AS first,max(last) AS last,
-                count(*) OVER () AS total
+            SELECT a.scheme,a.value,
+                CASE WHEN %(public)s THEN '' ELSE a.network END AS network,
+                b.scheme AS to_scheme,b.value AS to_value,
+                CASE WHEN %(public)s THEN '' ELSE b.network END AS to_network,
+                sum(events)::bigint AS events,kind::text,
+                min(first) AS first,max(last) AS last,count(*) OVER () AS total
             FROM counted JOIN {_lookup(values)} a ON a.id=sender JOIN {_lookup(values)} b ON b.id=recipient
-            GROUP BY a.scheme,a.value,b.scheme,b.value,kind
-            ORDER BY {order},a.scheme,a.value,b.scheme,b.value,counted.kind LIMIT %(most)s""",
+            GROUP BY 1,2,3,4,5,6,counted.kind
+            HAVING a.scheme<>b.scheme OR a.value<>b.value
+                OR (CASE WHEN %(public)s THEN '' ELSE a.network END)<>(CASE WHEN %(public)s THEN '' ELSE b.network END)
+            ORDER BY {order},a.scheme,a.value,network,b.scheme,b.value,to_network,counted.kind
+            LIMIT %(most)s""",
             values,
         )
         for row in rows:
             row["from"] = _person(row)
-            row["to"] = _person({"scheme": row.pop("to_scheme"), "value": row.pop("to_value")})
-            del row["scheme"], row["value"]
+            row["to"] = _person(
+                {
+                    "scheme": row.pop("to_scheme"),
+                    "value": row.pop("to_value"),
+                    "network": row.pop("to_network"),
+                }
+            )
+            del row["scheme"], row["value"], row["network"]
         await _name(conn, [row[side] for row in rows for side in ("from", "to")])
     if view == "channels":
         await _channel_names(conn, rows)
@@ -850,15 +898,18 @@ async def _counts(
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
     extra = _META.keys() - {"slot", "kind", "frame", "activity"}
+    # Stored direction endpoints are public ids, so a scoped party filter must walk events.
+    scoped_party = any(values.get(f"{name}_network") for name in _ID_FILTERS)
     if (
-        not any(asked.get(name) for name in ("after", "before", "through"))
+        not scoped_party
+        and not any(asked.get(name) for name in ("after", "before", "through"))
         and not extra.intersection(values)
         and await refresh.existing(conn, "viewer_derived.trunked_hour")
     ):
         whole = (
             not channel_detail
             and not asked.get("system")
-            and values.keys() <= {"protocols", "most", "systems"}
+            and values.keys() <= {"protocols", "most", "systems", "public"}
             and await refresh.existing(conn, "viewer_derived.trunked_total")
             and not await _stale_channel_totals(conn)
         )
@@ -926,7 +977,7 @@ async def _counts(
         detail = f",{hours.activity(monthly)} AS activity"
     elif view in ("overview", "groups", "handsets", "pairs", "affiliations"):
         detail = ",people.*"
-        join = f"CROSS JOIN LATERAL ({hours.people(monthly)}) people"
+        join = f"CROSS JOIN LATERAL ({hours.people(monthly, scoped=not values.get('public', True))}) people"
     return (
         f"""WITH scoped AS (SELECT e.t AS first_t,e.t AS last_t,1 AS n,e.freq_hz,
         e.kind,e.encrypted,e.frame_type,%(systems)s::jsonb->>p.name AS system{detail}
@@ -984,6 +1035,7 @@ async def summary(request: Request) -> JSONResponse:
             **page,
             "count_state": "at least" if page["after"] or page.get("pending") else "exact",
             "as_of": stamp(datetime.now(UTC)),
+            "writable": bool(request.app.state.settings.edit_dsn),
         }
     )
 

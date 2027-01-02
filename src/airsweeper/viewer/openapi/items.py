@@ -44,7 +44,7 @@ _WITHIN = {"recording": REC | {"description": "Choose a recording if the key occ
 _PLACE = {"key": KEY, "recording": REC, "t": T, "receiver": nullable(S)}
 _AGE = {"loading": B, "refreshed": nullable(T)}
 _PERSON = {"id": S, "scheme": S, "value": S, "name": nullable(S)}
-_IDENTITY = _PERSON | {"network": nullable(S)}
+_IDENTITY = _PERSON | {"optional": {"network": nullable(S), "stored": nullable(S)}}
 _TALLY = {"events": I, "first": nullable(T), "last": nullable(T)}
 _ITEM_IDENTITIES = arr(obj(**_IDENTITY, **_TALLY, roles=arr(S)))
 _COUNTS = {"type": "object", "additionalProperties": I}
@@ -183,7 +183,14 @@ SCHEMAS = {
                 favourite=B,
             )
         ),
-        identities=arr(obj(**_PERSON, role=S, find=nullable(S))),
+        identities=arr(
+            obj(
+                **_PERSON,
+                role=S,
+                find=nullable(S),
+                optional={"network": nullable(S), "stored": nullable(S)},
+            )
+        ),
         texts=arr(obj(part=S, text=nullable(S), optional={"hidden": S})),
         transcripts=arr(
             obj(

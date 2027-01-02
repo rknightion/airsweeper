@@ -531,8 +531,11 @@ A loader that has the original SigMF sidecar and samples can attach them with
 `listen_capture.ingest`. A result alone needs neither. Each named pass needs a stable
 key for that run. An asset path is relative to its tier root. Replaying the import checks
 the sample digest and refuses a different file. Recording spans use UTC and exclude the
-end. Party numbers belong to a network when the reader supplies one. Unknown networks
-stay in their own group. Older viewer summaries still group by scheme and value.
+end. A party's network comes from the reader when supplied. Otherwise talkgroups derive a
+deterministic scope from their system, colour and frequency, RAN, NAC or WACN, MCC and MNC, or
+system where present; radios stay unscoped without an explicit network. A full
+`scheme:network:value` address selects one scope, while public views combine networks into the
+unscoped identity and prefer a scoped name before an unscoped fallback.
 
 The `listen sync` command reads one SQLite snapshot per source and transaction. It compares digests
 in batches, copies changed rows to staging tables and removes missing events after a complete scan.

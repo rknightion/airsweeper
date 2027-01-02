@@ -267,8 +267,9 @@ async def _channel_details(
     )
 
 
-_IDENTITY: LiteralString = """(SELECT id FROM viewer_derived.identity
-    WHERE scheme=%(scheme)s AND value=%(value)s)"""
+_IDENTITY: LiteralString = """ARRAY(SELECT id FROM viewer_derived.identity
+    WHERE scheme=%(scheme)s AND value=%(value)s
+    AND (%(network)s='' OR network=%(network)s))"""
 _DAY: LiteralString = """(CASE WHEN %(zone)s::text IS NOT NULL
     THEN (hour AT TIME ZONE %(zone)s)::date::text END)"""
 
@@ -297,14 +298,33 @@ def _public(row: dict[str, Any], prefix: str = "", *, scoped: bool = False) -> d
 
 
 async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
-    """Add the owner's names from the edits themselves, so that none is older than the last edit."""
+    """Add the owner's names, scoped-first display with the exact stored value beside it."""
+    keys: set[str] = set()
+    parts: list[tuple[dict[str, Any], str, str, str]] = []
+    for one in shown:
+        if "scheme" in one and "value" in one:
+            scheme, value, network = one["scheme"], one["value"], one.get("network", "")
+        else:
+            who = Identity.parse(one["id"])
+            scheme, value, network = who.scheme, who.value, who.network
+        parts.append((one, scheme, value, network))
+        keys.add(one["id"])
+        if network:
+            keys.add(str(Identity(scheme, value)))
+    if not keys:
+        return
     rows = await conn.execute(
         "SELECT identity,name FROM viewer.name WHERE identity=ANY(%s) ORDER BY at",
-        ([one["id"] for one in shown],),
+        (sorted(keys),),
     )
     names = dict(await rows.fetchall())
-    for one in shown:
-        one["name"] = names.get(one["id"])
+    for one, scheme, value, network in parts:
+        stored = names.get(one["id"])
+        one["stored"] = stored
+        name = stored
+        if name is None and network:
+            name = names.get(str(Identity(scheme, value)))
+        one["name"] = name
 
 
 # Network-specific queries start at one indexed radio.party instead of changing the meaning
@@ -323,7 +343,7 @@ async def _names(conn: AsyncConnection, scoped: bool) -> Jsonb:
             one = Identity.parse(key)
         except Problem:
             continue
-        if bool(one.network) == scoped and str(one) == key:
+        if (scoped or not one.network) and str(one) == key:
             names[one] = name
     return Jsonb(
         [
@@ -337,9 +357,9 @@ async def identities(conn: AsyncConnection, values: dict[str, Any]) -> list[dict
     """The busiest identities in this time, or in each day of it, with items by role and kind."""
     scope = bool(values["network"])
     table = "radio.party" if scope else "viewer_derived.identity"
-    network = "i.network" if scope else "''::text"
+    network = "i.network"
     order = _ORDER[values["sort"]]
-    only = f"AND identity={_IDENTITY}" if values["scheme"] is not None else ""
+    only = f"AND identity=ANY({_IDENTITY})" if values["scheme"] is not None else ""
     source = f"""SELECT hour,identity,roles,kind,events,first_t,last_t FROM viewer_derived.identity_hour
         WHERE hour>=%(start)s AND hour<%(end)s {only}"""
     if scope:
@@ -355,8 +375,13 @@ async def identities(conn: AsyncConnection, values: dict[str, Any]) -> list[dict
         SELECT {_DAY} AS day,s.identity,s.roles,s.kind,sum(s.events) AS events,
             min(s.first_t) AS first,max(s.last_t) AS last
         FROM source s JOIN {table} i ON i.id=s.identity
-        LEFT JOIN jsonb_to_recordset(%(names)s::jsonb) n(scheme text,value text,network text,name text)
-            ON (n.scheme,n.value,n.network)=(i.scheme,i.value,{network})
+        LEFT JOIN LATERAL (
+            SELECT n.name FROM jsonb_to_recordset(%(names)s::jsonb)
+                n(scheme text,value text,network text,name text)
+            WHERE n.scheme=i.scheme AND n.value=i.value
+                AND (n.network={network} OR (n.network='' AND {network}<>''))
+            ORDER BY (n.network={network}) DESC, n.network DESC LIMIT 1
+        ) n ON true
         WHERE (%(kind_scheme)s='' OR i.scheme=%(kind_scheme)s)
           AND (%(role)s='' OR s.roles @> ARRAY[%(role)s::text])
           AND (%(named)s='' OR (n.name IS NOT NULL)=(%(named)s='yes'))
@@ -383,39 +408,60 @@ async def identities(conn: AsyncConnection, values: dict[str, Any]) -> list[dict
 async def pairs(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[str, Any]]:
     """Who talks to whom. An item that names several of either is left out."""
     order = _ORDER[values["sort"]]
-    table = "viewer_derived.identity"
-    networks = ""
-    only = f"AND {_IDENTITY} IN (sender,receiver)" if values["scheme"] is not None else ""
-    source = f"""SELECT hour,sender,receiver,events,kind,first_t,last_t FROM viewer_derived.pair_hour
-        WHERE hour>=%(start)s AND hour<%(end)s {only}"""
     if values["network"]:
-        table = "radio.party"
-        networks = "a.network AS a_network,b.network AS b_network,"
-        source = f"""WITH matching AS MATERIALIZED ({_SCOPED}),
-            people AS (SELECT m.event_id AS id,p.id AS identity,p.scheme,
-                array_agg(DISTINCT x.role ORDER BY x.role) AS roles FROM matching m
-                JOIN radio.event_party x ON x.event_id=m.event_id JOIN radio.party p ON p.id=x.party_id
-                WHERE (p.scheme='ip')=(%(scheme)s='ip') GROUP BY 1,2,3),
-            {activity.directed_pairs()}
-            SELECT date_trunc('hour',e.t,'UTC') AS hour,sender,receiver,1 AS events,e.kind,
-                e.t AS first_t,e.t AS last_t FROM directed g JOIN radio.event e ON e.id=g.id
-                JOIN matching m ON m.event_id=g.id AND m.id IN (sender,receiver)"""
-    rows = await _rows(
-        conn,
-        f"""SELECT f.day,a.scheme AS a_scheme,a.value AS a_value,
-        b.scheme AS b_scheme,b.value AS b_value,{networks} f.events,f.calls,f.first,f.last
-        FROM (SELECT {_DAY} AS day,sender,receiver,sum(events)::bigint AS events,
-                coalesce(sum(events) FILTER (WHERE kind='call'),0)::bigint AS calls,
-                min(first_t) AS first,max(last_t) AS last FROM ({source}) x
-            GROUP BY 1,2,3 ORDER BY day DESC,{order},sender,receiver LIMIT %(limit)s OFFSET %(offset)s) f
-        JOIN {table} a ON a.id=f.sender JOIN {table} b ON b.id=f.receiver
-        ORDER BY f.day DESC,f.{order},a.id,b.id""",
-        values,
-    )
-    found = [
-        {"from": _public(row, "a_", scoped=True), "to": _public(row, "b_", scoped=True), **row}
-        for row in rows
-    ]
+        rows = await _rows(
+            conn,
+            f"""SELECT f.day,a.scheme AS a_scheme,a.value AS a_value,b.scheme AS b_scheme,
+            b.value AS b_value,a.network AS a_network,b.network AS b_network,f.events,f.calls,
+            f.first,f.last
+            FROM (SELECT {_DAY} AS day,sender,receiver,sum(events)::bigint AS events,
+                    coalesce(sum(events) FILTER (WHERE kind='call'),0)::bigint AS calls,
+                    min(first_t) AS first,max(last_t) AS last FROM (
+                WITH matching AS MATERIALIZED ({_SCOPED}),
+                people AS (SELECT m.event_id AS id,p.id AS identity,p.scheme,
+                    array_agg(DISTINCT x.role ORDER BY x.role) AS roles FROM matching m
+                    JOIN radio.event_party x ON x.event_id=m.event_id JOIN radio.party p ON p.id=x.party_id
+                    WHERE (p.scheme='ip')=(%(scheme)s='ip') GROUP BY 1,2,3),
+                {activity.directed_pairs()}
+                SELECT date_trunc('hour',e.t,'UTC') AS hour,sender,receiver,1 AS events,e.kind,
+                    e.t AS first_t,e.t AS last_t FROM directed g JOIN radio.event e ON e.id=g.id
+                    JOIN matching m ON m.event_id=g.id AND m.id IN (sender,receiver)) x
+                GROUP BY 1,2,3 ORDER BY day DESC,{order},sender,receiver LIMIT %(limit)s OFFSET %(offset)s) f
+            JOIN radio.party a ON a.id=f.sender JOIN radio.party b ON b.id=f.receiver
+            WHERE a.scheme<>b.scheme OR a.value<>b.value OR a.network<>b.network
+            ORDER BY f.day DESC,f.{order},a.id,b.id""",
+            values,
+        )
+        found = [
+            {"from": _public(row, "a_", scoped=True), "to": _public(row, "b_", scoped=True), **row}
+            for row in rows
+        ]
+    else:
+        only = (
+            f"AND (sender=ANY({_IDENTITY}) OR receiver=ANY({_IDENTITY}))"
+            if values["scheme"] is not None
+            else ""
+        )
+        rows = await _rows(
+            conn,
+            f"""SELECT f.day,f.a_scheme,f.a_value,f.b_scheme,f.b_value,f.events,f.calls,f.first,f.last
+            FROM (SELECT {_DAY} AS day,a.scheme AS a_scheme,a.value AS a_value,
+                    b.scheme AS b_scheme,b.value AS b_value,
+                    sum(p.events)::bigint AS events,
+                    coalesce(sum(p.events) FILTER (WHERE p.kind='call'),0)::bigint AS calls,
+                    min(p.first_t) AS first,max(p.last_t) AS last
+                FROM viewer_derived.pair_hour p
+                JOIN viewer_derived.identity a ON a.id=p.sender
+                JOIN viewer_derived.identity b ON b.id=p.receiver
+                WHERE p.hour>=%(start)s AND p.hour<%(end)s {only}
+                GROUP BY 1,2,3,4,5
+                HAVING a.scheme<>b.scheme OR a.value<>b.value
+                ORDER BY day DESC,{order},a_scheme,a_value,b_scheme,b_value
+                LIMIT %(limit)s OFFSET %(offset)s) f
+            ORDER BY f.day DESC,f.{order},f.a_scheme,f.a_value,f.b_scheme,f.b_value""",
+            values,
+        )
+        found = [{"from": _public(row, "a_"), "to": _public(row, "b_"), **row} for row in rows]
     await _name(conn, [row[side] for row in found for side in ("from", "to")])
     return found
 

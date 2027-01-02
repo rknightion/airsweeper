@@ -32,7 +32,10 @@ SCHEMAS = {
         new=I,
         calls=I,
         late=I,
-        participants=arr(obj(id=S, scheme=S, value=S, name=nullable(S))) | {"maxItems": 12},
+        participants=arr(
+            obj(id=S, scheme=S, value=S, name=nullable(S), optional={"stored": nullable(S)})
+        )
+        | {"maxItems": 12},
         total_participants=I,
         week=arr(obj(date=S | {"format": "date"}, count=I)) | {"minItems": 7, "maxItems": 7},
         unseen_calls=I,

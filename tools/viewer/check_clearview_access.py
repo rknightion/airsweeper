@@ -117,7 +117,8 @@ def search(page: Page, viewer: Viewer, call: str, problems: list[str], mode: str
 
 
 def docks(page: Page, viewer: Viewer, call: str, problems: list[str], *, keys_only: bool) -> None:
-    press = activate(page, viewer, keys_only)
+    # Past every conversation row and its inline name control.
+    press = activate(page, viewer, keys_only, most=400)
     mode = "keys" if keys_only else "pointer"
     page.set_viewport_size({"width": 700, "height": 800})
     visit(page, viewer, "#/search?type=pocsag&check=failed")

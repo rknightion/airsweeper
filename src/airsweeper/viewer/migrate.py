@@ -69,11 +69,16 @@ _ONLINE = {
     "radio": {
         "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4",
         "0106_copy-mark-audio": "9cdee570eecb34a454388e999b2d8eb024f8de0111de743737361b620ab03e7f",
+        "0107_party-network-scopes": "6d2d17bfffb3c96b000035e692e236d06cbce8a1f245e5d7486d734f2d5eb9e4",
+    },
+    "edit": {
+        "0112_scoped-party-names": "8dfe65d360778cd25d979c5ee28d80faaf3946b39ffdb30e8b22658bdefb03ba",
     },
     "derived": {
         "0108_unknown-shape": "2027b15e52219383da7b8f87d34dde295ca29f81dfdeb3a768fc96b12ef5d531",
         "0109_refresh-directories": "2cf6f697b8349e9198589991c2b45174dc5687e1b723602e66328cca5efcb272",
         "0110_archive-totals": "05030e1791ad5ad1b1c9929735f46edf5f480140f1909ccb474b6519aabcdcb4",
+        "0111_identity-network": "1a0e5c05ed700bdaf59eed38babf40ef35e701fe1da8b39e1448db68017973a9",
     },
 }
 

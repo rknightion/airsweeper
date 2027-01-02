@@ -1,7 +1,7 @@
 """Review invented candidates through the file command and the viewer."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -13,6 +13,7 @@ from tests.viewer import data
 from tests.viewer.data import calls
 from tests.viewer.data.suggestions import CHANNEL, GROUP, RADIO, candidate, targets
 from tests.viewer.test_edits import World, change, digest, world
+from tests.viewer.test_refresh import catch_up, load
 
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
@@ -477,3 +478,51 @@ def test_private_versioned_input_is_atomic(world: World, capsys) -> None:
         assert import_file(world, [rows[0], rows[1] | bad]) == cli.FAILED
         assert "EX" not in capsys.readouterr().err
     assert world.browser().get(PATH).json()["suggestions"] == []
+
+
+def test_saved_scoped_talkgroup_hides_unscoped_suggestion(world: World) -> None:
+    assert (
+        import_file(
+            world,
+            [{"identity": GROUP, "uses": 4, "candidates": [candidate("EX Lamps")]}],
+        )
+        == cli.OK
+    )
+    made = data.Recording(
+        "ex-scoped-suggestion",
+        "EX-Receiver-1",
+        datetime(2025, 10, 26, 6, tzinfo=UTC),
+        data.TRUNKED,
+    )
+    made.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={
+            "type": "control",
+            "talkgroup": "EX-TG7",
+            "group": True,
+            "system": 72,
+            "colour": 4,
+        },
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scoped = "dmr-group:sys%3A72:EX-TG7"
+    params = {"filter": json.dumps({"identities": [{"id": scoped}], "routine": True})}
+    reply = client.get("/api/v1/search", params=params)
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert item["suggestion"]["label"] == "EX Lamps"
+    change(client, "name", "Dispatch", subject=scoped, was=None)
+    catch_up(world)
+    reply = client.get("/api/v1/search", params=params)
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert "suggestion" not in item
+    assert [
+        (one["id"], one["name"], one["stored"])
+        for one in item["identities"]
+        if one["id"].startswith("dmr-group:")
+    ] == [(scoped, "Dispatch", "Dispatch")]

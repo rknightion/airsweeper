@@ -31,7 +31,13 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import conversations
-from airsweeper.viewer.query.match import channel_identities, named_or_suggested, names
+from airsweeper.viewer.query.match import (
+    channel_identities,
+    name_for,
+    named_or_suggested,
+    names,
+    stored_for,
+)
 from airsweeper.viewer.refresh import identities
 
 HALF = 100  # calls on each side of the one that was asked for
@@ -59,8 +65,9 @@ _CALLS = (
         {encrypted} AS encrypted,{protection} AS protection,{header_only} AS header_only,
         {key_source} AS key_source,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
         (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
-        (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
-            ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
+        (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value,
+            'network',q.network) ORDER BY x.role,q.scheme,q.value,q.network)
+            FROM event_party x JOIN party q ON q.id=x.party_id
             WHERE x.event_id=e.id) AS who
     FROM line l CROSS JOIN LATERAL (SELECT * FROM event WHERE id=l.call AND kind='call' OFFSET 0) e JOIN call c ON c.event_id=e.id
     JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
@@ -194,8 +201,18 @@ async def _card_transcripts(conn: AsyncConnection, cards: list[Row]) -> None:
 def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str]) -> Row:
     people = []
     for one in row["who"] or []:
-        who = _public(one)
-        people.append((one["role"], who | {"name": named.get(who["id"])}))
+        who = _public(one, scoped=True)
+        network = who.get("network", "")
+        people.append(
+            (
+                one["role"],
+                who
+                | {
+                    "name": name_for(named, who["scheme"], who["value"], network),
+                    "stored": stored_for(named, who["scheme"], who["value"], network),
+                },
+            )
+        )
     speaker = next((who for role, who in people if role in _SENDER), None)
     if not speaker and row["speaker"]:
         speaker = {"id": None, "value": row["speaker"], "name": None}
@@ -417,29 +434,51 @@ async def show(request: Request) -> JSONResponse:
 async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> list[Row]:
     """The busiest talkgroups or radios of all calls, or those with this number or name."""
     named = await names(conn)
-    called = [
-        who
-        for who, name in named.items()
-        if text and text.lower() in name.lower() and not ids.Identity.parse(who).network
-    ]
+    saved = [(ids.Identity.parse(who), name) for who, name in named.items()]
+    called = [who for who, name in saved if text and text.lower() in name.lower()]
+    plain = [one for one in called if not one.network]
+    scoped = [one for one in called if one.network]
+    exact = [one for one, _ in saved if one.network]
     rows = await _rows(
         conn,
-        """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.identity_hour h
-        JOIN viewer_derived.identity i ON i.id=h.identity
-        WHERE h.kind='call' AND CASE WHEN %(groups)s THEN 'group'=ANY(h.roles)
-            ELSE 'group'<>ANY(h.roles) END AND (%(text)s='' OR lower(i.value)=lower(%(text)s)
-            OR (i.scheme,i.value) IN (SELECT * FROM unnest(%(schemes)s::text[],%(values)s::text[])))
-        GROUP BY 1,2 ORDER BY calls DESC,1,2 LIMIT %(most)s""",
+        """WITH people AS (
+            SELECT c.event_id,p.scheme,p.value,p.network,
+                bool_or(x.role='group') AS is_group
+            FROM call c JOIN event_party x ON x.event_id=c.event_id
+            JOIN party p ON p.id=x.party_id
+            WHERE %(text)s='' OR lower(p.value)=lower(%(text)s)
+                OR ((p.scheme,p.value) IN (SELECT * FROM unnest(
+                    %(schemes)s::text[],%(values)s::text[]))
+                    AND NOT (p.scheme,p.value,p.network) IN (SELECT * FROM unnest(
+                        %(exact_schemes)s::text[],%(exact_values)s::text[],
+                        %(exact_networks)s::text[])))
+                OR (p.scheme,p.value,p.network) IN (SELECT * FROM unnest(
+                    %(scoped_schemes)s::text[],%(scoped_values)s::text[],
+                    %(scoped_networks)s::text[]))
+            GROUP BY 1,2,3,4)
+        SELECT scheme,value,network,count(*)::bigint AS calls FROM people
+        WHERE CASE WHEN %(groups)s THEN is_group ELSE NOT is_group END
+        GROUP BY 1,2,3 ORDER BY calls DESC,1,2,3 LIMIT %(most)s""",
         {
             "groups": groups,
             "text": text,
-            "schemes": [ids.Identity.parse(who).scheme for who in called],
-            "values": [ids.Identity.parse(who).value for who in called],
+            "schemes": [one.scheme for one in plain],
+            "values": [one.value for one in plain],
+            "exact_schemes": [one.scheme for one in exact],
+            "exact_values": [one.value for one in exact],
+            "exact_networks": [one.network for one in exact],
+            "scoped_schemes": [one.scheme for one in scoped],
+            "scoped_values": [one.value for one in scoped],
+            "scoped_networks": [one.network for one in scoped],
             "most": _CHOICES,
         },
     )
-    found = [_public(row) | row for row in rows]
-    return [one | {"name": named.get(one["id"])} for one in found]
+    found = [_public(row, scoped=True) | row for row in rows]
+    for one in found:
+        network = one.get("network", "")
+        one["name"] = name_for(named, one["scheme"], one["value"], network)
+        one["stored"] = stored_for(named, one["scheme"], one["value"], network)
+    return found
 
 
 async def _filter_choices(conn: AsyncConnection) -> Row:
@@ -546,7 +585,15 @@ async def show_page(request: Request) -> JSONResponse:
     for one in found["items"]:
         one["title"] = one["title"] or title(one["type"])
     titles = {name: title(name) for name in given.types}
-    return JSONResponse({"read": read, "filter": given.json(), "titles": titles, **found})
+    return JSONResponse(
+        {
+            "read": read,
+            "filter": given.json(),
+            "titles": titles,
+            "writable": bool(request.app.state.settings.edit_dsn),
+            **found,
+        }
+    )
 
 
 async def show_count(request: Request) -> JSONResponse:

@@ -81,7 +81,9 @@ _CHANNEL = obj(
     },
 )
 _IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, events=I, uses=arr(obj(role=S, kind=S, events=I)))
-_ENTITY_MEMBER = obj(id=S, scheme=S, value=S, name=nullable(S), network=nullable(S))
+_ENTITY_MEMBER = obj(
+    id=S, scheme=S, value=S, name=nullable(S), network=nullable(S), optional={"stored": nullable(S)}
+)
 _PAIR = obj(**_WHEN, **{"from": _IDENTITY, "to": _IDENTITY}, events=I, calls=I)
 
 _FIVE = {"minItems": 5, "maxItems": 5}
@@ -92,7 +94,13 @@ _CHANGE = {
 _CHANGED_ID = arr(
     obj(
         **_CHANGE,
-        identity=obj(id=S, scheme=S, value=S, network=nullable(S), optional={"name": nullable(S)}),
+        identity=obj(
+            id=S,
+            scheme=S,
+            value=S,
+            network=nullable(S),
+            optional={"name": nullable(S), "stored": nullable(S)},
+        ),
     )
 )
 _LOCAL_TIME = S | {"pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"}
@@ -216,7 +224,13 @@ _TRUNKED_SITE = obj(
     },
 )
 _RANK = {"events": I, "first": T, "last": T}
-_SUMMARY = {**_PAGE, "events": I, "count_state": _EXACT, "as_of": T, "optional": {"pending": I}}
+_SUMMARY = {
+    **_PAGE,
+    "events": I,
+    "count_state": _EXACT,
+    "as_of": T,
+    "optional": {"pending": I, "writable": B},
+}
 _TRUNKED_SUMMARY = either(
     obj(
         **_SUMMARY,
@@ -462,8 +476,10 @@ SCHEMAS = {
         receptions_per_hour=nullable(N),
         transmissions_per_hour=nullable(N),
     ),
-    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S), optional={"network": S}),
-    "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
+    "SummaryIdentity": obj(
+        id=S, scheme=S, value=S, name=nullable(S), optional={"network": S, "stored": nullable(S)}
+    ),
+    "TrunkedPerson": obj(id=S, value=S, name=nullable(S), optional={"stored": nullable(S)}),
     "TrunkedAffiliation": obj(unit=_PERSON, talkgroup=_PERSON, last=T)
     | {
         "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."

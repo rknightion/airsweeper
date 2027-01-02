@@ -76,6 +76,13 @@ export function systemName(scheme) {
   return systems[scheme.replace(/-(radio|group)$/, "")] || schemeName(scheme);
 }
 
+/** A protocol's display name for player and call metadata, without warning on unknown names. */
+export function protocolName(protocol) {
+  const key = String(protocol || "").toLowerCase();
+  if (!key) return "";
+  return systems[key] || kinds[`${key}-radio`] || kinds[key] || protocol;
+}
+
 /** Receiver means our own radio elsewhere in the viewer. */
 export function roleName(role, scheme) {
   if (role === "receiver" && ["pocsag", "flex"].includes(scheme)) return "pager";

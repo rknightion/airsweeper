@@ -101,11 +101,7 @@ class Who:
             raise wrong("An identity needs either its id or its value.")
         _text(self.id or self.value, "An identity")
         if self.id:
-            who = ids.Identity.parse(self.id)
-            if who.network:
-                # The search copy does not know networks yet.
-                raise Problem("no_network", "Identities have no network yet. Leave it empty.")
-            object.__setattr__(self, "id", str(who))
+            object.__setattr__(self, "id", str(ids.Identity.parse(self.id)))
 
 
 @dataclass(frozen=True, slots=True)

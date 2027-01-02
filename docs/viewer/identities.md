@@ -12,7 +12,7 @@ Open **Identities** to see observed identities, including radios and devices you
 
 ## One radio or device
 
-One page shows everything that one identity did, whatever its role: `#/identity?id=dmr-radio::EX-101`. The same number on two systems has two pages, and each links to the other. The directory combines observations of the same scheme and value across networks. Where the decoder stored a network, a full `scheme:network:value` address can show the counts for just that network. Search does not yet list matching items for that specific network.
+One page shows everything that one identity did, whatever its role: `#/identity?id=dmr-radio::EX-101`. The same number on two systems has two pages, and each links to the other. The directory combines observations of the same scheme and value across networks. A full `scheme:network:value` address shows the counts and search matches for just that network. Talkgroups receive a deterministic scope from their system, colour, frequency, RAN, NAC, MCC and MNC, or system, so two systems using the same talkgroup number keep separate pages and names. A name saved for one scope wins for that identity; otherwise the unscoped name applies.
 
 `from` and `to` limit a detail page to a time. A bare number, such as `id=EX-101`, lists the systems that use it. The activity chart follows the header time zone without changing the dates in the address.
 

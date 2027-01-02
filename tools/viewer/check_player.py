@@ -813,7 +813,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     for name in LAMPS:
         shutil.copy(viewer.audio / "ex-night-early.mp3", viewer.audio / f"ex-lamp-{name}.mp3")
     bar = player(page)
-    tab_to = lambda target: viewer.tab_to(page, target, most=300)  # past every row of the list
+    tab_to = lambda target: viewer.tab_to(
+        page, target, most=450
+    )  # past every row and inline name control
     tab_to(page.get_by_role("button", name="Play conversation", exact=True))
     page.keyboard.press("Enter")
     reaches(page, 0.5)

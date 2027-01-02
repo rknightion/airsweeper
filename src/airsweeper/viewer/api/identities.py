@@ -126,15 +126,19 @@ class Reader:
             "JOIN unnest(%(schemes)s::text[],%(names)s::text[]) a(scheme,value) USING(scheme,value)"
         )
         for name, table in (("parties", "radio.party"), ("numbers", "viewer_derived.identity")):
-            found = await _rows(conn, f"SELECT id FROM {table} {asked}", new.values)
+            where = "WHERE network=''" if name == "numbers" else ""
+            found = await _rows(conn, f"SELECT id FROM {table} {asked} {where}", new.values)
             new.values[name] = [row["id"] for row in found]
+        # A public identity with parties in several networks must count each item once,
+        # so read its items directly rather than adding the scoped hourly rows.
+        new.values["combined"] = len(new.values["numbers"]) > 1
         return new
 
     async def _read(self, stored: str, direct: str) -> list[Row]:
         """The rows of both sources. "direct" is SQL around the items, which has a place for them."""
         people = """SELECT event_id,p.scheme,p.value,array_agg(DISTINCT role ORDER BY role) AS roles
             FROM event_party a JOIN party p ON p.id=a.party_id WHERE party_id=ANY(%(parties)s)"""
-        if self.values["scoped"]:
+        if self.values["scoped"] or self.values.get("combined"):
             exact = f"""({people} AND (%(_start)s::timestamptz IS NULL OR a.t>=%(_start)s)
                 AND (%(_end)s::timestamptz IS NULL OR a.t<%(_end)s) AND event_id<=%(marker)s
                 GROUP BY 1,2,3) x JOIN event e ON e.id=x.event_id"""
@@ -143,6 +147,12 @@ class Reader:
                     return await _rows(self.conn, direct.format(exact), self.values)
             except errors.QueryCanceled:
                 self.complete = False
+                if self.values.get("combined"):
+                    return await _rows(
+                        self.conn,
+                        f"{stored} AND {self.whole} AND recording<>ALL(%(skipped)s)",
+                        self.values,
+                    )
                 return []
         found = await _rows(
             self.conn, f"{stored} AND {self.whole} AND recording<>ALL(%(skipped)s)", self.values
@@ -181,7 +191,8 @@ class Reader:
     async def met(self) -> list[Row]:
         """The other identities that these items name."""
         return await self._read(
-            """SELECT i.scheme,i.value,h.kind,h.events,h.first_t,h.last_t,h.roles,h.other_roles
+            """SELECT i.scheme,i.value,CASE WHEN %(scoped)s THEN i.network ELSE '' END AS network,
+                h.kind,h.events,h.first_t,h.last_t,h.roles,h.other_roles
             FROM viewer_derived.met_hour h JOIN viewer_derived.identity i ON i.id=h.other
             WHERE h.identity=ANY(%(numbers)s)""",
             """SELECT o.scheme,o.value,m.kind,m.roles,o.other_roles,count(*) AS events,

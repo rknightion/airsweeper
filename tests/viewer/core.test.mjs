@@ -198,6 +198,9 @@ class Element extends EventTarget {
   focus() {
     if (this.isConnected) focused = this;
   }
+  blur() {
+    if (focused === this) focused = null;
+  }
   showModal() {
     this.open = true;
   }
@@ -224,6 +227,9 @@ globalThis.FormData = class {
   constructor(form) {
     this.fields = form.querySelectorAll("input").map((input) => [input.getAttribute("name"), input.value]);
   }
+  get(name) {
+    return this.fields.find(([key]) => key === name)?.[1] ?? null;
+  }
   [Symbol.iterator]() {
     return this.fields[Symbol.iterator]();
   }
@@ -244,7 +250,7 @@ const { mhz } = await load("core/format.js");
 const { confirm, edit } = await load("core/dialog.js");
 const { redraw } = await load("core/focus.js");
 const { h } = await load("core/dom.js");
-const { button, field } = await load("core/parts.js");
+const { button, field, partyChip } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
@@ -673,6 +679,37 @@ test("Enter saves, and the focus returns to a control that was drawn again", asy
   assert.equal(document.activeElement.textContent, "Rename");
 });
 
+test("a scoped talkgroup rename sends the exact stored value as was", async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    asked.push([url, JSON.parse(options.body)]);
+    return Response.json({ id: "change-1", counts: { done: 1, failed: 0, held: 0 }, summary: "1 changed", attempts: [] });
+  });
+  const rename = async (who, value) => {
+    document.body.replaceChildren(partyChip(who, { role: "group", writable: true }));
+    click(named(document.body, who.name ? "Rename" : "Name"));
+    const box = document.querySelector("dialog");
+    assert.ok(box, "the inline control opened a dialog");
+    box.querySelector("input").value = value;
+    await enter(box);
+    assert.equal(box.isConnected, false);
+  };
+  // The scoped identity only has an unscoped fallback name, so its exact stored value is null.
+  await rename({
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1",
+    network: "sys:72", name: "Fallback name", stored: null,
+  }, "Scoped name");
+  // An exact scoped name is the value the optimistic check must send.
+  await rename({
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1",
+    network: "sys:72", name: "Scoped name", stored: "Scoped name",
+  }, "Renamed again");
+  assert.deepEqual(asked.map(([url, body]) => [url, body.kind, body.subject, body.value, body.was]), [
+    ["/api/v1/changes", "name", "dmr-group:sys%3A72:EX-TG1", "Scoped name", null],
+    ["/api/v1/changes", "name", "dmr-group:sys%3A72:EX-TG1", "Renamed again", "Scoped name"],
+  ]);
+});
+
 test("a delayed dialog close leaves focus on the next control", () => {
   const { view } = page();
   const calls = button("Calls", () => {});
@@ -859,6 +896,92 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(notice.textContent, /There is nothing to undo/);
   assert.equal(document.getElementById("toast-status"), announcement);
   assert.match(announcement.textContent, /There is nothing to undo/);
+});
+
+test("calls selector labels scoped talkgroup choices by their network", async (t) => {
+  const { default: screen } = await load("screens/calls.js");
+  const north = {
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1", network: "sys:72",
+    name: "Shared lamps", stored: null, calls: 1,
+  };
+  const south = {
+    id: "dmr-group:sys%3A73:EX-TG1", scheme: "dmr-group", value: "EX-TG1", network: "sys:73",
+    name: "Shared lamps", stored: null, calls: 1,
+  };
+  const labels = [
+    "Shared lamps (EX-TG1) on DMR (sys:72)",
+    "Shared lamps (EX-TG1) on DMR (sys:73)",
+  ];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = url.split("?")[0];
+    if (path === "/api/v1/calls/choices") {
+      return Response.json({ talkgroups: [north, south], radios: [], types: [{ type: "dmr", title: "DMR", calls: 2 }] });
+    }
+    if (path === "/api/v1/calls/conversations") {
+      return Response.json({
+        read: [], filter: { kinds: ["call"] }, titles: {}, writable: false, items: [], after: null,
+        marker: "example-marker", complete: true, empty: null, captured: true, last_recorded: null,
+        notes: [], indexing: false, state: "exact",
+      });
+    }
+    if (path.endsWith("/count") || path.endsWith("/arrivals")) {
+      return Response.json({ count: 0, state: "exact", after: null });
+    }
+    if (path === "/api/v1/summary/channels") return Response.json({ channels: [] });
+    if (path === "/api/v1/calls/voices") return Response.json({ writable: false });
+    return Response.json({});
+  });
+  const previous = {
+    window: globalThis.window, matchMedia: globalThis.matchMedia, location: globalThis.location,
+    scrollY: globalThis.scrollY, innerHeight: globalThis.innerHeight, scrollTo: globalThis.scrollTo,
+    documentElement: document.documentElement, MutationObserver: globalThis.MutationObserver,
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = { addEventListener() {} };
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+  globalThis.location = { hash: "#/calls" };
+  globalThis.scrollY = 0;
+  globalThis.innerHeight = 800;
+  globalThis.scrollTo = () => {};
+  document.documentElement = new Element("html");
+  document.documentElement.clientHeight = 800;
+  document.documentElement.scrollHeight = 800;
+  const stop = new AbortController();
+  const view = h("div");
+  const bars = ["top", "strip", "player"].map((id) => h("div", { id }));
+  document.body.replaceChildren(...bars, view);
+  try {
+    screen.render(view, { address: parse("#/calls"), signal: stop.signal, head: () => [], go() {} });
+    const options = () => view.querySelectorAll("option").map((one) => one.textContent).filter((one) => one.includes("Shared lamps"));
+    for (let i = 0; i < 20 && options().length < 2; i++) await settle();
+    assert.deepEqual(options(), labels, "suggestions did not include the network");
+    const input = view.querySelectorAll("input").find((one) => one.getAttribute("name") === "talkgroup");
+    input.value = "EX-TG1";
+    input.closest("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    const choices = () => view.querySelectorAll("button").filter((one) => one.getAttribute("aria-label")?.startsWith("Use "));
+    for (let i = 0; i < 20 && choices().length < 2; i++) await settle();
+    assert.deepEqual(choices().map((one) => one.textContent), labels);
+    assert.deepEqual(choices().map((one) => one.getAttribute("aria-label")), labels.map((one) => `Use ${one}`));
+  } finally {
+    try {
+      screen.leave(view);
+    } finally {
+      stop.abort();
+      view.remove();
+      for (const bar of bars) bar.remove();
+      if (previous.window === undefined) delete globalThis.window; else globalThis.window = previous.window;
+      if (previous.matchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = previous.matchMedia;
+      if (previous.location === undefined) delete globalThis.location; else globalThis.location = previous.location;
+      if (previous.scrollY === undefined) delete globalThis.scrollY; else globalThis.scrollY = previous.scrollY;
+      if (previous.innerHeight === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = previous.innerHeight;
+      if (previous.scrollTo === undefined) delete globalThis.scrollTo; else globalThis.scrollTo = previous.scrollTo;
+      if (previous.documentElement === undefined) delete document.documentElement; else document.documentElement = previous.documentElement;
+      if (previous.MutationObserver === undefined) delete globalThis.MutationObserver; else globalThis.MutationObserver = previous.MutationObserver;
+    }
+  }
 });
 
 test("message threads group by recipient or party pair", async () => {

@@ -3,14 +3,15 @@ import { playButton } from "../panel/conversation.js";
 import { transcriptPill } from "../panel/shared/transcript-quality.js";
 import { h } from "./dom.js";
 import { count, mhz, seconds } from "./format.js";
-import { badge, chip, protectionBadge } from "./parts.js";
+import { badge, chip, partyChip, protectionBadge } from "./parts.js";
 import { reasons } from "./results.js";
 import { itemRow } from "./rows.js";
 import { possible } from "./suggestions.js";
 import { date, time } from "./time.js";
 
 const calls = (n) => `${count(n)} ${n === 1 ? "call" : "calls"}`;
-const called = (who) => who.name || who.value;
+const called = (who) => (who?.name ? `${who.name} (${who.value})` : who?.value);
+const display = (who) => who?.name || who?.value;
 const isGroup = (who) => Boolean(who && String(who.scheme || "").endsWith("-group"));
 const has = (value) => value !== null && value !== undefined;
 
@@ -113,12 +114,14 @@ export const conversations = (filtered) => ({
       ].filter(Boolean),
       time: time(row.start),
       day: date(row.start),
-      after: row.sound && playButton(item, main.slice(0, 60)),
+      after: h("div", { class: "conv-acts" },
+        row.to && partyChip(row.to, { role: "group", writable: Boolean(extra?.writable) }),
+        row.sound && playButton(item, main.slice(0, 60))),
       ...extra,
     });
     // Grouping keys are identities; labels are only what the group header shows.
     node.dataset.groupTalkgroupId = isGroup(row.to) ? (row.to.id || called(row.to)) : "";
-    node.dataset.groupTalkgroupLabel = isGroup(row.to) ? called(row.to) : "";
+    node.dataset.groupTalkgroupLabel = isGroup(row.to) ? display(row.to) : "";
     node.dataset.groupChannel = has(row.freq_hz) ? String(row.freq_hz) : "";
     node.dataset.groupChannelLabel = row.channel_name || (has(row.freq_hz) ? mhz(row.freq_hz) : "Channel not recorded");
     return node;

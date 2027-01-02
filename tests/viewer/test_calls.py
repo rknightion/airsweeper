@@ -1356,6 +1356,29 @@ def test_saved_channel_names_and_open_suggestions(world: World, client: TestClie
     assert call["suggestion"]["subject"] == "dmr-group::EX-TG-Lamp"
 
 
+def test_scoped_talkgroup_matches_unscoped_suggestion(world: World, client: TestClient) -> None:
+    key = keys(world)["ex-lamp-one.mp3"]
+    unscoped = f"dmr-group::{calls.GROUP}"
+    _open_name(world, unscoped, "EX Lamps")
+    detail = ask(client, key)
+    [call] = [call for call in detail["calls"] if call["key"] == key]
+    scoped = call["to"]["id"]
+    assert scoped == "dmr-group:cc%3A3%40451000000:EX-TG-Lamp"
+
+    def match() -> dict[str, dict[str, Any]]:
+        found = client.get("/api/v1/edits/suggestions", params={"match": [scoped]}).json()
+        return {row["subject"]: row for row in found["suggestions"]}
+
+    assert match()[unscoped]["possible"] == "EX Lamps"
+    change(client, "name", "Scoped lamps", subject=scoped)
+    assert match() == {}
+    change(client, "name", None, subject=scoped, was="Scoped lamps")
+    assert match()[unscoped]["possible"] == "EX Lamps"
+    change(client, "name", "Group lamps", subject=unscoped)
+    assert match()[unscoped]["name"] == "Group lamps"
+    assert match()[unscoped]["possible"] is None
+
+
 def test_channel_names_follow_protocol_aliases(world: World, client: TestClient) -> None:
     made = Recording("ex-aliases", "EX-Receiver-1", calls.SIX, 452_000_000)
     for mode, channel, second, source, talkgroup, name in (
@@ -1779,3 +1802,130 @@ def test_channel_directory_returns_observed_tunings(world: World, client: TestCl
     assert single.status_code == 200, single.text
     [one] = single.json()["channels"]
     assert one["tunings"] == [{"freq_hz": 452_010_000, "type": "dmr", "events": 1}]
+
+
+def test_scoped_talkgroup_name_search_in_choices(world: World, client: TestClient) -> None:
+    made = Recording("ex-scoped-choice", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second in (10, 20):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Scoped",
+                "source": "EX-401",
+                "group": True,
+                "system": 72,
+                "colour": 4,
+            },
+        )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    scoped = "dmr-group:sys%3A72:EX-TG-Scoped"
+    change(client, "name", "Scoped lamps", subject=scoped)
+    path = "/api/v1/calls/choices"
+    reply = client.get(path, params={"talkgroup": "Scoped lamps"})
+    assert reply.status_code == 200, reply.text
+    assert [(one["id"], one["name"], one["calls"]) for one in reply.json()["talkgroups"]] == [
+        (scoped, "Scoped lamps", 2)
+    ]
+    every = client.get(path).json()["talkgroups"]
+    assert [(one["name"], one["calls"]) for one in every if one["id"] == scoped] == [
+        ("Scoped lamps", 2)
+    ]
+
+
+def test_choice_name_fallback_skips_network_with_exact_scoped_name(
+    world: World, client: TestClient
+) -> None:
+    made = Recording("ex-choice-override", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second, system, source in ((10, 72, "EX-401"), (20, 73, "EX-402")):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Dispatch",
+                "source": source,
+                "group": True,
+                "system": system,
+                "colour": 4,
+            },
+        )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    north = "dmr-group:sys%3A72:EX-TG-Dispatch"
+    south = "dmr-group:sys%3A73:EX-TG-Dispatch"
+    change(client, "name", "Dispatch", subject="dmr-group::EX-TG-Dispatch")
+    change(client, "name", "Maintenance", subject=north)
+    path = "/api/v1/calls/choices"
+    fallback = client.get(path, params={"talkgroup": "Dispatch"})
+    assert fallback.status_code == 200, fallback.text
+    assert [
+        (one["id"], one["name"], one["stored"], one["calls"])
+        for one in fallback.json()["talkgroups"]
+    ] == [(south, "Dispatch", None, 1)]
+    exact = client.get(path, params={"talkgroup": "Maintenance"})
+    assert exact.status_code == 200, exact.text
+    assert [(one["id"], one["name"], one["stored"]) for one in exact.json()["talkgroups"]] == [
+        (north, "Maintenance", "Maintenance")
+    ]
+
+
+def test_scoped_name_closure_keeps_other_network_suggestion(world: World) -> None:
+    made = Recording("ex-scoped-suggest", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second, system, source, name in (
+        (10, 72, "EX-411", "north"),
+        (20, 73, "EX-412", "south"),
+    ):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            file=f"ex-scoped-suggest-{name}.mp3",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Suggest",
+                "source": source,
+                "group": True,
+                "system": system,
+                "colour": 4,
+            },
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG-Suggest"
+    south = "dmr-group:sys%3A73:EX-TG-Suggest"
+    _open_name(world, north, "EX North Suggestion")
+    _open_name(world, south, "EX South Suggestion")
+    found = keys(world)
+    north_key = found["ex-scoped-suggest-north.mp3"]
+    south_key = found["ex-scoped-suggest-south.mp3"]
+
+    def suggestions() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        rows = {row["key"]: row for row in in_search(client)}
+        return rows[north_key].get("suggestion"), rows[south_key].get("suggestion")
+
+    north_suggestion, south_suggestion = suggestions()
+    assert north_suggestion is not None and north_suggestion["label"] == "EX North Suggestion"
+    assert south_suggestion is not None and south_suggestion["label"] == "EX South Suggestion"
+    change(client, "name", "North", subject=north)
+    north_suggestion, south_suggestion = suggestions()
+    assert north_suggestion is None
+    assert south_suggestion is not None and south_suggestion["subject"] == south
+    assert south_suggestion["label"] == "EX South Suggestion"
+    change(client, "name", None, subject=north, was="North")
+    change(client, "name", "EX Shared", subject="dmr-group::EX-TG-Suggest")
+    assert suggestions() == (None, None)

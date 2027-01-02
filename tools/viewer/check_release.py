@@ -144,7 +144,7 @@ def name_and_tag(page: Page, viewer: Viewer, press: Press) -> None:
     expect(dialog.get_by_role("textbox", name="Name")).to_be_focused()
     page.keyboard.type(NAME)
     press(dialog.get_by_role("button", name="Save", exact=True))
-    press(panel.get_by_role("link", name=f"{NAME} ({GROUP})"))
+    press(panel.get_by_role("link", name=f"{NAME} ({GROUP}) on DMR talkgroup", exact=True))
     expect(page.get_by_role("heading", name=GROUP, exact=True)).to_be_visible()
     settled(page)
     press(page.get_by_role("button", name="Tag 5 items"))

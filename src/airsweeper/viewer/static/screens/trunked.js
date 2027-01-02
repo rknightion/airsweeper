@@ -6,7 +6,7 @@ import { h } from "../core/dom.js";
 import { editEvents } from "../core/editing.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { systemName } from "../core/names.js";
-import { anchor, badge, button, facts, field, note, protectionBadge, tabs } from "../core/parts.js";
+import { anchor, badge, button, facts, field, note, partyChip, protectionBadge, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { channelWho, possible, registerLookup } from "../core/suggestions.js";
 import { message, region } from "../core/states.js";
@@ -200,7 +200,8 @@ function channels(rows, href, who, ctx, scope) {
 
 function groups(rows, href, who, ctx, scope) {
   return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, clear_calls, events, first, last, freq_hz, system, protocol, channel_name, suggestion }) =>
-    h("li", { class: "card" }, h("h2", {}, who(person)),
+    h("li", { class: "card" }, h("h2", { "aria-label": called(person) }, partyChip(person, { role: "group", writable: Boolean(ctx.writable),
+        href: link("identity", { filters: { id: person.id, from: scope.from, to: scope.to, routine: "yes" } }) })),
       h("p", { class: "acts small" }, system && badge(system), freq_hz != null && channelLabel(freq_hz),
         channel_name && h("span", { class: "channel-name" }, channel_name),
         suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label)),
@@ -379,6 +380,7 @@ function ranking(ctx, selected, href, filters) {
         data.after && button("Older activity", () => move(data.after, data.marker), { cls: "small" }),
         (after || ctx.section) && restart()) : h("p", { class: "quiet" }, `Whole period · ${quantity(data.events, "matching item")}`);
       if (data.pending && !data.events) return scope;
+      ctx.writable = Boolean(data.writable);
       if (selected === "overview") return [scope, h("div", { class: "controls trunk-rank" }, controls()), overview(data, href, sort)];
       if (!data.rows.length) return [scope, message("empty", { title: "No matching entries", text: partial ? "None in this section." : "Widen the date range or remove a filter." })];
       const short = data.rows.length < data.total;

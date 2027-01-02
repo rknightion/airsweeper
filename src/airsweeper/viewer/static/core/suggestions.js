@@ -61,7 +61,7 @@ export async function currentName(who, signal) {
     const { names = [] } = await get("/edits/names", {}, signal);
     return names.find((one) => one.id === who.id)?.name ?? null;
   } catch {
-    return who.name ?? null;
+    return Object.hasOwn(who, "stored") ? who.stored : who.name ?? null;
   }
 }
 
@@ -69,7 +69,7 @@ export async function currentName(who, signal) {
 export async function adoptName(who, proposed, signal) {
   const name = await currentName(who, signal);
   if (signal?.aborted) return;
-  askName({ ...who, name }, proposed);
+  askName({ ...who, name, stored: name }, proposed);
 }
 
 /** Ask the local register and offer a licence holder as a name, never as a fact. */
@@ -92,7 +92,7 @@ export function registerLookup({ hz, type, targets = [], signal, title = "Regist
             const name = await currentName(one.who, active);
             if (active.aborted) return;
             box.close();
-            askName({ ...one.who, name }, row.name || "");
+            askName({ ...one.who, name, stored: name }, row.name || "");
           },
           { cls: "link small" },
         ));

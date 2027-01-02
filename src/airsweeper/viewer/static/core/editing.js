@@ -110,10 +110,16 @@ export async function turn(id, action, status) {
 }
 
 export function askName(who, proposed) {
+  const scope = who.network ? `Scoped to network ${who.network}.` : "Applies to this identity across networks (unscoped).";
+  // Keep the exact stored value for the optimistic check, separate from a display fallback.
+  const stored = Object.hasOwn(who, "stored") ? who.stored : who.name;
   edit({
     title: `Name ${who.value} on ${schemeName(who.scheme)}`,
-    body: field("Name", { name: "name", value: proposed ?? who.name ?? "", maxlength: 120, hint: "Leave blank to remove the name." }),
-    onSave: ({ name }) => apply({ kind: "name", subject: who.id, value: name.trim() || null, was: who.name || null }),
+    body: [
+      field("Name", { name: "name", value: proposed ?? who.name ?? "", maxlength: 120, hint: "Leave blank to remove the name." }),
+      h("p", { class: "quiet small" }, scope, " ", h("code", {}, who.id)),
+    ],
+    onSave: ({ name }) => apply({ kind: "name", subject: who.id, value: name.trim() || null, was: stored ?? null }),
   });
 }
 

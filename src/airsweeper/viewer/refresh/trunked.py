@@ -113,24 +113,29 @@ def _winner(where: LiteralString) -> LiteralString:
 
 # A representative party keeps the compact hourly format. Resolve direction only
 # after combining all of a public identity's roles on this particular item.
-def people(monthly: bool) -> LiteralString:
-    return f"""SELECT array_agg(person ORDER BY person) AS who,
+def people(monthly: bool, *, scoped: bool = False) -> LiteralString:
+    group = "p.id" if scoped else "p.scheme,p.value"
+    return f"""SELECT (SELECT array_agg(DISTINCT x.party_id ORDER BY x.party_id)
+            FROM event_party x JOIN party p ON p.id=x.party_id
+            WHERE x.event_id=e.id AND {WHO}) AS who,
         CASE WHEN count(*) FILTER (WHERE sends)=1 THEN min(person) FILTER (WHERE sends) END AS sender,
         CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
         FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({receive(monthly)}) AS receives
             FROM event_party x JOIN party p ON p.id=x.party_id
-            WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
+            WHERE x.event_id=e.id AND {WHO} GROUP BY {group}) named"""
 
 
 def _stable(monthly: bool) -> LiteralString:
     # Stored summaries use the stable public id rather than a network's local party number.
     target = receive(monthly)
     return f"""SELECT array_agg(DISTINCT i.id ORDER BY i.id) AS who,
-        CASE WHEN count(DISTINCT i.id) FILTER (WHERE {SEND})=1
-            THEN min(i.id) FILTER (WHERE {SEND}) END AS sender,
-        CASE WHEN count(DISTINCT i.id) FILTER (WHERE {target})=1
-            THEN min(i.id) FILTER (WHERE {target}) END AS recipient
-        FROM event_party x JOIN party p ON p.id=x.party_id JOIN viewer_derived.identity i USING(scheme,value)
+        CASE WHEN count(DISTINCT (u.scheme,u.value)) FILTER (WHERE {SEND})=1
+            THEN min(u.id) FILTER (WHERE {SEND}) END AS sender,
+        CASE WHEN count(DISTINCT (u.scheme,u.value)) FILTER (WHERE {target})=1
+            THEN min(u.id) FILTER (WHERE {target}) END AS recipient
+        FROM event_party x JOIN party p ON p.id=x.party_id
+        JOIN viewer_derived.identity i USING(scheme,value,network)
+        JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value AND u.network=''
         WHERE x.event_id=e.id AND {WHO}"""
 
 
@@ -179,8 +184,14 @@ async def totals(conn: AsyncConnection, recording: UUID) -> None:
             NULL::bigint,encrypted,NULL::bigint,NULL::bigint,NULL::text,NULL::text
             FROM hours GROUP BY recording,kind,freq_hz,system,encrypted
         UNION ALL SELECT recording,'party',kind,sum(n),min(first_t),max(last_t),NULL,NULL,
-            party_id,encrypted,NULL,NULL,NULL,NULL
-            FROM hours CROSS JOIN LATERAL unnest(who) x(party_id) GROUP BY recording,kind,party_id,encrypted
+            y.party_id,encrypted,NULL,NULL,NULL,NULL
+            FROM hours CROSS JOIN LATERAL (
+                SELECT DISTINCT coalesce(u.id,i.id) AS party_id
+                FROM unnest(hours.who) x(party_id)
+                JOIN viewer_derived.identity i ON i.id=x.party_id
+                LEFT JOIN viewer_derived.identity u ON u.scheme=i.scheme AND u.value=i.value
+                    AND u.network=''
+            ) y GROUP BY recording,kind,y.party_id,encrypted
         UNION ALL SELECT recording,'pair',kind,sum(n),min(first_t),max(last_t),NULL,NULL,
             NULL,NULL,sender,recipient,NULL,NULL
             FROM hours WHERE sender<>recipient GROUP BY recording,kind,sender,recipient

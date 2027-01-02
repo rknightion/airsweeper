@@ -21,7 +21,7 @@ from tests.viewer import data
 from tests.viewer.data import trunked
 from tests.viewer.test_app import settings
 from tests.viewer.test_devices import ask as devices
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load, remove
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -895,3 +895,89 @@ def test_trunked_nxdn_voice_uses_both_stored_protocols(world: World) -> None:
         radio = f"{mode}-radio::EX-Radio"
         result = ask(client, "items", view="timeline", system="NXDN", radio=radio)
         assert [row["key"] for row in result["items"]] == [stored[mode]]
+
+
+def test_scoped_direction_filters_match_hourly_calls(world: World) -> None:
+    made = trunked.recording("ex-scoped-directions")
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    for second, system in ((1, 72), (2, 73)):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            slot=1,
+            seconds=3,
+            status="ok",
+            decoded={"type": "call", **group, "system": system, "colour": 4},
+        )  # fmt: skip
+    made.add(
+        "calls",
+        "dmr",
+        3,
+        slot=1,
+        seconds=3,
+        status="ok",
+        decoded={
+            "type": "call",
+            "parties": [
+                {
+                    "scheme": "dmr-radio",
+                    "value": "EX-Handset",
+                    "role": "sender",
+                    "network": "sys:72",
+                },
+                {
+                    "scheme": "dmr-group",
+                    "value": "EX-TG1",
+                    "role": "group",
+                    "network": "sys:72",
+                },
+            ],
+        },
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG1"
+    south = "dmr-group:sys%3A73:EX-TG1"
+    radio = "dmr-radio:sys%3A72:EX-Handset"
+    for recipient, events in ((north, 2), (south, 1)):
+        assert ask(client, "summary", view="timeline", recipient=recipient)["events"] == events
+    assert ask(client, "summary", view="timeline", sender=radio)["events"] == 1
+
+
+def test_scoped_pair_filter_preserves_scoped_endpoints_and_names(world: World) -> None:
+    made = trunked.recording("ex-scoped-pairs")
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    for second, system in ((1, 72), (2, 73)):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            slot=1,
+            seconds=3,
+            status="ok",
+            decoded={"type": "call", **group, "system": system, "colour": 4},
+        )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG1"
+    change(client, "name", "Public dispatch", subject="dmr-group::EX-TG1")
+    change(client, "name", "North dispatch", subject=north)
+    catch_up(world)
+
+    scoped = ask(client, "summary", view="pairs", talkgroup=north)["rows"]
+    assert [
+        (row["from"]["id"], row["to"]["id"], row["to"]["name"], row["to"]["stored"])
+        for row in scoped
+    ] == [
+        ("dmr-radio::EX-Handset", north, "North dispatch", "North dispatch"),
+    ]
+    public = ask(client, "summary", view="pairs")["rows"]
+    assert [
+        (row["from"]["id"], row["to"]["id"], row["to"]["name"], row["to"]["stored"], row["events"])
+        for row in public
+    ] == [
+        ("dmr-radio::EX-Handset", "dmr-group::EX-TG1", "Public dispatch", "Public dispatch", 2),
+    ]

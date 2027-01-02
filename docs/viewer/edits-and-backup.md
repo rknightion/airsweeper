@@ -37,7 +37,7 @@ Edit an item in its detail panel or tag a result list. A tag can have up to 120 
 
 4. Start the viewer again. It now runs one worker process beside the server.
 
-If an upgrade changes the viewer tables, run `migrate` with the new version before starting the viewer and worker. Bring the search copy up to date with the matching loader first. The optional [startup upgrade](deploy.md#apply-the-last-load-change-at-viewer-start) handles approved search-copy changes, not migrations of the viewer's own tables.
+If an upgrade changes the viewer tables, run `migrate` with the new version before starting the viewer and worker. Bring the search copy up to date with the matching loader first. The optional [startup upgrade](deploy.md#apply-the-last-load-change-at-viewer-start) handles only approved changes with matching checksums; other migrations of the viewer's own tables need `migrate`.
 
 !!! note "After a rebuild of the search copy"
     Dropping the `radio` schema also drops the rights on it. Grant `USAGE` and `SELECT` again to both users.
@@ -46,7 +46,7 @@ If an upgrade changes the viewer tables, run `migrate` with the new version befo
 
 Open **Tags and rules**, then **Names**. A link marked **Possibly** in an item's edits or on an identity page opens that suggestion. The list starts with the most calls and messages at import time. Frame counts break ties. These numbers come from the file. Repeated receptions can raise them.
 
-Select a row to see the source, its version and the evidence for and against. Select another candidate to compare. **Accept** saves the displayed proposal. **Edit** lets you change it before saving. Check the scope first. A channel name applies to its protocol and frequency. A radio or talkgroup name follows that identity across channels. Different networks can share a number when the network is unknown.
+Select a row to see the source, its version and the evidence for and against. Select another candidate to compare. **Accept** saves the displayed proposal. **Edit** lets you change it before saving. Check the scope first. A channel name applies to its protocol and frequency. A radio or talkgroup name follows that identity across channels. A talkgroup scope can be named separately; an unscoped name still applies where no scoped name is set.
 
 - In the list, press Up or Down to move, Home or End to jump, and Left or Right to compare candidates. Enter opens the name for editing. Enter again saves. Escape cancels.
 - **Refuse** hides that candidate for the same evidence in every browser. Press R then Enter to refuse from the list. A refusal is permanent for that evidence. A change to the reasons on either side can bring a candidate back. A new version, source label, rank, capitalisation, spacing or order of the same reasons cannot.

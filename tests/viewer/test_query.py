@@ -101,6 +101,8 @@ GOOD = {
     'id:"EX 101"': {"identities": [{"value": "EX 101"}]},
     "id:dmr-radio::EX-101": {"identities": [{"id": "dmr-radio::EX-101"}]},
     "dmr-radio::EX-101": {"identities": [{"id": "dmr-radio::EX-101"}]},
+    "id:dmr-radio:EX-net:EX-1": {"identities": [{"id": "dmr-radio:EX-net:EX-1"}]},
+    "dmr-radio:EX-net:EX-1": {"identities": [{"id": "dmr-radio:EX-net:EX-1"}]},
     "ip::192.0.2.1": {"identities": [{"id": "ip::192.0.2.1"}]},
     "id:EX-101 role:sender": {"identities": [{"value": "EX-101"}], "roles": ["sender"]},
     "role:sender,group id:EX-1": {
@@ -218,7 +220,6 @@ BAD = {
     "snr>3 snr>4": ("given twice", 6, 11),
     "length:5kHz": ("number or a range", 0, 11),
     "role:sender": ("needs an identity", 0, 11),
-    "id:dmr-radio:EX-net:EX-1": ("no network", 0, 24),
     "recording:abc": ("hexadecimal", 0, 13),
     "on:2025-02-30": ("Write a time", 0, 13),
     "on:2025-02-01T10:00": ("Write a day", 0, 19),

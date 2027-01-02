@@ -191,13 +191,13 @@ def keyboard(page, viewer):
     earlier = page.get_by_role("button", name="earlier calls")
     expect(earlier).to_be_visible()
     _hold_reply(page, "side=before")
-    viewer.tab_to(page, earlier, most=500)
+    viewer.tab_to(page, earlier, most=1500)
     page.keyboard.press("Enter")
     until(page, "typeof window.release === 'function'")
     # Jump back to the filters instead of tabbing past every call's editing controls.
     page.keyboard.press("/")
     expect(page.get_by_role("combobox", name="Search the calls")).to_be_focused()
-    viewer.tab_to(page, page.get_by_text("Private voice profiles", exact=True), most=500)
+    viewer.tab_to(page, page.get_by_text("Private voice profiles", exact=True), most=1500)
     page.keyboard.press("Enter")
     page.keyboard.press("Tab")
     with page.expect_response(lambda r: "/conversation?" in r.url and "side=" not in r.url):

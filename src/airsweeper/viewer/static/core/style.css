@@ -493,3 +493,7 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
 .thread-message-count { color: var(--ink-2); font-size: 13px; }
 .thread-people, .thread-card-people { display: flex; flex-wrap: wrap; gap: 4px; }
 .thread-text, .thread-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.party-chip { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.call-parties { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.conv-acts { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }

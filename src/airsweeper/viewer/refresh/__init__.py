@@ -593,9 +593,16 @@ async def _know(conn: AsyncConnection) -> None:
     detected by _one and an edit naming an identity need never wait for a long step.
     """
     await conn.execute(
-        """INSERT INTO viewer_derived.identity(scheme,value)
-        SELECT p.scheme,p.value FROM radio.party p
+        """INSERT INTO viewer_derived.identity(scheme,value,network)
+        SELECT p.scheme,p.value,p.network FROM radio.party p
         WHERE NOT EXISTS(SELECT FROM viewer_derived.identity i
-            WHERE i.scheme=p.scheme AND i.value=p.value)
+            WHERE i.scheme=p.scheme AND i.value=p.value AND i.network=p.network)
+        ORDER BY 1,2,3 ON CONFLICT DO NOTHING"""
+    )
+    await conn.execute(
+        """INSERT INTO viewer_derived.identity(scheme,value,network)
+        SELECT DISTINCT p.scheme,p.value,'' FROM radio.party p
+        WHERE NOT EXISTS(SELECT FROM viewer_derived.identity i
+            WHERE i.scheme=p.scheme AND i.value=p.value AND i.network='')
         ORDER BY 1,2 ON CONFLICT DO NOTHING"""
     )

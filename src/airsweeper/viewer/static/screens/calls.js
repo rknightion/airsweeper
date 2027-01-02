@@ -215,6 +215,12 @@ function evidenceControls(filters, open) {
   };
 }
 
+const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
+
+/** A choice label, with the network when the identity is scoped so two networks stay distinct. */
+const choiceLabel = (who) =>
+  `${words(who)} on ${systemName(who.scheme)}${who.network ? ` (${who.network})` : ""}`;
+
 /** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
 function person(label, name, filters, open, signal) {
   const suggestions = h("datalist", { id: `c-${name}-list` });
@@ -231,8 +237,6 @@ function person(label, name, filters, open, signal) {
       // The list reports a malformed address.
     }
   }
-  const words = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
-  const system = (who) => `${words(who)} on ${systemName(who.scheme)}`;
   const use = (who) => open((now) => {
     const others = (now.id || []).filter((id) => !matches(id));
     return { ...now, id: who ? [...others, who.id] : others };
@@ -251,7 +255,10 @@ function person(label, name, filters, open, signal) {
       asked = undefined;
       const all = reply[`${name}s`];
       if (all.length === 1) use(all[0]);
-      else if (all.length) found.replaceChildren(...all.map((who) => button(system(who), () => use(who), { cls: "link" })));
+      else if (all.length) found.replaceChildren(...all.map((who) => {
+        const label = choiceLabel(who);
+        return button(label, () => use(who), { cls: "link", aria: `Use ${label}` });
+      }));
       else say(`No call has a ${name} called ${text}.${reply.loading ? " Some recordings are still being read." : ""}`);
     } catch (error) {
       if (mine.aborted) return;
@@ -269,7 +276,7 @@ function person(label, name, filters, open, signal) {
     h("div", { class: "pair" },
       h("input", { name, value, id: `c-${name}`, list: suggestions.id, "aria-label": `${label}, number or name`, autocomplete: "off" }),
       h("button", { class: "btn small", id: `c-${name}-set`, "aria-label": `Set the ${name}` }, "Set")), suggestions, found));
-  const suggest = (list) => suggestions.replaceChildren(...list.map((who) => h("option", { value: who.value }, system(who))));
+  const suggest = (list) => suggestions.replaceChildren(...list.map((who) => h("option", { value: who.value }, choiceLabel(who))));
   return { node, suggest, leave: () => stop?.abort(), resume: look };
 }
 

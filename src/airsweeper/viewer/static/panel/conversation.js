@@ -11,7 +11,7 @@ import { apply, askName, publicItem } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
-import { badge, button, check, protectionBadge } from "../core/parts.js";
+import { badge, button, check, partyChip, protectionBadge } from "../core/parts.js";
 import { heard, seekTurn, timed } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
@@ -51,7 +51,7 @@ const REASONS = {
 
 const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
 const itemOf = (call) => ({ key: call.key, rec: call.recording });
-const called = (who) => who?.name || who?.value;
+const called = (who) => (who?.name ? `${who.name} (${who.value})` : who?.value);
 const has = (value) => value !== null && value !== undefined;
 const isGroup = (who) => Boolean(who && String(who.scheme || "").endsWith("-group"));
 const identity = (call) => `${call.key} ${call.recording}`;
@@ -541,7 +541,7 @@ export default {
           (call.turns || []).map(voice), text, boundaryControls(call),
           call.key === mine && typeof correction === "string" && h("p", {}, h("b", {}, "Corrected: "), correction),
           editable?.writable && h("div", { class: "acts" },
-            call.speaker?.id && button("Rename", () => askName(call.speaker), { cls: "link small", tip: `Rename ${called(call.speaker)}` }),
+            call.speaker?.id && button(call.speaker.name ? "Rename" : "Name", () => askName(call.speaker), { cls: "link small", tip: `${call.speaker.name ? "Rename" : "Name"} ${called(call.speaker)}` }),
             said.state === "done" && button("Edit transcript", () => editTranscript(itemOf(call), ctx), { cls: "link small" }))));
     }
 
@@ -671,7 +671,8 @@ export default {
     const type = headerCall?.type;
     const originals = found.calls.filter((call) => !call.copy_of);
     const groupCall = found.calls.find((call) => isGroup(call.to));
-    const talkgroup = groupCall ? called(groupCall.to) : null;
+    const talkgroup = first.to || groupCall?.to || null;
+    const talkgroupRole = isGroup(talkgroup) ? "group" : "receiver";
     const channelLabel = channelName || (Number.isInteger(hz) && hz > 0 ? mhz(hz) : null);
     const mode = [...new Set(found.calls.map((call) => call.title || call.type).filter(Boolean))].join(" / ");
     const distinct = (name, format) =>
@@ -688,7 +689,8 @@ export default {
       : originals.reduce((n, call) => n + (Number(call.seconds) || 0), 0);
     const header = h("header", { class: "conv-header" },
       h("div", { class: "conv-heading" },
-        talkgroup && h("strong", { class: "conv-talkgroup" }, talkgroup),
+        talkgroup && partyChip(talkgroup, { role: talkgroupRole, writable: Boolean(editable?.writable),
+          labelClass: isGroup(talkgroup) ? "conv-talkgroup" : "" }),
         channelLabel && h("span", { class: channelName ? "channel-name" : "freq conv-channel" }, channelLabel),
         channelName && Number.isInteger(hz) && hz > 0 && h("span", { class: "freq quiet small" }, mhz(hz)),
         suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label))),

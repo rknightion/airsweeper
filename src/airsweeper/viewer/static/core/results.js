@@ -34,7 +34,7 @@ import { redraw } from "./focus.js";
 import { count, hz, mhz, seconds } from "./format.js";
 import { roleName, schemeName, statusName } from "./names.js";
 import { icon } from "./icons.js";
-import { anchor, badge, button, check, CHECKS, chip, field, note, PROTECTION_LABELS, protectionBadge } from "./parts.js";
+import { anchor, badge, button, check, CHECKS, chip, field, note, partyChip, PROTECTION_LABELS, protectionBadge } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { SELECT_RESULT_KEY, singleKeysEnabled } from "./shortcuts.js";
@@ -364,6 +364,19 @@ export function reasons(row) {
 }
 
 const PICTURES = { __proto__: null, call: "call", message: "msg", frame: "packet", signal: "q" };
+const FROM_ROLES = new Set(["sender", "source", "device"]);
+const TO_ROLES = new Set(["group", "receiver", "destination"]);
+
+/** Speaker -> talkgroup chips for a transcribed call row, kept beside the transcript snippet. */
+function callParties(row) {
+  const speaker = row.identities.find((one) => FROM_ROLES.has(one.role));
+  const talkgroup = row.identities.find((one) => TO_ROLES.has(one.role));
+  if (!speaker && !talkgroup) return null;
+  return h("span", { class: "call-parties" },
+    speaker && partyChip(speaker, { role: speaker.role, plain: true }),
+    speaker && talkgroup && h("span", { class: "arrow", "aria-hidden": "true" }, " → "),
+    talkgroup && partyChip(talkgroup, { role: talkgroup.role, plain: true }));
+}
 
 /** One item of the search service as a row of the page. */
 export function asRow(row, extra) {
@@ -374,6 +387,7 @@ export function asRow(row, extra) {
     title: title(row),
     sub: [
       row.title !== title(row) && row.title, // an unknown signal has said it already
+      row.kind === "call" && row.text && callParties(row),
       row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
       row.channel_name && h("span", { class: "channel-name" }, row.channel_name),
       row.suggestion && h("span", { class: "tag suggestion" }, possible(row.suggestion.label)),
@@ -732,10 +746,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   const burstMembers = new WeakMap();
   const burstItemKey = (row) => `${row.key} ${row.recording}`;
 
-  function rowElement(row) {
+  function rowElement(row, writable = run.writable) {
     return grid
       ? tableRow(row, columns, { key: row.key, rec: row.recording })
-      : of.row(row, { before: pickBox(row), ...(scope && { after: scope.play(row) }) });
+      : of.row(row, { before: pickBox(row), writable: Boolean(writable), ...(scope && { after: scope.play(row) }) });
   }
 
   function burstSummary(group) {
@@ -893,6 +907,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       drawChips();
       notes.replaceChildren(...reply.notes.map((text) => note(text)));
     }
+    run.writable = Boolean(reply.writable);
     run.rows ??= [];
     run.rows.push(...reply.items);
     let made;
@@ -901,7 +916,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       made = [];
       if (reply.items.length && run.asked) run.asked = false;
     } else {
-      made = reply.items.map(rowElement);
+      made = reply.items.map((row) => rowElement(row, run.writable));
       if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i]), reply.items[i]));
       rows.append(...made);
       if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });

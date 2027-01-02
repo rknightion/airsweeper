@@ -953,7 +953,9 @@ def _position(item: _Item) -> list[Part]:
 
 
 def _readings(item: _Item) -> list[Part]:
-    several = len({(p["scheme"], p["value"]) for p in item.more["parties"]}) > 1
+    several = (
+        len({(p["scheme"], p.get("network", ""), p["value"]) for p in item.more["parties"]}) > 1
+    )
     found: list[Part] = []
     for row in item.more["readings"]:
         item.claim(row["name"], row["value"])
@@ -1054,7 +1056,9 @@ _ROW = (
     .replace("{key_source}", content.KEY_SOURCE)
 )
 _MORE = {
-    "parties": """SELECT x.role,y.scheme,y.value FROM event_party x JOIN party y ON y.id=x.party_id
+    "parties": """SELECT x.role,y.scheme,y.value,
+        CASE WHEN count(DISTINCT y.network)=1 THEN min(y.network) ELSE '' END AS network
+        FROM event_party x JOIN party y ON y.id=x.party_id
         WHERE x.event_id=%(id)s GROUP BY x.role,y.scheme,y.value
         ORDER BY x.role NOT IN ('sender','source'),x.role,y.scheme,y.value""",
     "readings": """SELECT m.name,m.value,m.unit,y.scheme,y.value AS whose FROM measurement m
@@ -1187,7 +1191,7 @@ async def _parties(conn: AsyncConnection, item: _Item) -> list[dict[str, Any]]:
     found = []
     for row in item.more["parties"]:
         item.claim(_WHO, row["value"])
-        who = _public({name: row[name] for name in ("scheme", "value")})
+        who = _public({name: row[name] for name in ("scheme", "value", "network")}, scoped=True)
         find = _find(f"id:{who['id']}", {"identities": [{"id": who["id"]}]}, item.kind)
         found.append(who | {"role": row["role"], "find": find})
     if found and await refresh.existing(conn, "viewer.name"):

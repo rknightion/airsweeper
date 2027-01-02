@@ -16,6 +16,7 @@ from airsweeper.viewer import migrate
 from airsweeper.viewer.edits import backup
 from airsweeper.viewer.refresh import identities as step
 from tests.viewer import data
+from tests.viewer.test_calls import group
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, faint, frames_for_many, get, load, remove, undo
 
@@ -606,6 +607,43 @@ def test_directory_directions_and_networks(world: World) -> None:
     )
 
 
+def test_scoped_pairs_keep_same_value_across_networks(world: World) -> None:
+    made = data.Recording(
+        "cross-network-pair", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    made.heard(
+        "dmr",
+        1,
+        decoded={"type": "control"},
+        parties=[
+            {"scheme": "dmr-radio", "network": "one", "value": "EX-A", "role": "sender"},
+            {"scheme": "dmr-radio", "network": "three", "value": "EX-A", "role": "receiver"},
+        ],
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    span = {"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"}
+    assert get(client, "pairs", **span)["pairs"] == []
+    [pair] = get(client, "pairs", identity="dmr-radio:one:EX-A", **span)["pairs"]
+    assert (pair["from"]["id"], pair["to"]["id"], pair["events"]) == (
+        "dmr-radio:one:EX-A",
+        "dmr-radio:three:EX-A",
+        1,
+    )
+    trunked = client.get(
+        "/api/v1/trunked/summary",
+        params={"view": "pairs", "radio": "dmr-radio:one:EX-A"},
+    )
+    assert trunked.status_code == 200, trunked.text
+    [tpair] = trunked.json()["rows"]
+    assert (tpair["from"]["id"], tpair["to"]["id"], tpair["events"]) == (
+        "dmr-radio:one:EX-A",
+        "dmr-radio:three:EX-A",
+        1,
+    )
+
+
 def test_directory_keeps_ysf_endpoints_ahead_of_relays(world: World) -> None:
     made = data.Recording("relays", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED)
     made.heard(
@@ -699,3 +737,218 @@ def test_wrong_requests(full: World) -> None:
     ):  # fmt: skip
         ask(client, status=400, **params)
     assert ask(client, status=410, id=RADIO, marker="abc")["error"]["code"] == "list_expired"
+
+
+def test_scoped_talkgroups_are_distinct_and_named_independently(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-talkgroups", "EX-Receiver-1", datetime(2025, 10, 26, 5, tzinfo=UTC), data.TRUNKED
+    )
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    made.heard("dmr", 1, frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4})  # fmt: skip
+    made.heard("dmr", 2, frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5})  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    rows = world.pg.execute(
+        """SELECT scheme,network,value FROM radio.party
+        WHERE scheme='dmr-group' AND value='EX-TG1' ORDER BY network"""
+    ).fetchall()
+    assert rows == [("dmr-group", "sys:72", "EX-TG1"), ("dmr-group", "sys:73", "EX-TG1")]
+    north = "dmr-group:sys%3A72:EX-TG1"
+    south = "dmr-group:sys%3A73:EX-TG1"
+    change(client, "name", "North", subject=north)
+    change(client, "name", "South", subject=south)
+    catch_up(world)
+    for identity, name in ((north, "North"), (south, "South")):
+        page = ask(client, id=identity)
+        assert page["identity"]["id"] == identity
+        assert page["identity"]["name"] == name
+        assert page["identity"]["network"] in ("sys:72", "sys:73")
+        assert page["events"] == 1
+
+    def search(**params):
+        reply = client.get("/api/v1/search", params={"filter": json.dumps(params)})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["items"]
+
+    assert len(search(identities=[{"id": north}], routine=True)) == 1
+    assert len(search(identities=[{"id": south}], routine=True)) == 1
+    assert len(search(identities=[{"id": "dmr-group::EX-TG1"}], routine=True)) == 2
+    by_name = client.get(
+        "/api/v1/search", params={"q": "North", "filter": json.dumps({"routine": True})}
+    )
+    assert by_name.status_code == 200, by_name.text
+    assert len(by_name.json()["items"]) == 1
+
+
+def test_disjoint_scoped_identity_filters_count_zero(world: World) -> None:
+    made = data.Recording(
+        "ex-disjoint-scoped", "EX-Receiver-1", datetime(2025, 10, 26, 5, tzinfo=UTC), data.TRUNKED
+    )
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    made.heard("dmr", 1, frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4})  # fmt: skip
+    made.heard("dmr", 2, frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5})  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG1"
+    south = "dmr-group:sys%3A73:EX-TG1"
+    given = {"identities": [{"id": north}, {"id": south}], "routine": True}
+    page = client.get("/api/v1/search", params={"filter": json.dumps(given)})
+    assert page.status_code == 200, page.text
+    assert page.json()["items"] == []
+    count = client.get("/api/v1/search/count", params={"filter": json.dumps(given)})
+    assert count.status_code == 200, count.text
+    assert count.json() == {"count": 0, "state": "exact", "after": None}
+
+
+def test_scoped_identity_usage_deduplicates_tuning_copies(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-copies",
+        "EX-Receiver-1",
+        datetime(2025, 10, 26, 5, tzinfo=UTC),
+        data.TRUNKED,
+    )
+    decoded = {
+        "type": "call",
+        "talkgroup": "EX-TG1",
+        "source": "EX-Handset",
+        "group": True,
+        "system": 72,
+        "colour": 4,
+    }
+    for offset, snr in ((0, 9), (400, 21), (900, 12)):
+        made.add(
+            "calls",
+            "dmr",
+            1,
+            4,
+            source="EX-Handset",
+            seconds=3,
+            status="ok",
+            file=f"ex-scoped-copy-{offset}.mp3",
+            frequency_hz=data.TRUNKED + offset,
+            snr_db=snr,
+            decoded=decoded,
+        )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    client = world.browser()
+    scoped = "dmr-group:sys%3A72:EX-TG1"
+    given = {"identities": [{"id": scoped}], "routine": True}
+    params = {"filter": json.dumps(given)}
+    reply = client.get("/api/v1/search", params=params)
+    assert reply.status_code == 200, reply.text
+    assert len(reply.json()["items"]) == 1
+    count = client.get("/api/v1/search/count", params=params)
+    assert count.status_code == 200, count.text
+    assert count.json()["count"] == 1
+    listing = client.get("/api/v1/search/identities", params=params)
+    assert listing.status_code == 200, listing.text
+    [identity] = listing.json()["identities"]
+    assert [use["events"] for use in identity["uses"]] == [1]
+
+
+def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-fallback", "EX-Receiver-1", datetime(2025, 10, 26, 6, tzinfo=UTC), data.TRUNKED
+    )
+    made.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={
+            "type": "control",
+            "talkgroup": "EX-TG2",
+            "group": True,
+            "system": 72,
+            "colour": 4,
+        },
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scoped = "dmr-group:sys%3A72:EX-TG2"
+    change(client, "name", "Fallback name", subject="dmr-group::EX-TG2")
+    reply = client.get(
+        "/api/v1/search",
+        params={"filter": json.dumps({"identities": [{"id": scoped}], "routine": True})},
+    )
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert [(one["id"], one["name"], one["stored"]) for one in item["identities"]] == [
+        (scoped, "Fallback name", None)
+    ]
+    page = ask(client, id=scoped)
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Fallback name", None)
+    # The fallback is only shown: an optimistic write must send the exact scoped value (none).
+    refused = change(client, "name", "Scoped name", subject=scoped, was="Fallback name", status=409)
+    assert refused["error"]["code"] == "changed_meanwhile"
+    change(client, "name", "Scoped name", subject=scoped, was=None)
+    page = ask(client, id=scoped)
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Scoped name", "Scoped name")
+    reply = client.get(
+        "/api/v1/search",
+        params={"filter": json.dumps({"identities": [{"id": scoped}], "routine": True})},
+    )
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert [(one["id"], one["name"], one["stored"]) for one in item["identities"]] == [
+        (scoped, "Scoped name", "Scoped name")
+    ]
+    public = ask(client, id="dmr-group::EX-TG2")
+    assert (public["identity"]["name"], public["identity"]["stored"]) == (
+        "Fallback name",
+        "Fallback name",
+    )
+
+
+def test_scoped_name_override_excludes_fallback_name_matches(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-name-override",
+        "EX-Receiver-1",
+        datetime(2025, 10, 26, 7, tzinfo=UTC),
+        data.TRUNKED,
+    )
+    group = {"talkgroup": "EX-TG3", "source": "EX-Handset", "group": True}
+    made.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4},
+    )
+    made.heard(
+        "dmr",
+        2,
+        frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5},
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG3"
+    south = "dmr-group:sys%3A73:EX-TG3"
+    change(client, "name", "Dispatch", subject="dmr-group::EX-TG3")
+    change(client, "name", "Maintenance", subject=north)
+    catch_up(world)
+
+    def search(query: str) -> set[str]:
+        reply = client.get(
+            "/api/v1/search",
+            params={"q": query, "filter": json.dumps({"routine": True})},
+        )
+        assert reply.status_code == 200, reply.text
+        return {
+            one["id"]
+            for item in reply.json()["items"]
+            for one in item["identities"]
+            if one["id"].startswith("dmr-group:")
+        }
+
+    assert search("name:Dispatch") == {south}
+    assert search("name:Maintenance") == {north}

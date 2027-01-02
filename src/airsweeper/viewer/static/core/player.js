@@ -13,10 +13,12 @@ import { encode, link } from "./address.js";
 import { get, send } from "./api.js";
 import { collectionLink, nameField, saveBook } from "./collections.js";
 import { edit, inform } from "./dialog.js";
+import { editEvents } from "./editing.js";
 import { $, $$, h, styles } from "./dom.js";
 import { redraw } from "./focus.js";
 import { count, mhz, seconds } from "./format.js";
 import { icon } from "./icons.js";
+import { protocolName } from "./names.js";
 import { openCall } from "./panel.js";
 import { badge, button, field } from "./parts.js";
 import { mixer } from "./player-mixer.js";
@@ -83,9 +85,32 @@ function clock(s) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+const partyName = (who) => (!who ? "" : who.name ? `${who.name} (${who.value})` : who.value);
+
 function title({ info }) {
   if (!info) return "Call";
-  return `${info.speaker?.name || info.speaker?.value || "Speaker not known"}, ${time(info.t)}`;
+  return `${partyName(info.speaker) || "Speaker not known"}, ${time(info.t)}`;
+}
+
+function callMode(info) {
+  const type = info?.title || info?.type || "";
+  if (!type) return "";
+  return protocolName(type) || type;
+}
+
+function details({ info }) {
+  if (!info) return "";
+  return [
+    partyName(info.to),
+    Number.isFinite(info.freq_hz) ? mhz(info.freq_hz) : "",
+    callMode(info),
+  ].filter(Boolean).join(" · ");
+}
+
+function fullTitle(entry) {
+  const base = title(entry);
+  const detail = details(entry);
+  return detail ? `${base} · ${detail}` : base;
 }
 
 // ---- What the server knows about a call
@@ -741,7 +766,29 @@ function remember() {
   if (recent.length > 5) recent.pop();
   turn(bar.replay, true);
   if (navigator.mediaSession && window.MediaMetadata) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: title(current), artist: "Calls" });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: fullTitle(current), artist: "Calls" });
+  }
+}
+
+async function refreshNames() {
+  if (!current && !queue.length) return;
+  try {
+    const { names = [] } = await get("/edits/names", {});
+    const exact = new Map(names.map((one) => [one.id, one.name]));
+    const plain = new Map(names.filter((one) => !one.network).map((one) => [`${one.scheme}\0${one.value}`, one.name]));
+    const apply = (who) => {
+      if (!who) return;
+      who.name = exact.get(who.id) ?? plain.get(`${who.scheme}\0${who.value}`) ?? null;
+    };
+    for (const call of known.values()) { apply(call.speaker); apply(call.to); }
+    for (const one of queue) if (one.info) { apply(one.info.speaker); apply(one.info.to); }
+    draw();
+    drawQueue();
+    if (current && loaded && navigator.mediaSession && window.MediaMetadata) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: fullTitle(current), artist: "Calls" });
+    }
+  } catch {
+    // A name refresh failure leaves the last shown labels in place.
   }
 }
 
@@ -852,7 +899,7 @@ function draw() {
   if (loaded) bar.download.href = audio.dataset.source;
   else bar.download.removeAttribute("href");
   bar.scan.draw();
-  bar.title.textContent = title(current);
+  bar.title.textContent = fullTitle(current);
   const says = message || `${wanted ? loaded ? "Playing" : "Loading" : "Paused"} ${n}`;
   if (bar.says.textContent !== says) bar.says.textContent = says;
   $("span", bar.count).textContent = `Queue: ${n}`;
@@ -939,6 +986,7 @@ function row(one) {
   return h("li", { "data-key": one.id, "aria-current": mine && !ended && "true" },
     button("", press, { cls: "icon", icon: playing ? "pause" : "play", name: "play", aria: `${verb}: ${name}`, tip: verb }),
     h("div", { class: "line" }, h("b", {}, name),
+      details(one) && h("span", { class: "queue-detail quiet small" }, details(one)),
       h("span", { class: "quiet small" }, [info?.t && date(info.t), info && seconds(info.seconds), source].filter(Boolean).join(", ")),
       hasPlayed(itemOf(one)) && badge("Played", { tone: "good", icon: "check" }),
       one.problem && badge(`No sound: ${one.problem}`, { icon: "warn", tone: "bad" }),
@@ -1036,6 +1084,7 @@ export default {
       toggle();
     });
     document.addEventListener("viewer:heard", drawQueue);
+    editEvents.addEventListener("edited", refreshNames);
     document.addEventListener("viewer:play", (event) => {
       event.preventDefault();
       playAll(event.detail);

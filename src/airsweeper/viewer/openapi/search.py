@@ -55,7 +55,7 @@ _RESULT = {
 }
 _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
-_CALLER = obj(**_PERSON, optional={"scheme": S})
+_CALLER = obj(**_PERSON, optional={"scheme": S, "network": S, "stored": nullable(S)})
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
 _SEARCH_ORDERS = (
     "newest",
@@ -70,7 +70,7 @@ _SEARCH_ORDERS = (
 )
 _DURING = S | {"minLength": 1, "maxLength": 500, "description": "Literal text during calls."}
 _MESSAGE = obj(t=T, mode=nullable(S), text=S)
-_CHOICES = arr(obj(**_IDENTITY, calls=I))
+_CHOICES = arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, calls=I))
 _ITEM = {
     "key": KEY,
     "recording": REC,
@@ -89,7 +89,7 @@ _ITEM = {
     "receiver": nullable(S),
     "text": nullable(S | {"maxLength": 300}),
     "tags": arr(S),
-    "identities": arr(obj(**_IDENTITY, role=S)),
+    "identities": arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, role=S)),
     "matched": arr(ref("SearchMatch")),
 }
 _ITEM_OPTIONAL = {
@@ -186,7 +186,7 @@ SCHEMAS = {
         text=nullable(S),
         text_state=enum("available", "hidden", "absent"),
         payload_state=nullable(enum("complete", "incomplete", "encrypted")),
-        identities=arr(obj(**_IDENTITY, role=S)),
+        identities=arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, role=S)),
         meta={"type": "object"},
         current=B,
     ),
@@ -215,6 +215,7 @@ SCHEMAS = {
         items=arr(ref("SearchItem")),
         also_identities=arr(S),
         sort=enum(*_SEARCH_ORDERS),
+        optional={"writable": B},
     ),
     "SearchCount": obj(
         count=I, state=enum("exact", "at least", "working", "stale"), after=nullable(AFTER)
@@ -316,9 +317,12 @@ SCHEMAS = {
         protection=enum(*content.TIERS),
         header_only=B,
         speaker=nullable(
-            either(obj(**_IDENTITY), obj(id={"type": "null"}, value=S, name=nullable(S)))
+            either(
+                obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}),
+                obj(id={"type": "null"}, value=S, name=nullable(S)),
+            )
         ),
-        to=nullable(obj(**_IDENTITY)),
+        to=nullable(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})),
         joined=nullable(obj(gap=nullable(N), uncertain=B)),
         audio=enum("encrypted", "left_out", "not_stored", "stored"),
         transcript=obj(
@@ -373,7 +377,7 @@ SCHEMAS = {
         accuracy_m=nullable(N),
         cell_minutes=nullable(N),
         report=enum("Handset location", "Text with position", "Position report"),
-        station=nullable(obj(**_IDENTITY)),
+        station=nullable(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})),
         previous=nullable(ref("ItemRef")),
         gap=B,
         optional={
@@ -439,7 +443,13 @@ OPERATIONS = {
             **_AGE,
             state=enum("exact", "stale"),
             more=B,
-            identities=arr(obj(**_IDENTITY, uses=arr(obj(role=S, kind=S, events=I)))),
+            identities=arr(
+                obj(
+                    **_IDENTITY,
+                    optional={"network": S, "stored": nullable(S)},
+                    uses=arr(obj(role=S, kind=S, events=I)),
+                )
+            ),
         ),
         query=SEARCH,
         description="Up to 20 identities. The totals use only the time limits of the filter.",
@@ -468,7 +478,12 @@ OPERATIONS = {
     "POST /search/freeze": op(ref("Frozen"), body=ref("Freeze")),
     "GET /calls/conversations": op(
         either(
-            obj(**_RESULT, items=arr(ref("ConversationCard")), sort=_CARD_ORDER),
+            obj(
+                **_RESULT,
+                items=arr(ref("ConversationCard")),
+                sort=_CARD_ORDER,
+                optional={"writable": B},
+            ),
             ref("SpeechWorklist"),
             obj(
                 during=_DURING,
